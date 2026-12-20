@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 import time
 import tomllib
+from typing import Any
 
 import tomli_w
 from textual import events, on, work
@@ -15,6 +17,7 @@ from textual.theme import Theme
 from textual.timer import Timer
 from textual.selection import Selection
 from textual.widgets import Input, RichLog, Static
+from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 from core.clipboard import get_clipboard, set_clipboard
 from core.config import DEFAULT_CONFIG_PATH, AppConfig
@@ -32,7 +35,16 @@ __all__ = ["ChatApp", "PasteInput", "DAILY_REQUEST_LIMIT"]
 DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
-KEY_HINTS = "F1 settings  F2 copy reply  F3 theme  F4 history  ^N/^L new chat  ^Q quit"
+KEY_HINTS = "F6 orb  ·  F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
+ORB_BANNER = "Pop-out open — close the orb to return"
+
+OrbSessionFactory = Callable[[], Any]  # returns an async context manager yielding the Electron process
+
+
+def _default_orb_session() -> Any:
+    from core.orb_launcher import OrbSession
+
+    return OrbSession()
 
 
 def persist_ui_theme(path: Path, theme_name: str) -> None:
@@ -107,6 +119,7 @@ class ChatApp(App[None]):
         Binding("f2", "copy_last_response", "Copy reply"),
         Binding("f3", "cycle_theme", "Theme"),
         Binding("f4", "open_history", "History"),
+        Binding("f6", "pop_out", "Orb"),
         Binding("ctrl+n", "new_chat", "New chat"),
         Binding("ctrl+l", "new_chat", "New chat"),  # "clear chat" == start a fresh chat
     ]
@@ -121,8 +134,12 @@ class ChatApp(App[None]):
         config: AppConfig | None = None,
         config_path: Path | str | None = None,
         history: ChatHistory | None = None,
+        orb_session_factory: OrbSessionFactory | None = None,
     ) -> None:
         super().__init__()
+        self._orb_session_factory = orb_session_factory or _default_orb_session
+        self._orb_worker: Worker[None] | None = None
+        self.orb_open: bool = False
         self.provider = provider
         self.config = config if config is not None else AppConfig()
         self.config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
@@ -166,6 +183,7 @@ class ChatApp(App[None]):
         yield TranscriptLog(id="chat-pane", wrap=True, markup=False, highlight=False, min_width=20)
         yield Static(id="stream-view")
         yield Static(id="activity")
+        yield Static(ORB_BANNER, id="orb-banner")
         with Horizontal(id="input-box"):
             yield Static(self.icons.user_marker, id="prompt-marker")
             yield PasteInput(placeholder="Message neuro-chat…", id="chat-input")
@@ -183,6 +201,7 @@ class ChatApp(App[None]):
         self._cursor_timer = self.set_interval(CURSOR_INTERVAL, self._tick_cursor, pause=True)
         self.theme_changed_signal.subscribe(self, self._on_theme_changed)
         self.query_one("#stream-view", Static).display = False
+        self.query_one("#orb-banner", Static).display = False
         self._refresh_header()
         self._refresh_model_status()
         self._refresh_counter(initial=True)
@@ -468,6 +487,53 @@ class ChatApp(App[None]):
             SettingsScreen(config=self.config, config_path=self.config_path),
             self._apply_settings,
         )
+
+    # ---------------------------------------------------------------- orb (F6)
+
+    def action_pop_out(self) -> None:
+        """F6: pause the terminal and open the desktop orb until it pops back."""
+        if self.orb_open or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
+            return
+        if self.is_streaming:
+            self.notify("Still responding…", timeout=2)
+            return
+        self._set_orb_open(True)
+        self._orb_worker = self._run_orb()
+
+    def _set_orb_open(self, active: bool) -> None:
+        self.orb_open = active
+        chat_input = self.query_one("#chat-input", PasteInput)
+        chat_input.disabled = active
+        self.query_one("#orb-banner", Static).display = active
+        self.query_one("#input-box").set_class(active, "-paused")
+        if not active:
+            chat_input.focus()
+
+    @work(exclusive=True, group="orb")
+    async def _run_orb(self) -> None:
+        from core.orb_launcher import OrbLaunchError
+
+        try:
+            async with self._orb_session_factory() as electron:
+                await electron.wait()
+        except OrbLaunchError as exc:
+            self._add_entry("error", f"Orb failed to start: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            self._add_entry("error", f"Orb error: {exc or exc.__class__.__name__}")
+        finally:
+            self._set_orb_open(False)
+            self._refresh_counter()  # the orb's turns are logged to the same telemetry file
+
+    async def action_quit(self) -> None:
+        """Ctrl+Q: close the orb first (stops Electron + server), then quit."""
+        worker = self._orb_worker
+        if worker is not None and worker.is_running:
+            worker.cancel()
+            try:
+                await worker.wait()
+            except (WorkerCancelled, WorkerFailed):
+                pass
+        self.exit()
 
     # ------------------------------------------------------------ chat history
 

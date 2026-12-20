@@ -298,3 +298,29 @@ data = response.parsed if isinstance(response.parsed, dict) else json.loads(resp
 - Automatic idle/proactive loop in the server (needs cursor/interaction input from the shell); today only
   `/proactive/test` triggers one. Screen capture for `screen_checkin`.
 - A live Gemini/Fish check script (no real calls were made in Phase 1).
+
+## Companion Orb — Phase 3: live wiring (2026-12-20)
+
+Terminal F6 → `core/orb_launcher.OrbSession` → `python -m core.orb_server` → `ORB_READY port=P token=T`
+→ Electron (`ORB_PORT`, `ORB_TOKEN`) → WS chat, Fish TTS with amplitude, screenshot vision. No real
+Gemini/Fish calls were made; everything is tested with mocks or the `--fake` server.
+
+- **Ready line**: `ORB_READY port=<PORT> token=<TOKEN>` (stdout, flushed). A human line goes to stderr.
+  `--port N` / `--fake` CLI flags; `--fake` = FakeBrain/FakeTTS.
+- **/status** (token): `{ok_count, daily_limit, remaining, mood}`. `/tts/*` and `/status` send
+  `Access-Control-Allow-Origin: *` because the renderer is a `file://` page.
+- **Launcher**: spawns the server with stdout/stderr PIPE (both drained afterwards so the pipes
+  never block; the last 40 stderr lines go into `OrbLaunchError`). Electron gets DEVNULL so it cannot
+  scribble on the Textual screen. Electron binary = `orb/node_modules/electron/dist/electron.exe`
+  (from `path.txt`). `.bin/electron.cmd` does run under `create_subprocess_exec` (verified), but it is
+  a `cmd → node cli.js → electron.exe` chain; terminating it would orphan the window. Exit: terminate
+  Electron, then the server (3 s grace, then kill); ProcessLookupError is swallowed.
+- **TUI**: F6 `action_pop_out` runs the session in an exclusive `orb` worker; the input is disabled with
+  a banner; on exit the input re-enables and the counter refreshes. `action_quit` cancels and awaits the
+  orb worker first, so Ctrl+Q always runs `__aexit__`.
+- **Electron**: `ws_client.js` (reconnect 1/2/4/8/10 s), `audio.js` (fetch → blob → Audio →
+  MediaElementSource → Analyser fft 256 → RMS → EMA → `--amp`; speechSynthesis fallback without
+  `[cues]`), `screenshot.js` (desktopCapturer 1920×1080 primary display → PNG base64, resized to
+  1280 wide if > 5 MiB), per-emotion `--glow-color`. `fake_feed.js` only runs with `--fake`.
+- **Deferred**: proactive idle loop (Phase 4), the settings panel, a real `vine_boom` file,
+  parent-death watchdog (the server/Electron outlive a hard-killed terminal).

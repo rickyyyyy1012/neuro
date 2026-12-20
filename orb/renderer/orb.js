@@ -1,7 +1,10 @@
 // Orb renderer: eyes on a canvas, glow via CSS vars, hover bar, drag, hit-testing.
 // Talks to main.js only through window.orbBridge (preload). Messages arrive as DOM events:
-//   window "orb:message"  detail {type: "reply", reply, emotion, sfx}   (fake_feed.js in Phase 2)
-//   window "orb:send"     detail {text}                                  (emitted when the user hits Enter)
+//   window "orb:message"  detail {type: "reply", id?, reply, emotion, sfx, mood?, source?}
+//                         (ws_client.js, or fake_feed.js with --fake)
+//   window "orb:send"     detail {text, image}   fired after a message is handed to the feed
+//   window "orb:mute"     detail {muted}         fired when Mute is toggled
+// A feed registers with OrbUI.setFeed({send(msg) -> {ok, error?}}).
 (function () {
   "use strict";
 
@@ -11,6 +14,7 @@
     // Allows opening index.html in a plain browser for layout checks.
     setOver() {}, dragStart() {}, move() {}, dragEnd() {}, resize() {}, popback() {},
     isDev: () => Promise.resolve(true), onCursor: () => () => {},
+    getConfig: () => Promise.resolve({ fake: true, dev: true }),
   };
 
   const root = document.documentElement;
@@ -25,6 +29,8 @@
   const say = document.getElementById("say");
   const bubble = document.getElementById("bubble");
   const dev = document.getElementById("dev");
+  const conn = document.getElementById("conn");
+  const chip = document.getElementById("chip");
   const btn = {
     input: document.getElementById("btn-input"),
     mute: document.getElementById("btn-mute"),
@@ -75,6 +81,10 @@
     press: null,
     muted: false,
     devOn: false,
+    devInfo: "",
+    busy: false,
+    connection: "init", // "init" | "connecting" | "open" | "closed"
+    feed: null,
     devAllowed: false,
     fps: 0,
   };
@@ -223,6 +233,7 @@
     S.emoTo = Emotions.get(target);
     S.emoStart = now;
     S.emotion = target;
+    root.style.setProperty("--glow-color", Emotions.glowColor(target));
   }
 
   function currentEmotion(now) {
@@ -315,8 +326,10 @@
   // --------------------------------------------------------------- bubble
 
   let bubbleTimer = null;
-  function showBubble(text, ms) {
+  function showBubble(text, ms, kind) {
     bubble.textContent = text;
+    bubble.classList.toggle("error", kind === "error");
+    bubble.classList.toggle("proactive", kind === "proactive");
     bubble.classList.add("show");
     clearTimeout(bubbleTimer);
     bubbleTimer = setTimeout(() => bubble.classList.remove("show"), ms || 2500 + text.length * 45);
@@ -329,9 +342,59 @@
     if (m.type !== "reply") return;
     if (S.sleep !== "awake") setSleep("awake");
     setEmotion(m.emotion);
-    if (m.reply) showBubble(String(m.reply));
+    if (m.reply) showBubble(String(m.reply), 0, m.source === "proactive" ? "proactive" : "");
     playSfx(m.sfx);
   });
+
+  function showError(text) {
+    showBubble(String(text), 3500, "error");
+  }
+
+  // -------------------------------------------------------------- sending
+
+  /** Hand a message to the active feed. Returns true if it was accepted. */
+  function sendMessage(msg) {
+    if (S.busy) {
+      showError("Hang on, still thinking about the last one.");
+      return false;
+    }
+    if (!S.feed) {
+      showError("Not connected yet.");
+      return false;
+    }
+    const res = S.feed.send(msg) || { ok: false, error: "Not sent." };
+    if (!res.ok) {
+      showError(res.error || "Not sent.");
+      return false; // the typed text stays in the box
+    }
+    say.value = "";
+    window.dispatchEvent(new CustomEvent("orb:send", { detail: { text: msg.text, image: Boolean(msg.image_b64) } }));
+    return true;
+  }
+
+  function setBusy(b) {
+    S.busy = Boolean(b);
+    btn.shot.disabled = S.busy;
+    bubble.classList.toggle("waiting", S.busy);
+  }
+
+  function setConnection(state) {
+    const was = S.connection;
+    S.connection = state;
+    conn.hidden = state === "open" || state === "init";
+    conn.title = state === "connecting" ? "Connecting to neuro…" : "Connection lost: retrying";
+    if (was === "open" && state !== "open") showError("Lost connection to neuro, retrying…");
+  }
+
+  let chipTimer = null;
+  function showChip(text, ms) {
+    chip.textContent = text;
+    chip.hidden = false;
+    clearTimeout(chipTimer);
+    chipTimer = setTimeout(() => {
+      chip.hidden = true;
+    }, ms || 1000);
+  }
 
   // ------------------------------------------------------------ hover bar
 
@@ -354,8 +417,9 @@
     S.muted = !S.muted;
     btn.mute.setAttribute("aria-pressed", String(S.muted));
     btn.mute.title = S.muted ? "Unmute sounds" : "Mute sounds";
+    window.dispatchEvent(new CustomEvent("orb:mute", { detail: { muted: S.muted } }));
   });
-  btn.shot.addEventListener("click", () => showBubble("Screenshots arrive in a later phase.", 2200));
+  // btn.shot is wired by screenshot.js (the only screenshot trigger).
   btn.settings.addEventListener("click", () => showBubble("Settings arrive in a later phase.", 2200));
   btn.popback.addEventListener("click", () => bridge.popback());
 
@@ -370,8 +434,15 @@
     e.preventDefault();
     const text = say.value.trim();
     if (!text) return;
-    say.value = "";
-    window.dispatchEvent(new CustomEvent("orb:send", { detail: { text } }));
+    sendMessage({ text });
+  });
+
+  // Ctrl+Q quits the orb (same path as Pop-back); Esc never quits.
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "q") {
+      e.preventDefault();
+      bridge.popback();
+    }
   });
 
   // ------------------------------------------------------------- drawing
@@ -561,7 +632,8 @@
     if (S.devOn) {
       dev.textContent =
         `emotion ${S.emotion}\namp     ${S.amp.toFixed(2)}\nsleep   ${S.sleep}\n` +
-        `gaze    ${S.gaze.x.toFixed(2)},${S.gaze.y.toFixed(2)}\nover    ${S.over}\nfps     ${S.fps}`;
+        `gaze    ${S.gaze.x.toFixed(2)},${S.gaze.y.toFixed(2)}\nover    ${S.over}\nfps     ${S.fps}` +
+        (S.devInfo ? `\n${S.devInfo}` : "");
     }
     requestAnimationFrame(frame);
   }
@@ -589,10 +661,30 @@
       return S.devOn;
     },
     isTyping: () => document.activeElement === say,
+    // Phase 3 wiring
+    setFeed(feed) {
+      S.feed = feed;
+    },
+    sendMessage,
+    setBusy,
+    get busy() {
+      return S.busy;
+    },
+    get muted() {
+      return S.muted;
+    },
+    setConnection,
+    showError,
+    showChip,
+    setDevInfo(text) {
+      S.devInfo = String(text || "");
+    },
+    getInputText: () => say.value,
   };
 
-  bridge.isDev().then((v) => {
-    S.devAllowed = Boolean(v);
+  // The D overlay is allowed with --dev, and in live mode (it shows quota + mood).
+  bridge.getConfig().then((cfg) => {
+    S.devAllowed = Boolean(cfg.dev || !cfg.fake);
   });
 
   window.addEventListener("resize", layout);

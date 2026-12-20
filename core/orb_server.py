@@ -9,9 +9,18 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          or ``{"type": "error", "error"}``. Bad token -> 401 before upgrade.
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id; 404 if unknown.
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
+- ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood"}``.
 
-Run for real with ``python -m core.orb_server``: prints one JSON line
-``{"event": "ready", "host", "port", "token"}`` to stdout for the Phase 2 shell.
+``/tts`` and ``/status`` send ``Access-Control-Allow-Origin: *`` so the Electron page
+(a ``file://`` origin) can ``fetch`` them; the token still gates every response.
+
+Run with ``python -m core.orb_server [--port N] [--fake]``. Once listening it prints
+exactly one machine-parseable line to stdout and flushes::
+
+    ORB_READY port=<PORT> token=<TOKEN>
+
+``core.orb_launcher.OrbSession`` reads that line. ``--fake`` uses FakeBrain/FakeTTS
+(no model or TTS calls) for offline checks.
 """
 
 from __future__ import annotations
@@ -20,12 +29,16 @@ import asyncio
 import base64
 import binascii
 from collections import OrderedDict
+import argparse
+from collections.abc import Callable
 import hmac
 import json
 import secrets
 import sys
 from typing import Any, Protocol
 import uuid
+
+from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
@@ -37,6 +50,13 @@ MAX_IMAGE_BYTES = 6 * 1024 * 1024
 ALLOWED_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp"}
 DISCONNECT_POLL_S = 0.05
 DEFAULT_PROACTIVE_SEED = "Say hi and check in briefly."
+READY_PREFIX = "ORB_READY"
+CORS_PATHS = ("/tts/", "/status")
+
+
+def ready_line(port: int, token: str) -> str:
+    """The exact stdout line the launcher waits for."""
+    return f"{READY_PREFIX} port={port} token={token}"
 
 
 class Brain(Protocol):
@@ -61,12 +81,14 @@ class OrbServer:
         *,
         token: str | None = None,
         seed_source: Any | None = None,
+        status_source: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.config = config
         self.brain = brain
         self.tts = tts
         self.token = token or secrets.token_urlsafe(32)
         self.seed_source = seed_source  # callable () -> str, e.g. idle seed picker
+        self.status_source = status_source or self._default_status
         self._busy = asyncio.Lock()
         self._replies: OrderedDict[str, str] = OrderedDict()
         self._audio: OrderedDict[str, bytes] = OrderedDict()
@@ -78,7 +100,9 @@ class OrbServer:
 
     def make_app(self) -> web.Application:
         app = web.Application()
+        app.on_response_prepare.append(self._cors)
         app.router.add_get("/health", self.health)
+        app.router.add_get("/status", self.status)
         app.router.add_get("/ws", self.ws)
         app.router.add_get("/tts/{id}", self.tts_audio)
         app.router.add_post("/proactive/test", self.proactive_test)
@@ -138,6 +162,32 @@ class OrbServer:
                 await ws.send_json(event)
 
     # ------------------------------------------------------------ handlers
+
+    @staticmethod
+    async def _cors(request: web.Request, response: web.StreamResponse) -> None:
+        if request.path.startswith(CORS_PATHS):
+            response.headers["Access-Control-Allow-Origin"] = "*"
+
+    def _default_status(self) -> dict[str, Any]:
+        from core.mood import MoodState
+        from core.telemetry import today_ok_count
+
+        ok_count = today_ok_count(self.config.paths.requests_log)
+        limit = self.config.quota.daily_limit
+        return {
+            "ok_count": ok_count,
+            "daily_limit": limit,
+            "remaining": max(0, limit - ok_count),
+            "mood": MoodState.load(Path(self.config.paths.memory_dir) / "mood.json").to_dict(),
+        }
+
+    async def status(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            return web.json_response(self.status_source())
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"error": _short_error(exc)}, status=500)
 
     async def health(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True})
@@ -252,38 +302,58 @@ class OrbServer:
 # ------------------------------------------------------------------- main
 
 
-async def _serve() -> None:  # pragma: no cover - real wiring, not exercised by tests
-    from core.brain import CompanionBrain
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m core.orb_server")
+    parser.add_argument("--port", type=int, default=None, help="default: [companion] port; 0 = ephemeral")
+    parser.add_argument("--fake", action="store_true", help="FakeBrain + FakeTTS, no model/TTS calls")
+    return parser.parse_args(argv)
+
+
+async def _serve(args: argparse.Namespace) -> None:  # pragma: no cover - exercised via subprocess test
     from core.config import load_config
-    from core.history import ChatHistory
-    from core.idle import IdleController
-    from core.memory import MemoryStore
-    from core.tts import FishTTS
-    from providers.gemini import GeminiProvider
 
     config = load_config()
-    memory = MemoryStore(config)
-    brain = CompanionBrain(config, GeminiProvider(config), ChatHistory(), memory)
-    tts = FishTTS(config)
-    idle = IdleController(config)
+    closers: list[Callable[[], Any]] = []
+    seed: Callable[[], str] | None = None
+    if args.fake:
+        from core.orb_fakes import FakeBrain, FakeTTS
 
-    def seed() -> str:
-        candidates = idle.available_seeds()
-        return idle.rng.choice(candidates).text if candidates else DEFAULT_PROACTIVE_SEED
+        brain: Any = FakeBrain(delay_s=0.4)
+        tts: Any = FakeTTS()
+    else:
+        from core.brain import CompanionBrain
+        from core.history import ChatHistory
+        from core.idle import IdleController
+        from core.memory import MemoryStore
+        from core.tts import FishTTS
+        from providers.gemini import GeminiProvider
+
+        memory = MemoryStore(config)
+        brain = CompanionBrain(config, GeminiProvider(config), ChatHistory(), memory)
+        tts = FishTTS(config)
+        idle = IdleController(config)
+        closers += [tts.close, memory.close]
+
+        def seed() -> str:
+            candidates = idle.available_seeds()
+            return idle.rng.choice(candidates).text if candidates else DEFAULT_PROACTIVE_SEED
 
     server = OrbServer(config, brain, tts, seed_source=seed)
-    port = await server.start()
-    print(json.dumps({"event": "ready", "host": HOST, "port": port, "token": server.token}), flush=True)
+    port = await server.start(args.port)
+    print(f"orb server listening on http://{HOST}:{port} ({'fake' if args.fake else 'live'})", file=sys.stderr)
+    print(ready_line(port, server.token), flush=True)
     try:
         await asyncio.Event().wait()
     finally:
         await server.stop()
-        await tts.close()
-        memory.close()
+        for close in closers:
+            result = close()
+            if asyncio.iscoroutine(result):
+                await result
 
 
 if __name__ == "__main__":  # pragma: no cover
     try:
-        asyncio.run(_serve())
+        asyncio.run(_serve(_parse_args()))
     except KeyboardInterrupt:
         sys.exit(0)

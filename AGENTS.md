@@ -72,6 +72,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── idle.py            # idle/sleep + proactive scheduler
 │   ├── tts.py             # Fish Audio TTS client
 │   ├── orb_server.py      # local 127.0.0.1 service for the orb (aiohttp)
+│   ├── orb_launcher.py    # OrbSession: server + Electron subprocesses (F6)
 │   └── orb_fakes.py       # FakeBrain / FakeTTS for offline checks
 ├── ui/
 │   ├── chat.py            # ChatApp, TranscriptLog, PasteInput
@@ -80,6 +81,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── theme.py           # themes + icon sets
 │   ├── widgets.py         # transcript entries + Rich renderers
 │   └── neuro.tcss         # the single stylesheet
+├── orb/                   # Electron companion window (Node; `npm test` in orb/)
 ├── assets/sfx/            # orb sound effects (Phase 2)
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
@@ -102,7 +104,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Run the app**: `python -m app`
 - **Run tests**: `python -m pytest`
 - **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
-- **Keybindings**: `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
+- **Keybindings**: `F6` pop out to the desktop orb (terminal pauses until it closes), `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
 - **UI themes**: Three Textual themes in `ui/theme.py` — `midnight` (default), `mono`, `amber`; selected by `[ui] theme`, switchable with `F3` or the settings modal. Do not add more without approval. All styles live in `ui/neuro.tcss`.
 - **Clipboard**: Always use `core/clipboard.py` (`pyperclip` with Textual OSC 52 / `App.clipboard` fallback). Never log clipboard contents.
 - **Chat history**: `core/history.py` stores one `history/<chat_id>.jsonl` per chat (first line is a

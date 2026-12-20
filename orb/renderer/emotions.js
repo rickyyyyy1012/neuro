@@ -55,6 +55,21 @@
     sleepy: { left: eye({ upper: 0.5, tilt: -0.08 }), right: eye({ upper: 0.5, tilt: -0.08 }), gx: 0, gy: 0.1, blinkMs: 380 },
   };
 
+  // Outer glow colour per emotion (CSS --glow-color). Eye glow stays white-blue.
+  const GLOW_COLORS = {
+    neutral: "rgba(170, 220, 255, 0.85)",
+    happy: "rgba(255, 214, 140, 0.85)",
+    smug: "rgba(205, 170, 255, 0.85)",
+    annoyed: "rgba(255, 130, 110, 0.85)",
+    surprised: "rgba(140, 245, 255, 0.9)",
+    thinking: "rgba(150, 170, 255, 0.85)",
+    sleepy: "rgba(150, 150, 205, 0.7)",
+  };
+
+  function glowColor(name) {
+    return GLOW_COLORS[isEmotion(name) ? name : "neutral"];
+  }
+
   function isEmotion(name) {
     return Object.prototype.hasOwnProperty.call(TABLE, name);
   }
@@ -80,5 +95,5 @@
     };
   }
 
-  return { NAMES, TABLE, TRANSITION_MS, isEmotion, get, mix };
+  return { NAMES, TABLE, GLOW_COLORS, TRANSITION_MS, isEmotion, get, mix, glowColor };
 });

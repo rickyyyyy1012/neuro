@@ -1,10 +1,16 @@
-// Electron main process for the companion orb (Phase 2: visuals only, fake feed).
+// Electron main process for the companion orb.
+// Live mode (default): the renderer talks to core/orb_server.py on ORB_PORT with ORB_TOKEN,
+// both set by core/orb_launcher.py (F6 in neuro-chat). `--fake` runs the offline fake feed.
 "use strict";
 
-const { app, BrowserWindow, ipcMain, screen } = require("electron");
+const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require("electron");
 const path = require("node:path");
+const { selectPrimarySource } = require("./renderer/screenshot.js");
 
 const DEV = process.argv.includes("--dev");
+const FAKE = process.argv.includes("--fake");
+const SHOT_SIZE = { width: 1920, height: 1080 };
+const MAX_SHOT_BYTES = 5 * 1024 * 1024; // server accepts 6 MiB decoded
 const SIZE = 320;
 const MIN_SIZE = 200;
 const MAX_SIZE = 600;
@@ -144,6 +150,37 @@ ipcMain.on("resize", (_e, msg) => {
 ipcMain.on("popback", () => app.quit());
 
 ipcMain.handle("is-dev", () => DEV);
+
+ipcMain.handle("get-config", () => ({
+  port: process.env.ORB_PORT ? Number(process.env.ORB_PORT) : null,
+  token: process.env.ORB_TOKEN || null,
+  fake: FAKE,
+  dev: DEV,
+}));
+
+// Screenshot of the primary display, on explicit request from the hover-bar button only.
+ipcMain.handle("capture-screen", async () => {
+  if (!win) return { ok: false, error: "no_window" };
+  win.setOpacity(0); // keep the orb itself out of the shot
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: SHOT_SIZE });
+    const source = selectPrimarySource(sources, screen.getPrimaryDisplay().id);
+    if (!source || source.thumbnail.isEmpty()) return { ok: false, error: "no_screen" };
+    let image = source.thumbnail;
+    let png = image.toPNG();
+    if (png.length > MAX_SHOT_BYTES) {
+      image = image.resize({ width: 1280 });
+      png = image.toPNG();
+    }
+    const size = image.getSize();
+    return { ok: true, mime: "image/png", base64: png.toString("base64"), width: size.width, height: size.height };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  } finally {
+    if (win && !win.isDestroyed()) win.setOpacity(1);
+  }
+});
 
 // --------------------------------------------------------------- lifecycle
 

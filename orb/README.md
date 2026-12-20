@@ -1,19 +1,25 @@
-# orb: desktop companion window (Phase 2)
+# orb: desktop companion window
 
-An Electron shell that renders and animates the companion orb against a **fake local feed**.
-It is not wired to the Python brain yet and makes no network or API calls.
+An Electron window for neuro-chat's companion. In live mode it talks to `core/orb_server.py`
+over a local WebSocket. In `--fake` mode it runs offline with canned replies.
 
 ## Run
+
+The normal way is from neuro-chat: press **F6**. The terminal pauses and `core/orb_launcher.py`
+does the rest:
+1. Starts `python -m core.orb_server`.
+2. Waits for its `ORB_READY port=… token=…` line.
+3. Starts Electron with `ORB_PORT` / `ORB_TOKEN` set.
+
+Pop-back or Ctrl+Q in the orb closes it and the terminal resumes.
 
 ```powershell
 cd orb
 npm install
-npm test        # eye math + emotion table, plain node (node --test test/)
-npm start       # the orb
-npm run dev     # same, with detached devtools and the D overlay enabled
+npm test         # pure JS tests: eye math, emotions, ws backoff, audio RMS, screen selection
+npm run fake     # offline: fake feed, no server (S/A/D previews, devtools)
+npm start        # live mode; needs ORB_PORT/ORB_TOKEN (use F6 instead)
 ```
-
-Run `npm start` from a normal Windows Terminal tab.
 
 ## Using it
 
@@ -21,31 +27,30 @@ Run `npm start` from a normal Windows Terminal tab.
 - **Drag** the orb body to move the window; it bounces on drop and is clamped on-screen.
 - **Ctrl + mouse wheel** over the orb resizes the window (200-600 px).
 - **Bar** (Tab / Shift+Tab / Enter work):
-  - `✎` toggles the text box (Enter sends, Esc closes)
-  - `♪` mutes sounds
-  - `▣` screenshot (placeholder)
-  - `⏏` pop back (quits the orb)
+  - `✎` toggles the text box (Enter sends, Esc closes the box)
+  - `♪` mutes speech and sounds, stopping any current playback
+  - `▣` sends a screenshot of the primary display; the text in the box is the prompt, or "Look at my screen."
+  - `⏏` pop back (quits the orb, back to the terminal)
   - `⚙` settings (placeholder)
-- **Keys** (orb window focused, not while typing):
-  - `S` sleep-cycle preview (awake → sleepy → asleep after 2.5 s; S again wakes)
-  - `A` ramps `--amp` 0 → 1 over 2 s
-  - `D` dev overlay (`npm run dev` only)
-- Each message you send gets a canned reply. Replies rotate through all 7 emotions:
-  neutral, happy, smug, annoyed, surprised, thinking, sleepy.
+- **Keys:**
+  - `Ctrl+Q` pops back. `Esc` never quits.
+  - `D` toggles the dev overlay. In live mode it also shows requests today / limit and the mood, from `GET /status`.
+  - `S` / `A` (fake mode): sleep-cycle and amplitude previews.
+- **Connection:** a red dot on the orb's rim means the WebSocket is down. The orb retries after 1 s, 2 s, 4 s, 8 s, then every 10 s, with the same token. Sending while disconnected shows an error and keeps your text.
 
 ## Files
 
 | file | role |
 |---|---|
-| `main.js` | transparent, frameless, always-on-top window; click-through toggling; drag/resize/clamp; global cursor feed |
+| `main.js` | window, click-through, drag/resize/clamp, cursor feed, `get-config`, `capture-screen` (desktopCapturer) |
 | `preload.js` | `window.orbBridge`: the only API the sandboxed renderer gets |
-| `renderer/eyes.js` | pure gaze/blink/breath math (no DOM), shared with tests |
-| `renderer/emotions.js` | emotion → eye-shape parameters + interpolation |
-| `renderer/orb.js` | canvas eyes, glow vars, hover bar, drag, hit-testing, WebAudio pop/blip |
-| `renderer/fake_feed.js` | canned replies + S/A/D hotkeys (Phase 3 swaps this for the WebSocket client) |
+| `renderer/eyes.js` | pure gaze/blink/breath math |
+| `renderer/emotions.js` | emotion → eye shapes + glow colour |
+| `renderer/orb.js` | canvas eyes, glow vars, hover bar, drag, hit-testing, send/busy/connection UI |
+| `renderer/ws_client.js` | live feed: reconnecting WebSocket + `/status` polling for the overlay |
+| `renderer/audio.js` | `/tts` fetch → `<audio>` → AnalyserNode → `--amp`; speechSynthesis fallback |
+| `renderer/screenshot.js` | screenshot button → `captureScreen()` → chat with `image_b64` |
+| `renderer/fake_feed.js` | offline feed for `--fake` |
 
-Messages use DOM events, so Phase 3 only replaces `fake_feed.js`:
-- `window` `orb:send` `{text}` is fired when the user presses Enter.
-- `window` `orb:message` `{type: "reply", reply, emotion, sfx}` is what the orb reacts to.
-
-`sfx: "vine_boom"` plays a synthesized low boom until a user-supplied `assets/sfx/vine_boom` file is wired up.
+Screenshots are opt-in: the button is the only trigger. The orb hides itself for about 120 ms
+while the shot is taken.

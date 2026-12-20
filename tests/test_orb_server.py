@@ -136,3 +136,83 @@ async def test_proactive_test_broadcasts() -> None:
         assert brain.calls[0][0] == "proactive"
     finally:
         await server.stop()
+
+
+# ------------------------------------------------------------- Phase 3 additions
+
+
+async def test_ready_line_from_real_subprocess() -> None:
+    """`python -m core.orb_server --fake --port 0` prints the exact ORB_READY line (no model calls)."""
+    import re
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "core.orb_server", "--fake", "--port", "0",
+        cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        line = (await asyncio.wait_for(proc.stdout.readline(), 20)).decode().rstrip("\r\n")
+        match = re.fullmatch(r"ORB_READY port=(\d+) token=([A-Za-z0-9_-]{32,})", line)
+        assert match, line
+        port, token = int(match.group(1)), match.group(2)
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"http://127.0.0.1:{port}/health") as r:
+                assert r.status == 200
+            async with s.ws_connect(f"http://127.0.0.1:{port}/ws", params={"token": token}) as ws:
+                await ws.send_json({"type": "chat", "text": "ping"})
+                ev = await ws.receive_json(timeout=10)
+                assert ev["type"] == "reply" and ev["reply"] == "you said: ping"
+    finally:
+        proc.terminate()
+        await proc.wait()
+
+
+def test_ready_line_format() -> None:
+    from core.orb_server import ready_line
+
+    assert ready_line(8765, "abc") == "ORB_READY port=8765 token=abc"
+
+
+async def test_status_endpoint_and_cors() -> None:
+    server = OrbServer(
+        AppConfig(), FakeBrain(), FakeTTS(),
+        status_source=lambda: {"ok_count": 7, "daily_limit": 500, "remaining": 493, "mood": {"energy": 0.5}},
+    )
+    port = await server.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"{base}/status", params={"token": "nope"}) as r:
+                assert r.status == 401
+            async with s.get(f"{base}/status", params={"token": server.token}) as r:
+                assert r.status == 200 and (await r.json())["ok_count"] == 7
+                assert r.headers["Access-Control-Allow-Origin"] == "*"
+            async with s.get(f"{base}/tts/missing", params={"token": server.token}) as r:
+                assert r.status == 404 and r.headers["Access-Control-Allow-Origin"] == "*"
+            async with s.get(f"{base}/health") as r:
+                assert "Access-Control-Allow-Origin" not in r.headers
+    finally:
+        await server.stop()
+
+
+async def test_default_status_reads_telemetry_and_mood(tmp_path) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    from core.config import PathsSection
+    from core.telemetry import log_request
+
+    log = tmp_path / "logs" / "requests.jsonl"
+    log_request(provider="g", model="m", est_input_tokens=1, latency_ms=1, ok=True, path=log,
+                ts=datetime.now(timezone.utc))
+    (tmp_path / "memory").mkdir()
+    (tmp_path / "memory" / "mood.json").write_text(
+        json.dumps({"energy": 0.9, "mischief": 0.1, "updated_at": "2026-12-20T00:00:00+00:00"})
+    )
+    cfg = AppConfig(paths=PathsSection(memory_dir=str(tmp_path / "memory"), requests_log=str(log)))
+    status = OrbServer(cfg, FakeBrain(), FakeTTS())._default_status()
+    assert status["ok_count"] == 1 and status["daily_limit"] == 500 and status["remaining"] == 499
+    assert status["mood"]["energy"] == 0.9
