@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 import time
 import tomllib
 from typing import Any
+import uuid
 
 import tomli_w
 from textual import events, on, work
@@ -36,7 +38,12 @@ DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
 KEY_HINTS = "F6 orb  ·  F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
-ORB_BANNER = "Pop-out open — close the orb to return"
+ORB_BANNER = "Orb open — chat here goes through the orb  ·  close the orb to return"
+ORB_ERROR_TEXT = {
+    "busy": "The orb is still answering the last message — try again in a moment.",
+    "GeminiRateLimitError": "Rate limited by Gemini — try again in a bit.",
+    "MissingAPIKeyError": "No Gemini key set up yet.",
+}
 
 OrbSessionFactory = Callable[[], Any]  # returns an async context manager yielding the Electron process
 
@@ -140,6 +147,11 @@ class ChatApp(App[None]):
         self._orb_session_factory = orb_session_factory or _default_orb_session
         self._orb_worker: Worker[None] | None = None
         self.orb_open: bool = False
+        # Phase 5 unified chat: while the orb is open, sends go over this link (an
+        # core.orb_launcher.OrbLink) and the orb server is the only writer of history/memory.
+        self._orb_link: Any | None = None
+        self._orb_link_failed = False
+        self._orb_pending: str | None = None  # request_id of the terminal message in flight
         self.provider = provider
         self.config = config if config is not None else AppConfig()
         self.config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
@@ -350,6 +362,9 @@ class ChatApp(App[None]):
         if self.is_streaming:
             self.notify("Still responding…", timeout=2)
             return
+        if self.orb_open:
+            self._submit_via_orb(event.input, text)
+            return
         event.input.value = ""
         self._add_entry("user", text)
         self.messages.append({"role": "user", "content": text})
@@ -457,7 +472,7 @@ class ChatApp(App[None]):
         self.notify(f"Theme: {name}", timeout=1.5)
 
     def action_open_history(self) -> None:
-        if isinstance(self.screen, (SettingsScreen, HistoryScreen)):
+        if isinstance(self.screen, (SettingsScreen, HistoryScreen)) or self._orb_blocks("switch chats"):
             return
         if self.history is None:
             self.notify("Chat history is not enabled", timeout=2)
@@ -472,8 +487,15 @@ class ChatApp(App[None]):
             self._apply_history_result,
         )
 
+    def _orb_blocks(self, what: str) -> bool:
+        """While the orb is open the server owns history and [orb] config: no local writes."""
+        if self.orb_open:
+            self.notify(f"Close the orb first to {what}", timeout=2)
+            return True
+        return False
+
     def action_new_chat(self) -> None:
-        if isinstance(self.screen, (SettingsScreen, HistoryScreen)):
+        if isinstance(self.screen, (SettingsScreen, HistoryScreen)) or self._orb_blocks("start a new chat"):
             return
         if self.is_streaming:
             self.notify("Streaming in progress", severity="warning", timeout=2)
@@ -483,6 +505,8 @@ class ChatApp(App[None]):
     def action_open_settings(self) -> None:
         if self.is_streaming or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
+        if self._orb_blocks("open settings"):
+            return
         self.push_screen(
             SettingsScreen(config=self.config, config_path=self.config_path),
             self._apply_settings,
@@ -491,7 +515,7 @@ class ChatApp(App[None]):
     # ---------------------------------------------------------------- orb (F6)
 
     def action_pop_out(self) -> None:
-        """F6: pause the terminal and open the desktop orb until it pops back."""
+        """F6: open the desktop orb. The terminal stays usable; its chats go through the orb."""
         if self.orb_open or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
         if self.is_streaming:
@@ -502,31 +526,145 @@ class ChatApp(App[None]):
 
     def _set_orb_open(self, active: bool) -> None:
         self.orb_open = active
-        chat_input = self.query_one("#chat-input", PasteInput)
-        chat_input.disabled = active
         self.query_one("#orb-banner", Static).display = active
-        self.query_one("#input-box").set_class(active, "-paused")
+        self.query_one("#input-box").set_class(active, "-orb")
         if not active:
-            chat_input.focus()
+            self.query_one("#chat-input", PasteInput).focus()
 
     @work(exclusive=True, group="orb")
     async def _run_orb(self) -> None:
         from core.orb_launcher import OrbLaunchError
 
+        reader: asyncio.Task[None] | None = None
+        self._orb_link_failed = False
         try:
-            async with self._orb_session_factory() as electron:
-                await electron.wait()
+            session = self._orb_session_factory()
+            async with session as electron:
+                link = getattr(session, "link", None)
+                if link is None:
+                    self._orb_link_failed = True
+                    reason = getattr(session, "link_error", None)
+                    detail = f" ({reason})" if reason else ""
+                    self._add_entry(
+                        "error", f"Orb chat link unavailable{detail} — close the orb to chat here."
+                    )
+                else:
+                    self._orb_link = link
+                    reader = asyncio.create_task(self._read_orb_link(link))
+                try:
+                    await electron.wait()
+                finally:
+                    self._orb_link = None
+                    if reader is not None:
+                        reader.cancel()
+                        await asyncio.gather(reader, return_exceptions=True)
         except OrbLaunchError as exc:
             self._add_entry("error", f"Orb failed to start: {exc}")
         except Exception as exc:  # noqa: BLE001
             self._add_entry("error", f"Orb error: {exc or exc.__class__.__name__}")
         finally:
+            self._orb_link = None
+            if self._orb_pending is not None:
+                self._orb_request_failed(self._orb_pending, "The orb closed before replying.")
             self._set_orb_open(False)
             self._refresh_counter()  # the orb's turns are logged to the same telemetry file
             self._reload_orb_settings()
+            self._reload_chat_after_orb()
+
+    # ------------------------------------------------- unified chat (Phase 5)
+
+    def _submit_via_orb(self, chat_input: Input, text: str) -> None:
+        """Enter while the orb is open: the orb server runs the turn (single writer)."""
+        link = self._orb_link
+        if link is None or getattr(link, "closed", False):
+            if self._orb_link_failed or link is not None:
+                self.notify("Orb chat link is down — close the orb to chat here", severity="warning", timeout=3)
+            else:
+                self.notify("The orb is still starting…", timeout=2)
+            return
+        chat_input.value = ""
+        self._add_entry("user", text)
+        self.messages.append({"role": "user", "content": text})
+        request_id = uuid.uuid4().hex
+        self._orb_pending = request_id
+        self._set_streaming(True)  # "Thinking…" spinner until the reply arrives over the WS
+        self._send_via_orb(link, text, request_id)
+
+    @work(group="orb-send")
+    async def _send_via_orb(self, link: Any, text: str, request_id: str) -> None:
+        try:
+            sent = await link.send_chat(text, chat_id=self.chat_id, request_id=request_id)
+        except Exception:  # noqa: BLE001
+            sent = False
+        if not sent:
+            self._orb_request_failed(request_id, "Could not reach the orb.")
+
+    def _orb_request_failed(self, request_id: str, message: str) -> None:
+        if self._orb_pending != request_id:
+            return
+        self._orb_pending = None
+        if self.is_streaming:
+            self._set_streaming(False)
+        if self.messages and self.messages[-1]["role"] == "user":
+            self.messages.pop()
+        self._add_entry("error", message)
+        self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
+
+    async def _read_orb_link(self, link: Any) -> None:
+        try:
+            async for event in link.events():
+                self._on_orb_event(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a dropped socket ends the reader
+            pass
+        if self._orb_pending is not None:
+            self._orb_request_failed(self._orb_pending, "Lost the connection to the orb.")
+
+    def _on_orb_event(self, event: dict[str, Any]) -> None:
+        """Render a server event: replies to any client, proactive turns, errors for us."""
+        kind = event.get("type")
+        if kind == "error":
+            request_id = event.get("request_id")
+            if request_id and request_id == self._orb_pending:
+                code = str(event.get("error") or "error")
+                self._orb_request_failed(request_id, ORB_ERROR_TEXT.get(code, f"Orb error: {code}"))
+            return
+        if kind not in ("reply", "proactive"):
+            return
+        reply = str(event.get("reply") or "")
+        request_id = event.get("request_id")
+        if kind == "reply" and request_id and request_id == self._orb_pending:
+            self._orb_pending = None
+            self._set_streaming(False)
+        elif kind == "reply":
+            # A turn the orb started (the screenshot button): show what was sent too.
+            user_text = str(event.get("user_text") or "")
+            if event.get("has_image"):
+                user_text = f"[screenshot] {user_text}".rstrip()
+            if user_text:
+                self._add_entry("user", user_text)
+                self.messages.append({"role": "user", "content": user_text})
+        if reply:
+            self.messages.append({"role": "assistant", "content": reply})
+            self.last_response = reply
+            self._add_entry("assistant", reply)
+        self._refresh_counter()
+        self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
+
+    def _reload_chat_after_orb(self) -> None:
+        """Back to the local path: re-read the active chat (the orb server wrote to it) and
+        rescope memory's recent buffer to it."""
+        if self.history is None or self.chat_id is None:
+            return
+        try:
+            if self.history.exists(self.chat_id):
+                self._show_chat(self.history.load_messages(self.chat_id))
+        except (OSError, ValueError) as exc:
+            self.notify(f"Could not reload chat: {exc}", severity="warning", timeout=3)
 
     def _reload_orb_settings(self) -> None:
-        """The orb's settings panel writes [orb] to config.toml while the terminal is paused.
+        """The orb's settings panel writes [orb] to config.toml while the orb is open.
 
         Pick that up so a later F1 save (which writes the whole config) does not revert it.
         """

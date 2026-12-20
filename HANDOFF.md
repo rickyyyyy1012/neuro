@@ -17,7 +17,13 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 3 — WS wiring, Fish TTS playback, amplitude visuals, screenshot, F6 — DONE
 - Phase 4 — proactive idle loop, screen check-in, watchdog, orb settings — DONE
 - Phase 4.5 — Fish voice id in F1, orb text box removed, VRM dropped — DONE
-- Phase 5 — UNIFIED CHAT (NEXT): fix F6 locking terminal input — see below
+- Phase 5 — UNIFIED CHAT — DONE (feat/companion-orb-phase5): F6 no longer locks the
+  terminal. OrbSession opens a terminal WS (`/ws?client=terminal`, `session.link`);
+  terminal sends `{type:"chat", text, chat_id, request_id}`; the server broadcasts every
+  reply (`request_id`, `user_text`, `has_image` added) to all clients; errors go to the
+  sender only; screenshots are never requested from the terminal link. On orb close the
+  terminal reloads the active chat from disk (+ recent buffer). F1 / F4 / Ctrl+N are
+  refused while the orb is open (single writer).
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ## Key decisions (do NOT re-litigate)
@@ -65,7 +71,7 @@ use this to orient, then read only files relevant to the next phase.
   voice. Takes effect at the next F6.
 - Keep the ball: no VRM/Three.js avatar.
 
-## KNOWN ISSUE — F6 locks the terminal, so the user cannot chat (fix in Phase 5)
+## (FIXED in Phase 5) F6 locked the terminal, so the user could not chat
 
 Phase 3 disabled the terminal Input on F6, on the assumption that the orb
 would have its own text box. Phase 4.5 removed the orb text box ("terminal is

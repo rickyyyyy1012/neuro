@@ -68,7 +68,18 @@ class Spawner:
 
 
 def _session(tmp_path: Path, spawner: Spawner, **kw: Any) -> OrbSession:
+    kw.setdefault("link_factory", None)  # no terminal WS link unless a test asks for one
     return OrbSession(project_root=tmp_path, spawn=spawner, electron_path=tmp_path / "electron.exe", **kw)
+
+
+class FakeLink:
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+        self.closed = False
+
+    async def close(self) -> None:
+        self.log.append("link closed")
+        self.closed = True
 
 
 def test_parse_ready_line() -> None:
@@ -157,7 +168,7 @@ async def test_electron_spawn_failure_stops_server(tmp_path: Path) -> None:
         raise FileNotFoundError("electron.exe")
 
     with pytest.raises(OrbLaunchError, match="could not start Electron"):
-        async with OrbSession(project_root=tmp_path, spawn=spawner, electron_path=tmp_path / "x.exe"):
+        async with OrbSession(project_root=tmp_path, spawn=spawner, electron_path=tmp_path / "x.exe", link_factory=None):
             pass
     assert server.terminate_calls == 1
 
@@ -194,3 +205,73 @@ def test_real_orb_install_resolves_to_exe_on_windows() -> None:
     if sys.platform != "win32" or not (root / "node_modules").exists():
         pytest.skip("needs orb/node_modules on Windows")
     assert electron_binary(root).name == "electron.exe"
+
+
+# ------------------------------------------------- Phase 5: terminal WS link
+
+
+async def test_link_opened_on_enter_and_closed_first_on_exit(tmp_path: Path) -> None:
+    server = FakeProc([f"ORB_READY port=8765 token={TOKEN}\n".encode()], eof=False)
+    electron = FakeProc()
+    log: list[str] = []
+    opened: list[tuple[int, str]] = []
+
+    async def factory(port: int, token: str) -> FakeLink:
+        opened.append((port, token))
+        return FakeLink(log)
+
+    session = _session(tmp_path, Spawner(server, electron), link_factory=factory)
+    orig_stop = session._stop  # noqa: SLF001
+
+    async def stop(proc: Any) -> None:
+        if proc is not None:
+            log.append("stop electron" if proc is electron else "stop server")
+        await orig_stop(proc)
+
+    session._stop = stop  # type: ignore[method-assign]  # noqa: SLF001
+    async with session:
+        link = session.link
+        assert isinstance(link, FakeLink) and not link.closed
+        assert opened == [(8765, TOKEN)]  # opened after Electron, with the server's token
+        assert session.link_error is None
+    assert link.closed and session.link is None
+    assert log == ["link closed", "stop electron", "stop server"]
+
+
+async def test_link_failure_is_soft(tmp_path: Path) -> None:
+    server = FakeProc([f"ORB_READY port=1 token={TOKEN}\n".encode()], eof=False)
+    electron = FakeProc()
+
+    async def factory(port: int, token: str) -> Any:
+        raise ConnectionRefusedError("nope")
+
+    session = _session(tmp_path, Spawner(server, electron), link_factory=factory)
+    async with session as handle:
+        assert handle is electron  # the orb still runs
+        assert session.link is None and session.link_error == "ConnectionRefusedError"
+    assert electron.terminate_calls == 1 and server.terminate_calls == 1
+
+
+async def test_real_link_against_orb_server() -> None:
+    """open_orb_link talks to a real (in-process, fake-brain) orb server over 127.0.0.1."""
+    from core.config import AppConfig
+    from core.orb_fakes import FakeBrain, FakeTTS
+    from core.orb_launcher import open_orb_link
+    from core.orb_server import OrbServer
+
+    srv = OrbServer(AppConfig(), FakeBrain(), FakeTTS())
+    port = await srv.start(port=0, background=False)
+    try:
+        link = await open_orb_link(port, srv.token)
+        try:
+            assert await link.send_chat("hello", chat_id=None, request_id="r1")
+            events = link.events()
+            ev = await asyncio.wait_for(events.__anext__(), 5)
+            assert ev["type"] == "reply" and ev["reply"] == "you said: hello"
+            assert ev["request_id"] == "r1" and ev["user_text"] == "hello"
+        finally:
+            await link.close()
+        assert link.closed
+        assert not await link.send_chat("late", chat_id=None, request_id="r2")
+    finally:
+        await srv.stop()

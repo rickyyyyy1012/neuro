@@ -5,13 +5,15 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 
 - ``GET  /health``                    -> ``{"ok": true}`` (no token)
 - ``GET  /ws?token=...``              -> WebSocket (see "WS messages"). Bad token -> 401 before upgrade.
+                                         ``&client=terminal`` marks the terminal's link (Phase 5):
+                                         it chats like the renderer but is never asked for screenshots.
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id; 404 if unknown.
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
 - ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood"}``.
 
 WS messages, renderer -> server:
 
-- ``{"type": "chat", "text", "image_b64"?, "image_mime"?}``
+- ``{"type": "chat", "text", "image_b64"?, "image_mime"?, "chat_id"?, "request_id"?}``
 - ``{"type": "activity", "last_interaction_ms", "cursor_speed", "orb_hovered"}`` every few seconds;
   ``last_interaction_ms`` is how long ago (ms) the user last moved the cursor or used the orb.
 - ``{"type": "screenshot", "id", "ok", "image_b64"?, "image_mime"?}`` answering ``request_screenshot``.
@@ -19,12 +21,14 @@ WS messages, renderer -> server:
 
 WS messages, server -> renderer:
 
-- ``{"type": "reply", "id", "reply", "emotion", "sfx", "mood", "source": "chat"}``
+- ``{"type": "reply", "id", "reply", "emotion", "sfx", "mood", "source": "chat",
+  "request_id", "user_text", "has_image"}`` (broadcast to every client, so the terminal and
+  the orb both show every turn; ``request_id`` echoes the sender's, else null)
 - ``{"type": "proactive", "id", "reply", "emotion", "sfx", "mood", "source": "proactive"}`` (broadcast)
 - ``{"type": "idle", "state": "awake" | "sleepy" | "asleep"}`` (broadcast on change)
 - ``{"type": "request_screenshot", "id"}`` (only when ``[idle] screen_checkin = true``)
 - ``{"type": "settings", "theme", "muted"}``
-- ``{"type": "error", "error"}``
+- ``{"type": "error", "error", "request_id"?}`` (to the sender only)
 
 Proactive scheduler: every ``[idle] scheduler_interval_s`` the server ticks the IdleController
 and, unless a chat is in flight, the orb is hovered/in use, or the last orb chat was less than
@@ -106,6 +110,14 @@ def _short_error(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _error_event(code: str, data: dict[str, Any]) -> dict[str, Any]:
+    event: dict[str, Any] = {"type": "error", "error": code}
+    request_id = data.get("request_id")
+    if request_id:
+        event["request_id"] = str(request_id)
+    return event
+
+
 def _num(value: Any, default: float = 0.0) -> float:
     try:
         out = float(value)
@@ -145,6 +157,7 @@ class OrbServer:
         self._replies: OrderedDict[str, str] = OrderedDict()
         self._audio: OrderedDict[str, bytes] = OrderedDict()
         self._sockets: set[web.WebSocketResponse] = set()
+        self._terminal_sockets: set[web.WebSocketResponse] = set()  # Phase 5 terminal links
         self._runner: web.AppRunner | None = None
         self._tasks: list[asyncio.Task[Any]] = []
         self.port: int | None = None
@@ -278,6 +291,8 @@ class OrbServer:
         ws = web.WebSocketResponse(max_msg_size=MAX_IMAGE_BYTES * 2)
         await ws.prepare(request)
         self._sockets.add(ws)
+        if request.query.get("client") == "terminal":
+            self._terminal_sockets.add(ws)
         self._ever_connected = True
         self._empty_since = None
         tasks: set[asyncio.Task[None]] = set()
@@ -307,7 +322,7 @@ class OrbServer:
                     await ws.send_json({"type": "error", "error": "unknown_type"})
                     continue
                 if self._busy.locked():
-                    await ws.send_json({"type": "error", "error": "busy"})
+                    await ws.send_json(_error_event("busy", data))
                     continue
                 now = self.clock()
                 self._last_chat_at = now
@@ -318,6 +333,7 @@ class OrbServer:
                 await asyncio.sleep(0)  # let the task take the lock before the next message
         finally:
             self._sockets.discard(ws)
+            self._terminal_sockets.discard(ws)
             if not self._sockets:
                 self._empty_since = self.clock()
         return ws
@@ -327,20 +343,25 @@ class OrbServer:
             try:
                 image = self._decode_image(data)
             except ValueError as exc:
-                await ws.send_json({"type": "error", "error": str(exc)})
+                await ws.send_json(_error_event(str(exc), data))
                 return
+            text = str(data.get("text") or "")
             try:
-                result = await self.brain.companion_turn(
-                    str(data.get("text") or ""), chat_id=data.get("chat_id"), image=image
-                )
+                result = await self.brain.companion_turn(text, chat_id=data.get("chat_id"), image=image)
             except Exception as exc:  # noqa: BLE001
                 if not ws.closed:
-                    await ws.send_json({"type": "error", "error": _short_error(exc)})
+                    await ws.send_json(_error_event(_short_error(exc), data))
                 return
             finally:
                 self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
-            if not ws.closed:
-                await ws.send_json(self._event(result))
+            event = self._event(result)
+            request_id = data.get("request_id")
+            event["request_id"] = str(request_id) if request_id else None
+            event["user_text"] = text
+            event["has_image"] = image is not None
+            # Unified chat: every client sees every turn (the orb speaks a reply to a
+            # terminal message; the terminal shows a reply to an orb screenshot).
+            await self._broadcast(event)
 
     def _decode_image(self, data: dict[str, Any]) -> tuple[bytes, str] | None:
         b64 = data.get("image_b64")
@@ -468,7 +489,7 @@ class OrbServer:
         """Ask a connected renderer for a screenshot (screen check-in opt-in only)."""
         if not self.config.idle.screen_checkin:
             return None
-        sockets = [ws for ws in self._sockets if not ws.closed]
+        sockets = [ws for ws in self._sockets if not ws.closed and ws not in self._terminal_sockets]
         if not sockets:
             return None
         shot_id = uuid.uuid4().hex

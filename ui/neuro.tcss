@@ -72,7 +72,7 @@ Screen {
 }
 #input-box:focus-within { border: round $primary; }
 #input-box.-busy { border: round $panel; }
-#input-box.-paused { border: round $panel; }
+#input-box.-orb { border: round $accent; }
 
 #orb-banner {
     height: 1;

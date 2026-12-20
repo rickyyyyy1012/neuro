@@ -104,7 +104,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Run the app**: `python -m app`
 - **Run tests**: `python -m pytest`
 - **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
-- **Keybindings**: `F6` pop out to the desktop orb (terminal pauses until it closes), `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
+- **Keybindings**: `F6` pop out to the desktop orb (the terminal stays usable and chats through the orb server until the orb closes; F1/F4/new chat wait until then), `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
 - **UI themes**: Three Textual themes in `ui/theme.py` — `midnight` (default), `mono`, `amber`; selected by `[ui] theme`, switchable with `F3` or the settings modal. Do not add more without approval. All styles live in `ui/neuro.tcss`.
 - **Clipboard**: Always use `core/clipboard.py` (`pyperclip` with Textual OSC 52 / `App.clipboard` fallback). Never log clipboard contents.
 - **Chat history**: `core/history.py` stores one `history/<chat_id>.jsonl` per chat (first line is a

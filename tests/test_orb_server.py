@@ -57,7 +57,10 @@ async def test_chat_round_trip_and_tts() -> None:
                 await ws.send_json({"type": "chat", "text": "hi orb", "image_b64": img, "image_mime": "image/png"})
                 ev = await ws.receive_json(timeout=5)
             assert ev["type"] == "reply" and ev["reply"] == "you said: hi orb"
-            assert set(ev) == {"type", "id", "reply", "emotion", "sfx", "mood", "source"}
+            assert set(ev) == {
+                "type", "id", "reply", "emotion", "sfx", "mood", "source", "request_id", "user_text", "has_image"
+            }
+            assert ev["request_id"] is None and ev["user_text"] == "hi orb" and ev["has_image"] is True
             assert ev["source"] == "chat" and ev["emotion"] == "happy"
             assert brain.calls[0][2] == (b"\x89PNGdata", "image/png")
             async with s.get(f"{base}/tts/{ev['id']}", headers={"Authorization": f"Bearer {server.token}"}) as r:
@@ -216,3 +219,68 @@ async def test_default_status_reads_telemetry_and_mood(tmp_path) -> None:
     status = OrbServer(cfg, FakeBrain(), FakeTTS())._default_status()
     assert status["ok_count"] == 1 and status["daily_limit"] == 500 and status["remaining"] == 499
     assert status["mood"]["energy"] == 0.9
+
+
+# ------------------------------------------------------- Phase 5: unified chat
+
+
+async def test_chat_reply_broadcast_to_terminal_and_renderer() -> None:
+    brain = FakeBrain()
+    server, base = await _start(brain=brain)
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.ws_connect(f"{base}/ws", params={"token": server.token}) as orb, \
+                    s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "terminal"}) as term:
+                await term.send_json({"type": "chat", "text": "from terminal", "chat_id": "c1", "request_id": "abc"})
+                to_term = await term.receive_json(timeout=5)
+                to_orb = await orb.receive_json(timeout=5)
+                assert to_term == to_orb
+                assert to_term["type"] == "reply" and to_term["reply"] == "you said: from terminal"
+                assert to_term["request_id"] == "abc" and to_term["user_text"] == "from terminal"
+                assert to_term["has_image"] is False
+
+                # the orb's screenshot button: the terminal sees that turn too
+                img = base64.b64encode(b"\x89PNGdata").decode()
+                await orb.send_json({"type": "chat", "text": "Look at my screen.", "image_b64": img})
+                seen = await term.receive_json(timeout=5)
+                assert seen["request_id"] is None and seen["has_image"] is True
+                assert seen["user_text"] == "Look at my screen."
+                assert (await orb.receive_json(timeout=5))["id"] == seen["id"]
+        assert brain.calls[0][:2] == ("chat", "from terminal")
+    finally:
+        await server.stop()
+
+
+async def test_chat_errors_go_to_sender_with_request_id() -> None:
+    server, base = await _start(brain=FakeBrain(delay_s=0.3))
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.ws_connect(f"{base}/ws", params={"token": server.token}) as orb, \
+                    s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "terminal"}) as term:
+                await orb.send_json({"type": "chat", "text": "first"})
+                await asyncio.sleep(0.05)
+                await term.send_json({"type": "chat", "text": "second", "request_id": "r2"})
+                assert await term.receive_json(timeout=5) == {"type": "error", "error": "busy", "request_id": "r2"}
+                # the orb gets only its own reply, never the terminal's error
+                assert (await orb.receive_json(timeout=5))["reply"] == "you said: first"
+                assert (await term.receive_json(timeout=5))["reply"] == "you said: first"
+    finally:
+        await server.stop()
+
+
+async def test_screenshot_never_requested_from_terminal_link() -> None:
+    from core.config import IdleSection
+
+    cfg = AppConfig(idle=IdleSection(screen_checkin=True))
+    server = OrbServer(cfg, FakeBrain(), FakeTTS(), screenshot_timeout_s=0.3)
+    port = await server.start(port=0, background=False)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "terminal"}) as term:
+                await asyncio.sleep(0.05)
+                assert await server.request_screenshot() is None  # only the terminal is connected
+                with pytest.raises(asyncio.TimeoutError):
+                    await term.receive_json(timeout=0.2)
+    finally:
+        await server.stop()

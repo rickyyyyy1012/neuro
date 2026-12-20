@@ -11,13 +11,20 @@ Electron binary: on Windows ``orb/node_modules/.bin/electron.cmd`` can be run wi
 chain, so terminating it would orphan the real window. The launcher therefore runs the
 binary that ``node_modules/electron/path.txt`` names (``dist/electron.exe``) directly; its
 PID is the app itself, so ``terminate()`` really closes the orb.
+
+Phase 5 (unified chat): once Electron is up, the session also opens a second WebSocket to
+the orb server (``/ws?client=terminal``), exposed as ``session.link`` (an ``OrbLink``). While
+the orb is open the terminal sends its chats over that link instead of calling the model
+itself, so the server stays the only writer of brain/history/memory. The link is closed
+first on exit, before Electron and the server are stopped. If it cannot be opened the orb
+still runs; ``session.link`` is None and ``session.link_error`` says why.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import os
 from pathlib import Path
 import re
@@ -31,6 +38,8 @@ READY_RE = re.compile(r"^ORB_READY port=(\d+) token=(\S+)\s*$")
 READY_TIMEOUT_S = 10.0
 STOP_GRACE_S = 3.0
 STDERR_TAIL_LINES = 40
+LINK_CONNECT_TIMEOUT_S = 5.0
+LINK_MAX_MSG_BYTES = 16 * 1024 * 1024
 
 Spawn = Callable[..., Awaitable[Any]]
 
@@ -64,6 +73,74 @@ def electron_binary(orb_dir: Path = ORB_DIR) -> Path:
     raise OrbLaunchError(f"Electron is not installed. Run:  cd {orb_dir}  then  npm install")
 
 
+class OrbLink:
+    """The terminal's WebSocket to the orb server (aiohttp client).
+
+    ``send_chat`` posts ``{"type": "chat", "text", "chat_id", "request_id"}``; ``events()``
+    yields every JSON object the server sends (replies to any client, proactive turns, ...)
+    and ends when the socket closes.
+    """
+
+    def __init__(self, http: Any, ws: Any) -> None:
+        self._http = http
+        self._ws = ws
+
+    @property
+    def closed(self) -> bool:
+        return bool(self._ws.closed)
+
+    async def send_chat(self, text: str, *, chat_id: str | None, request_id: str) -> bool:
+        if self._ws.closed:
+            return False
+        payload: dict[str, Any] = {"type": "chat", "text": text, "request_id": request_id}
+        if chat_id:
+            payload["chat_id"] = chat_id
+        try:
+            await self._ws.send_json(payload)
+        except (ConnectionError, RuntimeError):
+            return False
+        return True
+
+    async def events(self) -> AsyncIterator[dict[str, Any]]:
+        from aiohttp import WSMsgType
+
+        async for msg in self._ws:
+            if msg.type != WSMsgType.TEXT:
+                continue
+            try:
+                data = msg.json()
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                yield data
+
+    async def close(self) -> None:
+        try:
+            await self._ws.close()
+        finally:
+            await self._http.close()
+
+
+def link_url(port: int, token: str) -> str:
+    return f"ws://127.0.0.1:{port}/ws?client=terminal&token={token}"
+
+
+async def open_orb_link(port: int, token: str) -> OrbLink:
+    """Connect the terminal's WebSocket to a running orb server."""
+    import aiohttp
+
+    http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, connect=LINK_CONNECT_TIMEOUT_S))
+    try:
+        ws = await http.ws_connect(link_url(port, token), max_msg_size=LINK_MAX_MSG_BYTES, heartbeat=None)
+    except BaseException:
+        await http.close()
+        raise
+    return OrbLink(http, ws)
+
+
+LinkFactory = Callable[[int, str], Awaitable[Any]]
+
+
 class OrbSession:
     """Async context manager owning the orb server and Electron subprocesses."""
 
@@ -77,6 +154,7 @@ class OrbSession:
         spawn: Spawn | None = None,
         electron_path: Path | None = None,
         electron_args: tuple[str, ...] = (),
+        link_factory: LinkFactory | None = open_orb_link,
     ) -> None:
         self.project_root = Path(project_root)
         self.orb_dir = Path(orb_dir) if orb_dir is not None else self.project_root / "orb"
@@ -85,6 +163,9 @@ class OrbSession:
         self._spawn = spawn
         self._electron_path = electron_path
         self.electron_args = electron_args
+        self._link_factory = link_factory
+        self.link: Any | None = None
+        self.link_error: str | None = None
         self.server: Any | None = None
         self.electron: Any | None = None
         self.port: int | None = None
@@ -138,7 +219,20 @@ class OrbSession:
         except (OSError, OrbLaunchError) as exc:
             await self._stop_all()
             raise OrbLaunchError(f"could not start Electron: {exc}") from None
+        await self._open_link()
         return self.electron
+
+    async def _open_link(self) -> None:
+        """Unified chat: the terminal's own WebSocket to the server (fail-soft)."""
+        if self._link_factory is None or self.port is None or self.token is None:
+            return
+        try:
+            self.link = await asyncio.wait_for(
+                self._link_factory(self.port, self.token), LINK_CONNECT_TIMEOUT_S
+            )
+        except Exception as exc:  # noqa: BLE001 - the orb itself still works without it
+            self.link = None
+            self.link_error = type(exc).__name__
 
     async def _read_ready(self) -> tuple[int, str]:
         assert self.server is not None
@@ -188,7 +282,17 @@ class OrbSession:
                 return
             await proc.wait()
 
+    async def _close_link(self) -> None:
+        link, self.link = self.link, None
+        if link is None:
+            return
+        try:
+            await link.close()
+        except Exception:  # noqa: BLE001 - never let a dead socket block shutdown
+            pass
+
     async def _stop_all(self) -> None:
+        await self._close_link()
         # Electron first (it is the user-facing window), then the server.
         electron, self.electron = self.electron, None
         server, self.server = self.server, None
