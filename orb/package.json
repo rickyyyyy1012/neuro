@@ -1,0 +1,15 @@
+{
+  "name": "neuro-orb",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Desktop companion orb for neuro-chat (Phase 2: visuals against a fake feed)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
+}
