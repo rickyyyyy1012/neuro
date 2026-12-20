@@ -113,8 +113,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `vectors.db` stay global. Titles are never LLM-generated.
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
   reset), which needs the `tzdata` package on Windows.
-- **Companion orb (Phase 1)**: backend only, see PLAN.md "Companion Orb". Fish Audio key: `FISH_API_KEY`
+- **Companion orb**: see PLAN.md "Companion Orb" (Phases 1–4) and HANDOFF.md. Fish Audio key: `FISH_API_KEY`
   or keyring `("fish-audio", "api_key")`. TTS telemetry goes to `logs/tts_requests.jsonl` so it does not
-  count against the Gemini quota. No Electron/GUI/JS until Phase 2.
+  count against the Gemini quota. The orb server writes only the `[orb]` config section (`save_section`).
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached
   option-list styles); use `ui.widgets.fade_in_backdrop`.

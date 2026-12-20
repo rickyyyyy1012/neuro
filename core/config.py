@@ -69,6 +69,15 @@ class CompanionSection:
     max_reply_chars: int = 300
     max_output_tokens: int = 512
     port: int = 8765
+    orphan_timeout_s: float = 30.0  # server exits this long after its last WS client left
+
+
+@dataclass(slots=True)
+class OrbSection:
+    """Orb-only settings, written by the orb's settings panel (never by the TUI's own saves)."""
+
+    theme: str = "midnight"  # midnight | mono | amber
+    muted: bool = False
 
 
 @dataclass(slots=True)
@@ -93,6 +102,8 @@ class IdleSection:
     proactive_max_s: float = 420.0
     proactive_max_per_hour: int = 2
     screen_checkin: bool = False
+    scheduler_interval_s: float = 30.0  # how often the orb server considers a proactive turn
+    quiet_after_s: float = 45.0  # no proactive turn within this long after an orb chat
 
 
 @dataclass(slots=True)
@@ -114,6 +125,7 @@ class AppConfig:
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
     sfx: SfxSection = field(default_factory=SfxSection)
+    orb: OrbSection = field(default_factory=OrbSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -154,6 +166,7 @@ class AppConfig:
                 "max_reply_chars": self.companion.max_reply_chars,
                 "max_output_tokens": self.companion.max_output_tokens,
                 "port": self.companion.port,
+                "orphan_timeout_s": self.companion.orphan_timeout_s,
             },
             "tts": {
                 "model": self.tts.model,
@@ -172,9 +185,15 @@ class AppConfig:
                 "proactive_max_s": self.idle.proactive_max_s,
                 "proactive_max_per_hour": self.idle.proactive_max_per_hour,
                 "screen_checkin": self.idle.screen_checkin,
+                "scheduler_interval_s": self.idle.scheduler_interval_s,
+                "quiet_after_s": self.idle.quiet_after_s,
             },
             "sfx": {
                 "enabled": self.sfx.enabled,
+            },
+            "orb": {
+                "theme": self.orb.theme,
+                "muted": self.orb.muted,
             },
         }
 
@@ -200,6 +219,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     quota_raw = raw.get("quota", {})
     idle_raw = raw.get("idle", {})
     sfx_raw = raw.get("sfx", {})
+    orb_raw = raw.get("orb", {})
 
     return AppConfig(
         app=AppSection(
@@ -239,6 +259,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             max_reply_chars=int(companion_raw.get("max_reply_chars", 300)),
             max_output_tokens=int(companion_raw.get("max_output_tokens", 512)),
             port=int(companion_raw.get("port", 8765)),
+            orphan_timeout_s=float(companion_raw.get("orphan_timeout_s", 30)),
         ),
         tts=TTSSection(
             model=str(tts_raw.get("model", "s3-pro-free")),
@@ -257,9 +278,15 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             proactive_max_s=float(idle_raw.get("proactive_max_s", 420)),
             proactive_max_per_hour=int(idle_raw.get("proactive_max_per_hour", 2)),
             screen_checkin=bool(idle_raw.get("screen_checkin", False)),
+            scheduler_interval_s=float(idle_raw.get("scheduler_interval_s", 30)),
+            quiet_after_s=float(idle_raw.get("quiet_after_s", 45)),
         ),
         sfx=SfxSection(
             enabled=bool(sfx_raw.get("enabled", True)),
+        ),
+        orb=OrbSection(
+            theme=str(orb_raw.get("theme", "midnight")),
+            muted=bool(orb_raw.get("muted", False)),
         ),
     )
 
@@ -289,3 +316,25 @@ def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH) -> No
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with config_path.open("wb") as f:
         tomli_w.dump(existing, f)
+
+
+def save_section(section: str, values: dict[str, object], path: Path | str = DEFAULT_CONFIG_PATH) -> None:
+    """Merge ``values`` into one TOML table and leave every other table untouched.
+
+    The orb server uses this: it must never write back a whole (possibly stale)
+    ``AppConfig`` while the terminal app holds its own copy.
+    """
+    config_path = Path(path)
+    existing: dict[str, object] = {}
+    if config_path.exists():
+        with config_path.open("rb") as f:
+            existing = tomllib.load(f)
+    current = existing.get(section)
+    merged = dict(current) if isinstance(current, dict) else {}
+    merged.update(values)
+    existing[section] = merged
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = config_path.with_name(config_path.name + ".tmp")
+    with tmp.open("wb") as f:
+        tomli_w.dump(existing, f)
+    tmp.replace(config_path)

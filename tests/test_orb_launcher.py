@@ -88,7 +88,8 @@ async def test_spawns_server_then_electron_and_stops_both(tmp_path: Path) -> Non
         session_port = spawner.calls  # inspected below
 
     (s_args, s_kw), (e_args, e_kw) = session_port
-    assert s_args == (sys.executable, "-m", "core.orb_server")
+    assert s_args == (sys.executable, "-m", "core.orb_server", "--parent-pipe")
+    assert s_kw["stdin"] == subprocess.PIPE  # parent-death watchdog pipe
     assert s_kw["stdout"] == subprocess.PIPE and s_kw["stderr"] == subprocess.PIPE
     assert s_kw["cwd"] == str(tmp_path)
 

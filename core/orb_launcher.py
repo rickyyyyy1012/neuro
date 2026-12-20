@@ -99,10 +99,15 @@ class OrbSession:
 
     async def __aenter__(self) -> Any:
         spawn = self._spawn_fn()
+        # Watchdog: the server gets a stdin pipe we never write to. If this terminal dies hard,
+        # the OS closes our end, the server sees EOF and exits (--parent-pipe); Electron then
+        # loses its WebSocket and quits on its own (ws_client.js give-up timer).
         self.server = await spawn(
             sys.executable,
             "-m",
             "core.orb_server",
+            "--parent-pipe",
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=str(self.project_root),

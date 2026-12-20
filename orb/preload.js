@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("orbBridge", {
   move: () => ipcRenderer.send("move"),
   dragEnd: (orbRect) => ipcRenderer.send("drag-end", { orbRect }),
   resize: (delta) => ipcRenderer.send("resize", { delta: Number(delta) || 0 }),
+  resetSize: () => ipcRenderer.send("reset-size"),
   popback: () => ipcRenderer.send("popback"),
   isDev: () => ipcRenderer.invoke("is-dev"),
   // {port, token, fake, dev}: port/token come from ORB_PORT / ORB_TOKEN set by the launcher.

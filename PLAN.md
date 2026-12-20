@@ -324,3 +324,52 @@ Gemini/Fish calls were made; everything is tested with mocks or the `--fake` ser
   1280 wide if > 5 MiB), per-emotion `--glow-color`. `fake_feed.js` only runs with `--fake`.
 - **Deferred**: proactive idle loop (Phase 4), the settings panel, a real `vine_boom` file,
   parent-death watchdog (the server/Electron outlive a hard-killed terminal).
+
+## Companion Orb — Phase 4: proactive loop, watchdog, orb settings (2026-12-20)
+
+### New config
+`[companion] orphan_timeout_s = 30` · `[idle] scheduler_interval_s = 30, quiet_after_s = 45` ·
+`[orb] theme = "midnight", muted = false` (new section, written only by the orb).
+
+### Proactive scheduler (`core/orb_server.py`)
+- `OrbServer(..., idle=IdleController, quota=QuotaGuard, clock=time.time, config_path=...)`.
+  `start(background=True)` runs `_scheduler_loop` (every `scheduler_interval_s`) and `_watchdog_loop`;
+  tests pass `background=False` and call `scheduler_tick(now)` / `watchdog_check(now)` directly.
+- `scheduler_tick`: needs a connected client → ticks the IdleController (broadcasts `{"type":"idle","state"}`
+  on change) → skips if a chat is in flight, the orb is hovered/in use, or the last orb chat ended less than
+  `quiet_after_s` ago → `IdleController.maybe_proactive(now, QuotaGuard)`, which enforces not-asleep,
+  cooldown (`proactive_min_s..max_s`), `proactive_max_per_hour` and `QuotaGuard.can_proactive()`
+  (`remaining() > reserve_for_user`) → `brain.proactive_turn(seed, image=...)` (telemetry `source="proactive"`)
+  → broadcast `{"type":"proactive","id","reply","emotion","sfx","mood","source":"proactive"}`.
+  `/proactive/test` now uses the same `proactive` type.
+- `memory/idle_state.json` adds `last_proactive_at`; on restart `next_proactive_at` is at least
+  `last_proactive_at + proactive_min_s`. `IdleController.last_seed` tells the server the seed's kind.
+- Activity feed: `{"type":"activity","last_interaction_ms","cursor_speed","orb_hovered"}` from
+  `orb/renderer/idle_feed.js` every 5 s. `last_interaction_ms` = ms since the cursor last moved (≥ 2 px,
+  anywhere on screen) or the orb was used. It drives `IdleController.tick()`; activity time only moves forward.
+
+### Screen check-in (opt-in, `[idle] screen_checkin`, default false)
+When on, `screen_checkin` seeds join the rotation; picking one makes the server send
+`{"type":"request_screenshot","id"}` to one renderer, which answers `{"type":"screenshot","id","ok",
+"image_b64"?,"image_mime"?}` (main-process `capture-screen`, orb hidden ~120 ms). Timeout 10 s, failure or
+`ok:false` → the turn goes ahead text-only. `CompanionBrain.proactive_turn` gained an optional `image`.
+
+### Watchdog
+- Server: once a client has connected, `orphaned` is set after `orphan_timeout_s` with no client.
+- Parent death: the launcher spawns the server with `--parent-pipe` and a stdin pipe it never writes;
+  a daemon thread (`watch_parent_pipe`) sets `orphaned` on EOF. (a) alone could not catch a hard-killed
+  terminal, because Electron and the server stay connected to each other.
+- Electron: `ws_client.createClient({giveUpMs: 60000})` stops retrying and calls `popback()` (app.quit)
+  once the server has been unreachable for ≥ 60 s (checked on each failed reconnect, so 60–70 s).
+
+### Orb settings panel
+`orb/renderer/settings_panel.js`: theme (midnight/mono/amber: orb UI colours only, the orb and eyes do
+not change), voice mute, orb size reset (`reset-size` IPC → 320 px around the current centre), F1 hint.
+Keys: Up/Down/Tab move, Enter/Space change, Left/Right theme, Esc closes. WS `settings_get` /
+`settings_set` → `core.config.save_section("orb", ...)` (touches only `[orb]`). The TUI reloads
+`config.orb` when the orb closes so an F1 save cannot write stale `[orb]` values back.
+
+### Not done / deferred
+- Item 6 ("polish from manual F6 test") had no issues filled in: nothing changed for it.
+- Real `vine_boom` file, VRM avatar (Phase 5).
+- Manual check still pending: idle 3–5 min → proactive fires (pulse + dashed italic bubble).

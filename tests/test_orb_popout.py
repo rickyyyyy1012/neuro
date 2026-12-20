@@ -99,6 +99,29 @@ async def test_f6_launch_error_shown_and_input_reenabled(tmp_path: Path) -> None
             assert "ORB_READY" in app.transcript[-1].text
 
 
+async def test_orb_settings_written_while_open_are_reloaded(tmp_path: Path) -> None:
+    """The orb panel writes [orb] while the TUI is paused; a later F1 save must not revert it."""
+    from core.config import save_config, save_section
+
+    cfg_path = tmp_path / "config.toml"
+    session = FakeOrbSession()
+    cfg = AppConfig(paths=PathsSection(requests_log=str(tmp_path / "requests.jsonl")))
+    save_config(cfg, cfg_path)
+    app = ChatApp(
+        provider=FakeProvider(chunk_delay_seconds=0.0), config=cfg, config_path=cfg_path,
+        orb_session_factory=lambda: session,
+    )
+    with patch("ui.chat.today_ok_count", return_value=0):
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.press("f6")
+            await asyncio.wait_for(session.entered.wait(), 5)
+            save_section("orb", {"theme": "amber", "muted": True}, cfg_path)  # the orb panel
+            session.electron.closed.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert app.config.orb.theme == "amber" and app.config.orb.muted
+
+
 async def test_ctrl_q_closes_orb_session_before_quitting(tmp_path: Path) -> None:
     session = FakeOrbSession()
     app = _app(tmp_path, session)

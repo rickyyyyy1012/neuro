@@ -1,4 +1,6 @@
-// Screenshot vision: the hover-bar button is the ONLY trigger (opt-in, never automatic).
+// Screenshot vision: the hover-bar button is the only manual trigger. The one automatic
+// path is the server's screen check-in, which only exists when the user opts in with
+// [idle] screen_checkin = true (ws_client.js answers its request_screenshot).
 // selectPrimarySource is pure and shared with main.js (which owns desktopCapturer).
 (function (root, factory) {
   const api = factory();
