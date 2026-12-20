@@ -14,6 +14,7 @@ import tomli_w
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.css.query import NoMatches
 from textual.containers import Horizontal
 from textual.theme import Theme
 from textual.timer import Timer
@@ -278,7 +279,10 @@ class ChatApp(App[None]):
         self._write_entry(entry)
 
     def _rerender_transcript(self) -> None:
-        log = self.query_one("#chat-pane", TranscriptLog)
+        try:
+            log = self.query_one("#chat-pane", TranscriptLog)
+        except NoMatches:
+            return  # the debounced resize timer fired while the app was shutting down
         log.clear()
         for entry in self.transcript:
             self._write_entry(entry)
