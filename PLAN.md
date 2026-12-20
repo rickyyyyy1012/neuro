@@ -369,7 +369,18 @@ Keys: Up/Down/Tab move, Enter/Space change, Left/Right theme, Esc closes. WS `se
 `settings_set` → `core.config.save_section("orb", ...)` (touches only `[orb]`). The TUI reloads
 `config.orb` when the orb closes so an F1 save cannot write stale `[orb]` values back.
 
+### Fix: orb chat replies hung after Phase 4
+The first `--parent-pipe` watchdog blocked a thread in `stdin.read()`. On Windows a pending
+synchronous read on stdin also blocks every `CreateProcess` that inherits the std handles, so the
+live server's first subprocess (spawned while importing the embedding model) hung and chats never
+reached Gemini. `watch_parent_pipe` now polls `parent_pipe_closed()` (`PeekNamedPipe`, POSIX `select`)
+once a second and never leaves a read pending. Regression tests: `tests/test_orb_reply_regression.py`
+(subprocess while watching, launcher-style WS chat → reply → `/tts`, real renderer e2e via
+`orb/e2e/reply_smoke.js`), `orb/test/reply_regression.test.js`. Bubble/speech decisions live in
+`orb/renderer/messages.js`; a reply arriving while the settings panel is open closes the panel.
+
 ### Not done / deferred
 - Item 6 ("polish from manual F6 test") had no issues filled in: nothing changed for it.
+- No Fish Audio key is configured: `/tts` returns 502 and the orb uses the system voice fallback.
 - Real `vine_boom` file, VRM avatar (Phase 5).
 - Manual check still pending: idle 3–5 min → proactive fires (pulse + dashed italic bubble).
