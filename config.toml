@@ -5,7 +5,7 @@ provider = "gemini"
 [model]
 default = "gemini-3.5-flash-lite"
 fallback = "gemini-3.1-flash-lite"
-thinking_level = "LOW"
+thinking_level = "MEDIUM"
 max_prompt_tokens = 15000
 
 [personality]
@@ -39,7 +39,7 @@ orphan_timeout_s = 30.0
 
 [tts]
 model = "s3-pro-free"
-voice_id = "fa4c9eb3dccc4806b382b40d61c6b10a"
+voice_id = "841bfa596e554cffbfb850c94bd202b6"
 format = "mp3"
 timeout_s = 20.0
 
