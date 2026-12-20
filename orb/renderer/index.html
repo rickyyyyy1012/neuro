@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self' file:; connect-src 'none'">
+  <title>orb</title>
+  <link rel="stylesheet" href="orb.css">
+  <script defer src="eyes.js"></script>
+  <script defer src="emotions.js"></script>
+  <script defer src="orb.js"></script>
+  <script defer src="fake_feed.js"></script>
+</head>
+<body>
+  <div id="bubble" role="status" aria-live="polite"></div>
+
+  <div id="orb-wrap">
+    <div id="glow"></div>
+    <div id="orb" aria-label="Companion orb" role="img">
+      <canvas id="eyes"></canvas>
+    </div>
+  </div>
+
+  <div id="bar" role="toolbar" aria-label="Orb actions">
+    <button id="btn-input" type="button" title="Talk (text box)" aria-label="Toggle text box" aria-pressed="false">&#x270E;</button>
+    <button id="btn-mute" type="button" title="Mute sounds" aria-label="Mute" aria-pressed="false">&#x266A;</button>
+    <button id="btn-shot" type="button" title="Screenshot (coming soon)" aria-label="Screenshot">&#x25A3;</button>
+    <button id="btn-popback" type="button" title="Pop back (quit orb)" aria-label="Pop back">&#x23CF;&#xFE0E;</button>
+    <button id="btn-settings" type="button" title="Settings (coming soon)" aria-label="Settings">&#x2699;&#xFE0E;</button>
+  </div>
+
+  <form id="say-form" autocomplete="off">
+    <input id="say" type="text" maxlength="500" placeholder="say something&#x2026;" aria-label="Message to the orb" spellcheck="false">
+  </form>
+
+  <pre id="dev" hidden></pre>
+</body>
+</html>
