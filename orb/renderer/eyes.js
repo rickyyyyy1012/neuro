@@ -67,6 +67,54 @@
     };
   }
 
+  // Eye geometry used by the renderer (fractions of orb radius).
+  const EYE_W = 0.2; // capsule width
+  const EYE_H = 0.5; // capsule height
+  const EYE_Y = -0.06; // eye row sits slightly above the orb centre
+  const LID_PAD = 0.15; // lid cuts are clipped to the eye box padded by this x EYE_W
+  const ARC = { cy: 0.22, rad: 1.05, line: 0.62, a0: Math.PI * 1.16, a1: Math.PI * 1.84 }; // happy arc (x eye w/h)
+
+  /** Foreshortening squash applied along the gaze direction. */
+  function squashFor(g) {
+    return 0.55 + 0.45 * g.foreshortening;
+  }
+
+  /**
+   * Linear map from eye-local coordinates to canvas offsets from the eye centre, matching the
+   * renderer's rotate(angle) scale(squash, 1) rotate(-angle) scale(s). Returns [a, b, c, d]
+   * so that (x, y) -> (a*x + c*y, b*x + d*y).
+   */
+  function eyeMatrix(g, s) {
+    const k = squashFor(g);
+    const co = Math.cos(g.angle);
+    const si = Math.sin(g.angle);
+    // R(a) * diag(k, 1) * R(-a)
+    const m00 = k * co * co + si * si;
+    const m01 = (k - 1) * co * si;
+    const m11 = k * si * si + co * co;
+    return [m00 * s, m01 * s, m01 * s, m11 * s];
+  }
+
+  /** Eye-local box of everything an eye can paint (capsule, plus the happy arc when smile > 0). */
+  function inkBox(w, h, smile) {
+    const box = { x0: -w / 2, y0: -h / 2, x1: w / 2, y1: h / 2 };
+    if (smile > 0) {
+      const half = ARC.line * w * 0.5;
+      const ax = ARC.rad * w * Math.abs(Math.cos(ARC.a0)) + half;
+      box.x0 = Math.min(box.x0, -ax);
+      box.x1 = Math.max(box.x1, ax);
+      box.y0 = Math.min(box.y0, ARC.cy * h - ARC.rad * w - half, 0);
+      box.y1 = Math.max(box.y1, ARC.cy * h + ARC.rad * w * Math.sin(ARC.a0) + half, 0);
+    }
+    return box;
+  }
+
+  /** Eye-local box the lid cuts are clipped to. */
+  function lidClipBox(w, h) {
+    const pad = w * LID_PAD;
+    return { x0: -w / 2 - pad, y0: -h / 2 - pad, x1: w / 2 + pad, y1: h / 2 + pad };
+  }
+
   /** Breathing glow: 0.25 Hz sine, amplitude 0.05. */
   function breath(tMs, hz, amp) {
     const f = hz == null ? 0.25 : hz;
@@ -93,5 +141,25 @@
     return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
   }
 
-  return { computeGaze, fromNormal, breath, blinkAmount, lerp, easeInOut, MAX_R, REACH, TRAVEL, EYE_SPACING };
+  return {
+    computeGaze,
+    fromNormal,
+    breath,
+    blinkAmount,
+    lerp,
+    easeInOut,
+    squashFor,
+    eyeMatrix,
+    inkBox,
+    lidClipBox,
+    MAX_R,
+    REACH,
+    TRAVEL,
+    EYE_SPACING,
+    EYE_W,
+    EYE_H,
+    EYE_Y,
+    LID_PAD,
+    ARC,
+  };
 });

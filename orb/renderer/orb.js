@@ -486,6 +486,13 @@
     c.fill();
     c.globalAlpha = 1;
 
+    // Both eyes share one layer: confine the lid cuts to this eye's own (padded) box, or the
+    // oversized, tilted cut rects erase the other eye when sideways gaze pulls them together.
+    // Padded so the clip's anti-aliased edge falls on empty pixels, not on the eye's rim.
+    const clip = Eyes.lidClipBox(w, h);
+    c.beginPath();
+    c.rect(clip.x0, clip.y0, clip.x1 - clip.x0, clip.y1 - clip.y0);
+    c.clip();
     c.globalCompositeOperation = "destination-out";
     c.fillStyle = "#000";
     if (upper > 0.001) {
@@ -511,9 +518,9 @@
       c.globalAlpha = sm;
       c.strokeStyle = "#fff";
       c.lineCap = "round";
-      c.lineWidth = w * 0.62;
+      c.lineWidth = w * Eyes.ARC.line;
       c.beginPath();
-      c.arc(0, h * 0.22, w * 1.05, Math.PI * 1.16, Math.PI * 1.84);
+      c.arc(0, h * Eyes.ARC.cy, w * Eyes.ARC.rad, Eyes.ARC.a0, Eyes.ARC.a1);
       c.stroke();
       c.restore();
     }
@@ -575,7 +582,7 @@
     S.gaze.y += (ty - S.gaze.y) * k;
 
     const g = Eyes.fromNormal(S.gaze.x, S.gaze.y, R);
-    const squash = 0.55 + 0.45 * g.foreshortening;
+    const squash = Eyes.squashFor(g);
 
     // --- sleep level and lids
     S.sleepLevel += (SLEEP_LEVEL[S.sleep] - S.sleepLevel) * (1 - Math.exp(-dt / 350));
@@ -586,10 +593,10 @@
     const blink = Eyes.blinkAmount(now - S.blinkStart, S.blinkDur);
     const closure = Math.min(1, Math.max(blink, asleep * 1.05));
 
-    const w = R * 0.2;
-    const h = R * 0.5;
+    const w = R * Eyes.EYE_W;
+    const h = R * Eyes.EYE_H;
     const cx = W / 2;
-    const cy = H / 2 - R * 0.06;
+    const cy = H / 2 + R * Eyes.EYE_Y;
     const pL = Object.assign({}, emo.left, { upper: Math.min(1, emo.left.upper + sleepyLid * (1 - emo.left.upper)) });
     const pR = Object.assign({}, emo.right, { upper: Math.min(1, emo.right.upper + sleepyLid * (1 - emo.right.upper)) });
 
