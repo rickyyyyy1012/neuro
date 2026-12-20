@@ -192,7 +192,7 @@
     P.token = opts.token;
     window.addEventListener("orb:message", (e) => {
       const m = e.detail || {};
-      if (m.type === "reply" || m.type === "proactive") play(m); // text is shown by orb.js independently
+      if (window.OrbMessages.isSpoken(m)) play(m); // text is shown by orb.js independently
     });
     window.addEventListener("orb:send", stop); // a new message interrupts speech
     window.addEventListener("orb:mute", stop); // muting (or unmuting) stops playback

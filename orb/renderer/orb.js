@@ -346,17 +346,20 @@
 
   window.addEventListener("orb:message", (e) => {
     const m = e.detail || {};
-    if (m.type !== "reply" && m.type !== "proactive") return;
-    const proactive = m.type === "proactive" || m.source === "proactive";
+    const view = window.OrbMessages.present(m);
+    if (!view) return;
     if (S.sleep !== "awake") setSleep("awake");
     setEmotion(m.emotion);
-    if (proactive) {
+    if (view.pulse) {
       // Unprompted: soft glow pulse + italic bubble (there is no user line to answer).
       glowEl.classList.remove("pulse");
       void glowEl.offsetWidth;
       glowEl.classList.add("pulse");
     }
-    if (m.reply && !panelOpen()) showBubble(String(m.reply), 0, proactive ? "proactive" : "");
+    if (view.bubble) {
+      if (panelOpen() && window.OrbSettingsPanel) window.OrbSettingsPanel.close(); // never hide a reply
+      showBubble(view.bubble, 0, view.kind);
+    }
     playSfx(m.sfx);
   });
   glowEl.addEventListener("animationend", () => glowEl.classList.remove("pulse"));

@@ -57,6 +57,7 @@ import argparse
 from collections.abc import Callable
 import hmac
 import json
+import os
 import secrets
 import sys
 import threading
@@ -536,19 +537,61 @@ class OrbServer:
             self.watchdog_check()
 
 
-def watch_parent_pipe(stream: Any, on_eof: Callable[[], None]) -> threading.Thread:
-    """Call ``on_eof`` (from a daemon thread) once ``stream`` hits EOF.
+PARENT_PIPE_POLL_S = 1.0
+
+
+def parent_pipe_closed(stream: Any) -> bool:
+    """True once the write end of ``stream`` (a pipe) is gone. Never blocks.
+
+    It must not leave a read pending: on Windows a thread blocked in a synchronous
+    ``ReadFile`` on stdin also blocks every ``CreateProcess`` that inherits the std
+    handles, so any ``subprocess`` call in the server (the embedding model's import
+    starts one) hung forever and orb chats never reached the model.
+    """
+    fd = stream.fileno()
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(fd)
+        available = wintypes.DWORD(0)
+        ok = ctypes.windll.kernel32.PeekNamedPipe(  # type: ignore[attr-defined]
+            wintypes.HANDLE(handle), None, 0, None, ctypes.byref(available), None
+        )
+        if not ok:
+            return True  # ERROR_BROKEN_PIPE: the launcher (terminal) is gone
+        if available.value:
+            os.read(fd, available.value)  # data is already there, so this does not block
+        return False
+    import select
+
+    readable, _w, _x = select.select([fd], [], [], 0)
+    return bool(readable) and os.read(fd, 4096) == b""
+
+
+def watch_parent_pipe(
+    stream: Any,
+    on_eof: Callable[[], None],
+    *,
+    closed: Callable[[Any], bool] = parent_pipe_closed,
+    poll_s: float = PARENT_PIPE_POLL_S,
+) -> threading.Thread:
+    """Call ``on_eof`` (from a daemon thread) once ``stream`` is closed by the other side.
 
     The launcher gives the server a stdin pipe it never writes to. If the terminal dies,
-    the OS closes the write end, ``read`` returns EOF, and the server shuts down.
+    the OS closes the write end and the server shuts down. The thread polls with
+    ``closed`` instead of blocking in ``read`` (see ``parent_pipe_closed``).
     """
 
     def run() -> None:
-        try:
-            while stream.read(4096):
-                pass
-        except (OSError, ValueError):
-            pass
+        while True:
+            try:
+                if closed(stream):
+                    break
+            except (OSError, ValueError):
+                break
+            time.sleep(poll_s)
         on_eof()
 
     thread = threading.Thread(target=run, name="orb-parent-pipe", daemon=True)

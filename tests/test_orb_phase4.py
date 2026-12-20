@@ -404,7 +404,8 @@ async def test_server_watchdog_loop_sets_orphaned(tmp_path: Path) -> None:
 
 def test_watch_parent_pipe_calls_back_on_eof() -> None:
     called: list[bool] = []
-    thread = watch_parent_pipe(io.BytesIO(b"ignored bytes"), lambda: called.append(True))
+    checks = iter([False, False, True])
+    thread = watch_parent_pipe(io.BytesIO(), lambda: called.append(True), closed=lambda _s: next(checks), poll_s=0.01)
     thread.join(5)
     assert called == [True] and thread.daemon
 

@@ -6,8 +6,8 @@ use this to orient, then read only files relevant to the next phase.
 ## Repo state
 - master: includes Phases 1, 2, 3 (verify with `git log --oneline -5`)
 - Current branch at handoff time: feat/companion-orb-phase3, committed 2d9ed98
-- Python tests: 179 passed (`python -m pytest -q`) after Phase 4
-- Node tests: 48 passed (`cd orb && npm test`) after Phase 4
+- Python tests: 183 passed (`python -m pytest -q`) after Phase 4 + reply fix
+- Node tests: 55 passed (`cd orb && npm test`) after Phase 4 + reply fix
 
 ## Phases
 - Phase 1 (backend logic: brain, mood, TTS client, quota, idle, orb_server) — DONE, merged
@@ -61,6 +61,8 @@ use this to orient, then read only files relevant to the next phase.
 - Activity time in IdleController only moves forward; last_interaction_ms = "ms ago", not a timestamp
 - Orb settings live in [orb] (theme, muted), written with save_section; never [ui] theme
 - Parent-death watchdog = stdin pipe EOF (--parent-pipe); server orphan timeout 30 s; Electron gives up 60 s
+- NEVER block a thread in stdin.read() in the server: on Windows it hangs every subprocess spawn
+  (that was the Phase 4 "no reply" regression). Poll with parent_pipe_closed() instead.
 
 ## Deferred to Phase 5+
 - Real vine_boom audio file (user supplies at assets/sfx/)
