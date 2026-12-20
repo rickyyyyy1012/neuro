@@ -54,7 +54,8 @@
           return;
         }
         UI.showChip("Screenshot attached", CHIP_MS);
-        UI.sendMessage({ text: promptFor(UI.getInputText()), image_b64: shot.base64, image_mime: shot.mime });
+        // No text box any more: the prompt is always the default ("Look at my screen.").
+        UI.sendMessage({ text: promptFor(""), image_b64: shot.base64, image_mime: shot.mime });
       } finally {
         capturing = false;
         button.disabled = UI.busy;

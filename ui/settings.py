@@ -90,6 +90,7 @@ def validate_settings(
     embedding_model: str | None = None,
     theme: str | None = None,
     icon_set: str | None = None,
+    voice_id: str | None = None,
 ) -> AppConfig:
     """Validate raw form values and return an updated copy of ``base_config``.
 
@@ -135,6 +136,9 @@ def validate_settings(
     cfg.memory.embedding_model = embed
     cfg.ui.theme = theme_name
     cfg.ui.icon_set = icons
+    if voice_id is not None:
+        # Fish Audio reference_id; blank = Fish's default voice. The model stays [tts] model.
+        cfg.tts.voice_id = voice_id.strip()
     return cfg
 
 
@@ -248,6 +252,16 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
                         value=cfg.ui.icon_set if cfg.ui.icon_set in ICON_SETS else "nerd",
                         allow_blank=False,
                         id="icon-set-select",
+                    ),
+                )
+
+                yield Static("Voice", classes="section")
+                yield _field(
+                    "Fish voice ID (optional)",
+                    Input(
+                        cfg.tts.voice_id,
+                        placeholder="blank = Fish default voice",
+                        id="voice-id-input",
                     ),
                 )
 
@@ -379,6 +393,7 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
                 embedding_model=self._value("#embedding-model-input"),
                 theme=self._select_value("#theme-select"),
                 icon_set=self._select_value("#icon-set-select"),
+                voice_id=self._value("#voice-id-input"),
             )
         except ValueError as exc:
             self._show_error(str(exc))

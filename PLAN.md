@@ -117,7 +117,7 @@ for chunk in stream:
 ### Future Milestones
 - Local model fallback
 - Voice I/O
-- Avatar / visual presentation
+- Visual presentation: the companion orb (no avatar; keep the ball)
 
 ## UI Rebuild Decision (2026-12-20)
 
@@ -382,5 +382,21 @@ once a second and never leaves a read pending. Regression tests: `tests/test_orb
 ### Not done / deferred
 - Item 6 ("polish from manual F6 test") had no issues filled in: nothing changed for it.
 - No Fish Audio key is configured: `/tts` returns 502 and the orb uses the system voice fallback.
-- Real `vine_boom` file, VRM avatar (Phase 5).
+- Real `vine_boom` file.
 - Manual check still pending: idle 3–5 min → proactive fires (pulse + dashed italic bubble).
+
+## Companion Orb — Phase 4.5: voice id in F1, no orb text box (2026-12-20)
+
+- **Terminal is the only text chat surface.** The orb's text box and its `✎` button are gone; the orb
+  never sends a typed `{"type":"chat"}`. The screenshot button stays: it is still a chat, with
+  `image_b64` and the prompt "Look at my screen.". Hover bar: Mute, Screenshot, Pop-back, Settings.
+- **Fish voice:** the model is `s3-pro-free` (fixed, sent as the `model` HTTP header); the voice choice is
+  Fish's `reference_id`, configured as `[tts] voice_id`. F1 settings has "Fish voice ID (optional)"
+  (Voice section; Enter moves on, Ctrl+S / Save saves, like the other fields). Blank = no `reference_id`
+  = Fish default voice. `FishTTS` reads `voice_id` on every call; the orb server loads `config.toml` at
+  each F6, so a new voice is used from the next orb session.
+- **No avatar phase.** Decision: keep the ball. The former Phase 5 (VRM/Three.js avatar) is dropped.
+
+### Future (not implemented)
+Click on the orb → listening pulse (colour A) → thinking (colour B) → speaking (the existing amplitude
+visuals). This belongs with TTS/voice-driven interaction, later.

@@ -1,7 +1,8 @@
 // End-to-end smoke (run by tests/test_orb_reply_regression.py, not by `npm test`):
 // the real renderer in a hidden window, live mode against a running orb server
-// (ORB_PORT / ORB_TOKEN). Types a message, then prints one JSON line:
-//   {events, bubble, bubbleClass, ttsRequests, errors}
+// (ORB_PORT / ORB_TOKEN). Presses the screenshot button (a chat with an image and
+// "Look at my screen."), then prints one JSON line:
+//   {ui, events, bubble, bubbleClass, ttsRequests, errors}
 // Usage: electron e2e/reply_smoke.js   (cwd = orb/)
 "use strict";
 
@@ -14,7 +15,10 @@ ipcMain.handle("get-config", () => ({
   fake: false, dev: false, port: Number(process.env.ORB_PORT), token: process.env.ORB_TOKEN,
 }));
 ipcMain.handle("is-dev", () => false);
-ipcMain.handle("capture-screen", () => ({ ok: false, error: "e2e" }));
+// A 1x1 PNG stands in for the screen: the screenshot button is the orb's only chat sender.
+const PNG_1X1 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+ipcMain.handle("capture-screen", () => ({ ok: true, mime: "image/png", base64: PNG_1X1, width: 1, height: 1 }));
 for (const ch of ["set-over", "drag-start", "move", "drag-end", "resize", "reset-size", "popback"]) ipcMain.on(ch, () => {});
 
 const PROBE = `(async () => {
@@ -31,12 +35,14 @@ const PROBE = `(async () => {
   for (let i = 0; i < 100 && document.getElementById("conn").hidden === false; i++) await wait(50);
   for (let i = 0; i < 100 && !document.getElementById("conn").hidden; i++) await wait(50);
   await wait(300);
-  document.getElementById("btn-input").click();
-  document.getElementById("say").value = "hello orb";
-  document.getElementById("say-form").requestSubmit();
+  const ui = {
+    textBox: Boolean(document.getElementById("say") || document.getElementById("btn-input")),
+    buttons: [...document.querySelectorAll("#bar button")].map((b) => b.id),
+  };
+  document.getElementById("btn-shot").click();
   for (let i = 0; i < 200 && (!events.length || !tts.length); i++) await wait(50);
   const b = document.getElementById("bubble");
-  return { events, bubble: b.textContent, bubbleClass: b.className, ttsRequests: tts };
+  return { ui, events, bubble: b.textContent, bubbleClass: b.className, ttsRequests: tts };
 })()`;
 
 app.whenReady().then(async () => {

@@ -136,36 +136,9 @@ html, body {
 #bar button[aria-pressed="true"] { background: rgba(170, 220, 255, 0.22); }
 #btn-mute[aria-pressed="true"] { text-decoration: line-through; }
 
-button:focus-visible, #say:focus-visible {
+button:focus-visible {
   outline: 2px solid rgb(170, 220, 255);
   outline-offset: 2px;
-}
-
-/* -------------------------------------------------------------- text box */
-
-#say-form {
-  position: absolute;
-  left: 50%;
-  top: calc(var(--cy) + var(--orb) / 2 + 46px);
-  transform: translateX(-50%);
-  width: min(86vw, 300px);
-  margin: 0;
-  display: none;
-}
-
-#say-form.open { display: block; }
-
-#say {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 6px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--ui-line);
-  background: var(--ui-bg);
-  color: var(--ui-fg);
-  font: inherit;
-  user-select: text;
-  -webkit-user-select: text;
 }
 
 /* --------------------------------------------------------------- bubble */
@@ -228,11 +201,11 @@ button:focus-visible, #say:focus-visible {
 #conn[hidden] { display: none; }
 @keyframes conn-pulse { 50% { opacity: 0.35; } }
 
-/* "Screenshot attached" chip under the text box. */
+/* "Screenshot attached" chip under the hover bar. */
 #chip {
   position: absolute;
   left: 50%;
-  top: calc(var(--cy) + var(--orb) / 2 + 82px);
+  top: calc(var(--cy) + var(--orb) / 2 + 46px);
   transform: translateX(-50%);
   padding: 2px 9px;
   border-radius: 999px;

@@ -28,9 +28,9 @@ npm start        # live mode; needs ORB_PORT/ORB_TOKEN (use F6 instead)
 - **Drag** the orb body to move the window; it bounces on drop and is clamped on-screen.
 - **Ctrl + mouse wheel** over the orb resizes the window (200-600 px).
 - **Bar** (Tab / Shift+Tab / Enter work):
-  - `✎` toggles the text box (Enter sends, Esc closes the box)
   - `♪` mutes speech and sounds, stopping any current playback
-  - `▣` sends a screenshot of the primary display; the text in the box is the prompt, or "Look at my screen."
+  - `▣` sends a screenshot of the primary display with the prompt "Look at my screen."
+    (the orb has no text box: type to neuro in the terminal; this button is the orb's only chat)
   - `⏏` pop back (quits the orb, back to the terminal)
   - `⚙` settings panel: theme (midnight / mono / amber), voice mute, orb size reset.
     Up/Down or Tab move, Enter/Space change, Left/Right cycle the theme, Esc closes.
@@ -39,7 +39,7 @@ npm start        # live mode; needs ORB_PORT/ORB_TOKEN (use F6 instead)
   - `Ctrl+Q` pops back. `Esc` never quits.
   - `D` toggles the dev overlay. In live mode it also shows requests today / limit and the mood, from `GET /status`.
   - `S` / `A` (fake mode): sleep-cycle and amplitude previews.
-- **Connection:** a red dot on the orb's rim means the WebSocket is down. The orb retries after 1 s, 2 s, 4 s, 8 s, then every 10 s, with the same token. Sending while disconnected shows an error and keeps your text. If the server stays unreachable for 60 s (it exits when the terminal dies), the orb quits by itself.
+- **Connection:** a red dot on the orb's rim means the WebSocket is down. The orb retries after 1 s, 2 s, 4 s, 8 s, then every 10 s, with the same token. A screenshot sent while disconnected shows an error. If the server stays unreachable for 60 s (it exits when the terminal dies), the orb quits by itself.
 - **Proactive messages:** the server sometimes speaks first while you are around but not using the orb. These show with a soft double glow pulse and a dashed, italic bubble. The orb sleeps (and stays quiet) after `[idle] asleep_after_s` of no cursor movement.
 
 ## Files

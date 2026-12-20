@@ -25,8 +25,6 @@
   const off = document.createElement("canvas"); // eye shapes, then drawn once with glow
   const offCtx = off.getContext("2d");
   const bar = document.getElementById("bar");
-  const sayForm = document.getElementById("say-form");
-  const say = document.getElementById("say");
   const bubble = document.getElementById("bubble");
   const dev = document.getElementById("dev");
   const conn = document.getElementById("conn");
@@ -34,7 +32,6 @@
   const glowEl = document.getElementById("glow");
   const panel = document.getElementById("settings");
   const btn = {
-    input: document.getElementById("btn-input"),
     mute: document.getElementById("btn-mute"),
     shot: document.getElementById("btn-shot"),
     popback: document.getElementById("btn-popback"),
@@ -120,12 +117,11 @@
     const d = Math.hypot(x - S.orb.cx, y - S.orb.cy);
     const overOrb = d <= S.orb.r;
     const overBar = barVisible() && inRect(x, y, bar, 2);
-    const overInput = sayForm.classList.contains("open") && inRect(x, y, sayForm, 2);
     const overPanel = panelOpen() && inRect(x, y, panel, 2);
     const near = d <= S.orb.r + NEAR_PX;
 
-    setBar(near || overBar || overInput || sayForm.classList.contains("open") || panelOpen());
-    setOver(S.dragging || overOrb || overBar || overInput || overPanel);
+    setBar(near || overBar || panelOpen());
+    setOver(S.dragging || overOrb || overBar || overPanel);
   }
 
   function panelOpen() {
@@ -370,7 +366,11 @@
 
   // -------------------------------------------------------------- sending
 
-  /** Hand a message to the active feed. Returns true if it was accepted. */
+  /**
+   * Hand a message to the active feed. Returns true if it was accepted.
+   * Only the screenshot button sends chats now (image + prompt); the terminal is the
+   * only text chat surface.
+   */
   function sendMessage(msg) {
     if (S.busy) {
       showError("Hang on, still thinking about the last one.");
@@ -383,9 +383,8 @@
     const res = S.feed.send(msg) || { ok: false, error: "Not sent." };
     if (!res.ok) {
       showError(res.error || "Not sent.");
-      return false; // the typed text stays in the box
+      return false;
     }
-    say.value = "";
     window.dispatchEvent(new CustomEvent("orb:send", { detail: { text: msg.text, image: Boolean(msg.image_b64) } }));
     return true;
   }
@@ -416,20 +415,6 @@
 
   // ------------------------------------------------------------ hover bar
 
-  function toggleInput(open) {
-    const willOpen = open == null ? !sayForm.classList.contains("open") : open;
-    sayForm.classList.toggle("open", willOpen);
-    btn.input.setAttribute("aria-pressed", String(willOpen));
-    if (willOpen) {
-      setBar(true);
-      setOver(true);
-      say.focus();
-    } else {
-      say.value = "";
-      btn.input.focus();
-    }
-  }
-
   /** Mute voice + sfx. opts.persist === false when the value came from the server. */
   function setMuted(muted, opts) {
     const m = Boolean(muted);
@@ -447,12 +432,10 @@
     root.dataset.theme = theme;
   }
 
-  btn.input.addEventListener("click", () => toggleInput());
   btn.mute.addEventListener("click", () => setMuted(!S.muted));
   // btn.shot is wired by screenshot.js (the only manual screenshot trigger).
   btn.settings.addEventListener("click", () => {
     if (!window.OrbSettingsPanel) return;
-    if (sayForm.classList.contains("open")) toggleInput(false);
     bubble.classList.remove("show");
     window.OrbSettingsPanel.toggle();
     btn.settings.setAttribute("aria-pressed", String(panelOpen()));
@@ -466,20 +449,6 @@
     });
   }
   btn.popback.addEventListener("click", () => bridge.popback());
-
-  say.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      toggleInput(false);
-    }
-  });
-
-  sayForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = say.value.trim();
-    if (!text) return;
-    sendMessage({ text });
-  });
 
   // Ctrl+Q quits the orb (same path as Pop-back); Esc never quits.
   window.addEventListener("keydown", (e) => {
@@ -704,7 +673,6 @@
       dev.hidden = !S.devOn;
       return S.devOn;
     },
-    isTyping: () => document.activeElement === say,
     // Phase 3 wiring
     setFeed(feed) {
       S.feed = feed;
@@ -725,7 +693,7 @@
     },
     /** The user is using the orb right now (hover, text box, settings): no proactive turns. */
     get engaged() {
-      return S.over || S.dragging || sayForm.classList.contains("open") || panelOpen();
+      return S.over || S.dragging || panelOpen();
     },
     setConnection,
     showError,
@@ -733,7 +701,6 @@
     setDevInfo(text) {
       S.devInfo = String(text || "");
     },
-    getInputText: () => say.value,
   };
 
   // The D overlay is allowed with --dev, and in live mode (it shows quota + mood).

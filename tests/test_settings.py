@@ -96,6 +96,61 @@ async def test_settings_modal_save_updates_config_preserves_unknown_and_reopens(
             assert app.screen.query_one("#retrieval-top-k-input", Input).value == "7"
 
 
+async def test_fish_voice_id_from_settings_reaches_tts_body(tmp_path: Path, monkeypatch) -> None:
+    """F1 -> 'Fish voice ID' -> save -> the next TTS call sends it as reference_id; blank omits it."""
+    from core.tts import ENV_FISH_KEY, FishTTS
+    from tests.test_tts import _Resp, _Session
+
+    monkeypatch.setenv(ENV_FISH_KEY, "sk-test")
+    cfg_path = tmp_path / "config.toml"
+    _write_seed_config(cfg_path)
+    app = ChatApp(provider=FakeProvider(chunk_delay_seconds=0.0), config=load_config(cfg_path), config_path=cfg_path)
+
+    async def tts_body() -> dict:
+        # The orb server builds FishTTS from config.toml at F6; the model header stays fixed.
+        session = _Session([_Resp(200, b"mp3")])
+        tts = FishTTS(load_config(cfg_path), session=session, log_path=tmp_path / "tts.jsonl")
+        assert await tts.synthesize("hi") == b"mp3"
+        assert session.calls[0]["headers"]["model"] == "s3-pro-free"
+        return session.calls[0]["json"]
+
+    with patch("ui.chat.today_ok_count", return_value=0), patch("keyring.get_password", return_value=None):
+        async with app.run_test(size=(100, 40)) as pilot:
+            assert "reference_id" not in await tts_body()  # default config: blank voice
+
+            for value, expected in (("  voice-abc123  ", "voice-abc123"), ("", None)):
+                await pilot.press("f1")
+                await pilot.pause()
+                assert isinstance(app.screen, SettingsScreen)
+                field = app.screen.query_one("#voice-id-input", Input)
+                field.value = value
+                await pilot.click("#save-button")
+                await pilot.pause()
+                assert not isinstance(app.screen, SettingsScreen)
+                assert app.config.tts.voice_id == (expected or "")  # live config updated too
+                assert tomllib.loads(cfg_path.read_text(encoding="utf-8"))["tts"]["voice_id"] == (expected or "")
+                body = await tts_body()
+                if expected:
+                    assert body["reference_id"] == expected
+                else:
+                    assert "reference_id" not in body
+
+            await pilot.press("f1")  # reopening shows the saved (blank) value
+            await pilot.pause()
+            assert app.screen.query_one("#voice-id-input", Input).value == ""
+
+
+def test_fish_voice_id_read_per_call_not_cached() -> None:
+    from core.config import AppConfig
+    from core.tts import FishTTS
+
+    cfg = AppConfig()
+    tts = FishTTS(cfg)
+    assert "reference_id" not in tts._body("x")  # noqa: SLF001
+    cfg.tts.voice_id = "v1"
+    assert tts._body("x")["reference_id"] == "v1"  # noqa: SLF001
+
+
 async def test_settings_api_key_is_masked_and_blank_does_not_overwrite(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.toml"
     _write_seed_config(cfg_path)

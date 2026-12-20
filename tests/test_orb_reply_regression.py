@@ -118,7 +118,10 @@ def _electron() -> Path | None:
 
 @pytest.mark.skipif(_electron() is None, reason="Electron is not installed (cd orb && npm install)")
 async def test_renderer_shows_reply_bubble_and_requests_tts() -> None:
-    """Real renderer (hidden window) -> WS chat -> reply bubble + GET /tts, all offline."""
+    """Real renderer (hidden window) -> screenshot chat over WS -> reply bubble + GET /tts, offline.
+
+    The orb has no text box (Phase 4.5): the screenshot button is its only chat sender.
+    """
     proc, (port, token) = await _launcher_style_server()
     try:
         env = dict(os.environ, ORB_PORT=str(port), ORB_TOKEN=token)
@@ -131,8 +134,12 @@ async def test_renderer_shows_reply_bubble_and_requests_tts() -> None:
         assert lines, out
         result = json.loads(lines[-1])
         assert "crash" not in result, result
+        assert result["ui"] == {
+            "textBox": False,
+            "buttons": ["btn-mute", "btn-shot", "btn-popback", "btn-settings"],
+        }, result
         assert {"type": "reply", "source": "chat"} in result["events"], result
-        assert result["bubble"] == "you said: hello orb", result
+        assert result["bubble"] == "you said: Look at my screen.", result
         assert "show" in result["bubbleClass"].split() and "error" not in result["bubbleClass"].split()
         assert result["ttsRequests"] and result["ttsRequests"][0] == 200, result
         assert result["errors"] == [], result

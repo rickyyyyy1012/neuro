@@ -6,8 +6,8 @@ use this to orient, then read only files relevant to the next phase.
 ## Repo state
 - master: includes Phases 1, 2, 3 (verify with `git log --oneline -5`)
 - Current branch at handoff time: feat/companion-orb-phase3, committed 2d9ed98
-- Python tests: 183 passed (`python -m pytest -q`) after Phase 4 + reply fix
-- Node tests: 55 passed (`cd orb && npm test`) after Phase 4 + reply fix
+- Python tests: 185 passed (`python -m pytest -q`) after Phase 4.5
+- Node tests: 55 passed (`cd orb && npm test`) after Phase 4.5
 
 ## Phases
 - Phase 1 (backend logic: brain, mood, TTS client, quota, idle, orb_server) — DONE, merged
@@ -15,7 +15,8 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 3 (WS wiring, Fish TTS playback, amplitude visuals, screenshot vision, F6 launch) — DONE on feat/companion-orb-phase3, merged after manual verification
 - Phase 4 (proactive idle loop, screen check-in opt-in, orphan watchdog, orb settings panel) — DONE on
   feat/companion-orb-phase4 (see PLAN.md "Phase 4"); manual idle/proactive check pending
-- Phase 5 (VRM/Three.js avatar) — LATER
+- Phase 4.5 (Fish voice ID in F1 settings, orb text box removed) — on feat/companion-orb-phase4
+- No avatar phase: decision is to keep the ball (the old Phase 5 VRM avatar is dropped)
 
 ## Key decisions (do NOT re-litigate)
 - Electron for orb: click-through via setIgnoreMouseEvents(true, { forward: true })
@@ -64,9 +65,17 @@ use this to orient, then read only files relevant to the next phase.
 - NEVER block a thread in stdin.read() in the server: on Windows it hangs every subprocess spawn
   (that was the Phase 4 "no reply" regression). Poll with parent_pipe_closed() instead.
 
-## Deferred to Phase 5+
+## Phase 4.5 decisions (do NOT re-litigate)
+- The terminal is the only text chat surface; the orb has no text box. Its only chat sender is the
+  screenshot button (image + "Look at my screen.").
+- Fish: model = s3-pro-free (fixed, HTTP header); the voice is reference_id = [tts] voice_id,
+  editable in F1 as "Fish voice ID (optional)"; blank = Fish default voice. Takes effect at the next F6.
+- Keep the ball: no VRM/Three.js avatar.
+
+## Deferred / future
 - Real vine_boom audio file (user supplies at assets/sfx/)
-- VRM/Three.js avatar (Phase 5)
+- Future (not now): click the orb → listening pulse (colour A) → thinking (colour B) → speaking
+  (existing amplitude visuals). Needs TTS/voice-driven interaction first.
 
 ## Constraints (from AGENTS.md, still apply)
 - No real Gemini/Fish calls in tests; FakeProvider + mocked Fish in all unit tests

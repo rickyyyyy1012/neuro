@@ -305,7 +305,7 @@
       }
     }
     window.addEventListener("keydown", (e) => {
-      if (UI.isTyping() || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+      if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
       if (e.key.toLowerCase() !== "d") return;
       const on = UI.toggleDev();
       clearInterval(statusTimer);

@@ -51,7 +51,7 @@
   }
 
   window.addEventListener("keydown", (e) => {
-    if (UI.isTyping() || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+    if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
     const k = e.key.toLowerCase();
     if (k === "s") toggleSleepPreview();
     else if (k === "a") UI.previewAmp();
