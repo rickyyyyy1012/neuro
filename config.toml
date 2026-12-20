@@ -22,9 +22,7 @@ retrieval_top_k = 5
 embedding_model = "all-MiniLM-L6-v2"
 
 [ui]
-# Icon set: "nerd" (Unicode/braille glyphs) or "ascii" (plain ASCII fallback)
 icon_set = "nerd"
-# Theme: "midnight" (default), "mono" (high contrast), "amber" (warm terminal). F3 cycles.
 theme = "midnight"
 
 [paths]
