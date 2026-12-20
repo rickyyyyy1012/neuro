@@ -297,3 +297,68 @@ async def test_generate_json_network_retry_once_on_fallback(tmp_path: Path) -> N
     models = [c.kwargs["model"] for c in client.models.generate_content.call_args_list]
     assert models == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
     assert json.loads(log.read_text().splitlines()[-1])["model"] == "gemini-3.1-flash-lite"
+
+
+# ------------------------------------------------ emotion set / persona / image path
+
+
+def test_emotion_set_exact_order() -> None:
+    assert EMOTIONS == ("neutral", "happy", "smug", "annoyed", "surprised", "thinking", "sleepy")
+    assert build_schema().properties["emotion"].enum == list(EMOTIONS)
+
+
+@pytest.mark.parametrize("old", ["excited", "sad"])
+def test_removed_emotions_fall_back_to_neutral(old: str) -> None:
+    assert parse_and_validate({**GOOD, "emotion": old}).emotion == "neutral"
+
+
+@pytest.mark.parametrize("emotion", ["annoyed", "thinking"])
+def test_new_emotions_accepted(emotion: str) -> None:
+    assert parse_and_validate({**GOOD, "emotion": emotion}).emotion == emotion
+
+
+def test_persona_prompt_in_system_instruction() -> None:
+    text = build_system_instruction(MoodState(), NOW)
+    assert text.startswith("You are Neuro, a sharp-tongued, playful desktop companion.")
+    assert "[laugh], [sigh]" in text and "react briefly to something visibly on screen" in text
+
+
+def _inline_parts(contents: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+    return [(i, p) for i, c in enumerate(contents) for p in c["parts"] if "inline_data" in p]
+
+
+def test_build_contents_no_image_part_when_image_none() -> None:
+    contents = build_contents([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}], ["f"], "c", None)
+    assert _inline_parts(contents) == []
+
+
+async def test_screenshot_path_only_when_image_given(tmp_path: Path) -> None:
+    """Brain -> GeminiProvider.generate_json -> mocked SDK client: inline_data only with an image."""
+    client = MagicMock()
+    client.models.generate_content.side_effect = lambda **kw: _resp(GOOD)
+    provider = GeminiProvider(_config(), client=client, log_path=tmp_path / "requests.jsonl")
+    brain = _brain(tmp_path, provider)
+    brain._schema = build_schema()
+
+    await brain.companion_turn("no screenshot here")
+    sent = client.models.generate_content.call_args.kwargs["contents"]
+    assert _inline_parts(sent) == []
+
+    await brain.companion_turn("what's on my screen?", image=(b"\x89PNGshot", "image/png"))
+    sent = client.models.generate_content.call_args.kwargs["contents"]
+    parts = _inline_parts(sent)
+    assert len(parts) == 1
+    idx, part = parts[0]
+    assert idx == len(sent) - 1 and sent[idx]["role"] == "user"
+    assert sent[idx]["parts"][0] == {"text": "what's on my screen?"}
+    assert part == {"inline_data": {"mime_type": "image/png", "data": b"\x89PNGshot"}}
+    types.Content.model_validate(sent[idx])
+    # Earlier turns from history never carry the image again.
+    assert all("inline_data" not in p for c in sent[:-1] for p in c["parts"])
+
+
+async def test_generate_json_without_image_sends_contents_unchanged(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, [_resp(GOOD)])
+    contents = [{"role": "user", "parts": [{"text": "x"}]}]
+    await provider.generate_json("S", contents, None)
+    assert client.models.generate_content.call_args.kwargs["contents"] == contents

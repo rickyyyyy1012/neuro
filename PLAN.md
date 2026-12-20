@@ -231,7 +231,7 @@ schema = types.Schema(
     type=T.OBJECT,
     properties={
         "reply": types.Schema(type=T.STRING),
-        "emotion": types.Schema(type=T.STRING, enum=["neutral","happy","excited","smug","sad","surprised","sleepy"]),
+        "emotion": types.Schema(type=T.STRING, enum=["neutral","happy","smug","annoyed","surprised","thinking","sleepy"]),
         "sfx": types.Schema(type=T.STRING, enum=["none","pop","blip","vine_boom"]),
         "mood_delta": types.Schema(type=T.OBJECT, properties={
             "energy": types.Schema(type=T.NUMBER, minimum=-0.2, maximum=0.2),
@@ -268,7 +268,10 @@ data = response.parsed if isinstance(response.parsed, dict) else json.loads(resp
   then `TTSRateLimited`; other statuses -> `TTSError` with the status only. TTS calls log to
   **`logs/tts_requests.jsonl`** (source `tts`), not `requests.jsonl`, so they don't count against the Gemini quota.
 - `core/persona.py`: `COMPANION_SYSTEM_PROMPT`, `build_system_instruction(mood, now, summary, max_reply_chars=)`.
-  The prompt is a placeholder written in Phase 1 (the brief referenced a persona spec that was not included).
+  The prompt is the "Neuro" persona (matte-black orb, sharp-tongued, JSON-only). `build_system_instruction`
+  appends `[Limits] reply is at most N characters` (from `[companion] max_reply_chars`), mood, local time
+  and summary after it.
+- Emotions (exactly 7, in order): neutral, happy, smug, annoyed, surprised, thinking, sleepy.
 - `core/brain.py` `CompanionBrain`: `companion_turn(user_text, chat_id=None, image=None)`,
   `proactive_turn(seed_text, chat_id=None)`. Default chat = most recent chat titled **"Companion"** (created on
   first use), so the orb does not interleave with TUI chats. Contents order: `[Memory]` facts turn (facts sorted
@@ -294,4 +297,4 @@ data = response.parsed if isinstance(response.parsed, dict) else json.loads(resp
 - Electron shell, WebAudio pop/blip, `assets/sfx/vine_boom` (user-supplied).
 - Automatic idle/proactive loop in the server (needs cursor/interaction input from the shell); today only
   `/proactive/test` triggers one. Screen capture for `screen_checkin`.
-- Real persona text review; a live Gemini/Fish check script (no real calls were made in Phase 1).
+- A live Gemini/Fish check script (no real calls were made in Phase 1).
