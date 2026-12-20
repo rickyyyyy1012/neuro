@@ -29,3 +29,30 @@ theme = "midnight"
 memory_dir = "memory"
 logs_dir = "logs"
 requests_log = "logs/requests.jsonl"
+
+[companion]
+enabled = true
+max_reply_chars = 300
+max_output_tokens = 512
+port = 8765
+
+[tts]
+model = "s3-pro-free"
+voice_id = ""
+format = "mp3"
+timeout_s = 20
+
+[quota]
+daily_limit = 500
+reserve_for_user = 100
+
+[idle]
+sleepy_after_s = 300
+asleep_after_s = 600
+proactive_min_s = 180
+proactive_max_s = 420
+proactive_max_per_hour = 2
+screen_checkin = false
+
+[sfx]
+enabled = true

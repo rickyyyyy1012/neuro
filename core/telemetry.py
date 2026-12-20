@@ -21,8 +21,11 @@ def log_request(
     error: str | None = None,
     path: Path | str = DEFAULT_REQUESTS_LOG,
     ts: datetime | None = None,
+    source: str = "chat",
 ) -> None:
     """Append a single JSONL telemetry entry.
+
+    ``source`` tags who spent the request (``"chat"``, ``"proactive"``, ...).
 
     Never raises if writing fails; logs the failure to stderr instead.
     Never include API keys or prompt contents in telemetry fields.
@@ -36,6 +39,7 @@ def log_request(
         "latency_ms": round(float(latency_ms), 2),
         "ok": bool(ok),
         "error": error,
+        "source": source,
     }
     try:
         log_path = Path(path)
@@ -60,6 +64,58 @@ def quota_day(moment: datetime) -> date:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(QUOTA_TIMEZONE).date()
+
+
+def _iter_entries(log_path: Path):
+    with log_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict):
+                yield entry
+
+
+def _entry_day(entry: dict) -> date | None:
+    raw_ts = entry.get("ts")
+    if not isinstance(raw_ts, str):
+        return None
+    try:
+        return quota_day(datetime.fromisoformat(raw_ts.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def count_by_source(
+    day: date | None = None,
+    *,
+    path: Path | str = DEFAULT_REQUESTS_LOG,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Count ok=True entries per ``source`` for one quota day (Pacific calendar date).
+
+    ``day`` defaults to the current quota day (from ``now`` or the wall clock).
+    Entries written before ``source`` existed count as ``"chat"``.
+    """
+    log_path = Path(path)
+    if not log_path.exists():
+        return {}
+    target = day or quota_day(now or datetime.now(timezone.utc))
+    counts: dict[str, int] = {}
+    try:
+        for entry in _iter_entries(log_path):
+            if entry.get("ok") is not True or _entry_day(entry) != target:
+                continue
+            source = str(entry.get("source") or "chat")
+            counts[source] = counts.get(source, 0) + 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"telemetry warning: failed to read request log: {exc}", file=sys.stderr)
+        return {}
+    return counts
 
 
 def today_ok_count(

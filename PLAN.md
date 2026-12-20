@@ -209,3 +209,89 @@ Do not implement the rebuild now.
 - **Old-chat continuation** is covered end-to-end: opening an old chat via F4 and sending a message
   sends that chat's recent turns to the provider; restarting with a saved `history/last.json` resumes
   that chat and rebuilds `recent.jsonl` (last N turns) before the first message.
+
+## Companion Orb — Phase 1: backend + local service (2026-12-20)
+
+No GUI/Electron/JS yet. Everything is tested offline (FakeBrain, mocked SDK client, mocked aiohttp session).
+
+### New config (`config.toml`, `core/config.py`)
+`[companion] enabled, max_reply_chars=300, max_output_tokens=512, port=8765` ·
+`[tts] model="s3-pro-free", voice_id="", format="mp3", timeout_s=20` ·
+`[quota] daily_limit=500, reserve_for_user=100` ·
+`[idle] sleepy_after_s=300, asleep_after_s=600, proactive_min_s=180, proactive_max_s=420,
+proactive_max_per_hour=2, screen_checkin=false` · `[sfx] enabled=true`.
+(`max_output_tokens`, `port`, `screen_checkin` are additions beyond the original spec list.)
+
+### google-genai 3.12.0 JSON call shape (`GeminiProvider.generate_json`)
+
+```python
+from google.genai import types
+T = types.Type
+schema = types.Schema(
+    type=T.OBJECT,
+    properties={
+        "reply": types.Schema(type=T.STRING),
+        "emotion": types.Schema(type=T.STRING, enum=["neutral","happy","excited","smug","sad","surprised","sleepy"]),
+        "sfx": types.Schema(type=T.STRING, enum=["none","pop","blip","vine_boom"]),
+        "mood_delta": types.Schema(type=T.OBJECT, properties={
+            "energy": types.Schema(type=T.NUMBER, minimum=-0.2, maximum=0.2),
+            "mischief": types.Schema(type=T.NUMBER, minimum=-0.2, maximum=0.2)},
+            required=["energy","mischief"], property_ordering=["energy","mischief"]),
+        "new_memory": types.Schema(type=T.STRING, nullable=True),   # nullable = `nullable=True`
+    },
+    required=["reply","emotion","sfx","mood_delta","new_memory"],
+    property_ordering=["reply","emotion","sfx","mood_delta","new_memory"],
+)
+config = types.GenerateContentConfig(
+    system_instruction=system_instruction,
+    response_mime_type="application/json",
+    response_schema=schema,
+    thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel[cfg.model.thinking_level]),
+    max_output_tokens=cfg.companion.max_output_tokens,
+)
+response = client.models.generate_content(model=model, contents=contents, config=config)  # via asyncio.to_thread
+data = response.parsed if isinstance(response.parsed, dict) else json.loads(response.text)
+```
+
+- `contents` are dicts; an image is an extra part on the last user turn:
+  `{"inline_data": {"mime_type": "image/png", "data": <bytes>}}` (`providers.gemini.attach_image`).
+- 429: no retry, logs `ok=false error=rate_limited_429 source=<source>`, raises `GeminiRateLimitError`.
+  Transient network error: one retry, on `[model] fallback` if set. Non-object JSON: logs `invalid_json`, raises `GeminiError`.
+- `stream_chat` is unchanged.
+
+### Modules
+- `core/telemetry.py`: `log_request(..., source="chat")` adds a `source` field; `count_by_source(day=None, *, path, now)`
+  -> `{source: ok_count}` for a PT quota day (entries without `source` count as `"chat"`). `today_ok_count` unchanged.
+- `core/quota.py` `QuotaGuard`: `remaining()`, `can_proactive()` (remaining > reserve), `proactive_spent_today()`.
+- `core/mood.py` `MoodState(energy, mischief, updated_at)` -> `memory/mood.json`; decay 0.03/h toward 0.5.
+- `core/tts.py` `FishTTS`: key from `FISH_API_KEY` or keyring `("fish-audio","api_key")`. 429 -> sleep 1.5 s, retry once,
+  then `TTSRateLimited`; other statuses -> `TTSError` with the status only. TTS calls log to
+  **`logs/tts_requests.jsonl`** (source `tts`), not `requests.jsonl`, so they don't count against the Gemini quota.
+- `core/persona.py`: `COMPANION_SYSTEM_PROMPT`, `build_system_instruction(mood, now, summary, max_reply_chars=)`.
+  The prompt is a placeholder written in Phase 1 (the brief referenced a persona spec that was not included).
+- `core/brain.py` `CompanionBrain`: `companion_turn(user_text, chat_id=None, image=None)`,
+  `proactive_turn(seed_text, chat_id=None)`. Default chat = most recent chat titled **"Companion"** (created on
+  first use), so the orb does not interleave with TUI chats. Contents order: `[Memory]` facts turn (facts sorted
+  before turns), last 12 chat messages, current message (+image). History/memory/mood are only written after
+  a valid reply. Memory is called inline (its sqlite connection is thread-bound). `MemoryStore.add_turn` is
+  **not** called for orb turns (the TUI owns `recent.jsonl`); only `add_fact` with exact-string dedupe
+  (`MemoryStore.has_fact`, new helper).
+- Validation (`parse_and_validate`): reply whitespace-collapsed, non-empty (else `BrainValidationError`),
+  truncated at a word boundary to `max_reply_chars`; emotion not in the 7 -> `neutral`; sfx not in the 4 -> `none`;
+  mood_delta each clamped ±0.2 (invalid -> 0); new_memory trimmed, empty/"null" -> None.
+- `core/idle.py` `IdleController`: float-second clock; `tick()` hints `drift` (->SLEEPY), `sleep` (->ASLEEP),
+  `wake` (->AWAKE), `blink` (every 3–8 s awake); cursor ≥ 50 px/s counts as activity. `maybe_proactive()` needs
+  not-asleep, cooldown (uniform min..max), < per-hour cap, `quota.can_proactive()`; seeds rotate over 11 seed
+  texts in 4 kinds (screen_checkin only if enabled), never one of the last 4; state in `memory/idle_state.json`.
+- `core/orb_server.py` `OrbServer` (127.0.0.1 only, random `secrets.token_urlsafe(32)` per start; token via
+  `?token=` or `Authorization: Bearer`): `GET /health` (open), `GET /ws` (401 before upgrade on bad token; one chat
+  at a time server-wide, extra -> `{"type":"error","error":"busy"}`), `GET /tts/{id}` (token required; 404 unknown;
+  cached after first synth; upstream task cancelled when the client disconnects), `POST /proactive/test` (token;
+  broadcasts to all sockets). `python -m core.orb_server` prints `{"event":"ready","host","port","token"}`.
+- `core/orb_fakes.py`: `FakeBrain`, `FakeTTS`; `scripts/orb_server_check.py` proves WS + /tts offline.
+
+### Deferred to Phase 2
+- Electron shell, WebAudio pop/blip, `assets/sfx/vine_boom` (user-supplied).
+- Automatic idle/proactive loop in the server (needs cursor/interaction input from the shell); today only
+  `/proactive/test` triggers one. Screen capture for `screen_checkin`.
+- Real persona text review; a live Gemini/Fish check script (no real calls were made in Phase 1).

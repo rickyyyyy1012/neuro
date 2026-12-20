@@ -37,7 +37,9 @@ def test_log_request_writes_valid_jsonl_and_creates_dir(tmp_path: Path) -> None:
         "latency_ms",
         "ok",
         "error",
+        "source",
     }
+    assert entry["source"] == "chat"
     parsed_ts = datetime.fromisoformat(entry["ts"])
     assert parsed_ts.tzinfo is not None
     assert entry["provider"] == "gemini"

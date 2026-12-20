@@ -193,6 +193,16 @@ class MemoryStore:
         """Store a standalone verbatim fact in vectors.db so summaries cannot lose it."""
         return self._store_entry(role="system", content=content, kind="fact")
 
+    def has_fact(self, content: str) -> bool:
+        """True if a fact with exactly this text is already stored (no embedding needed)."""
+        if not self.enabled or self._conn is None:
+            return False
+        row = self._conn.execute(
+            "SELECT 1 FROM memory_entries WHERE kind = 'fact' AND content = ? LIMIT 1",
+            (content,),
+        ).fetchone()
+        return row is not None
+
     def turn_count(self) -> int:
         """Return total number of stored conversation turns."""
         if not self.enabled or self._conn is None:

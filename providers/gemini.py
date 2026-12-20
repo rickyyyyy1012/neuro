@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import AsyncIterator, Iterator, Sequence
+import json
 import os
 from pathlib import Path
 import time
@@ -83,6 +85,23 @@ def build_contents(messages: Sequence[Message]) -> list[dict[str, Any]]:
         text = message.get("content", "")
         contents.append({"role": gemini_role, "parts": [{"text": text}]})
     return contents
+
+
+def attach_image(contents: list[dict[str, Any]], image: tuple[bytes, str]) -> list[dict[str, Any]]:
+    """Return a copy of ``contents`` with an inline image part appended to the last user turn.
+
+    ``image`` is ``(bytes, mime_type)``. If there is no user turn, a new one is added.
+    Pure dicts, so no SDK import is needed (the SDK validates ``inline_data`` itself).
+    """
+    data, mime_type = image
+    out = copy.deepcopy(contents)
+    part = {"inline_data": {"mime_type": mime_type, "data": data}}
+    for item in reversed(out):
+        if item.get("role") == "user":
+            item.setdefault("parts", []).append(part)
+            return out
+    out.append({"role": "user", "parts": [part]})
+    return out
 
 
 def _estimate_contents_tokens(contents: Sequence[dict[str, Any]], system: str = "") -> int:
@@ -238,3 +257,91 @@ class GeminiProvider(LLMProvider):
                     path=self._log_path,
                 )
                 raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc
+
+    # ------------------------------------------------------------ JSON mode
+
+    def _build_json_config(self, system_instruction: str, schema: Any) -> Any:
+        from google.genai import types
+
+        level_name = self._config.model.thinking_level.strip().upper()
+        return types.GenerateContentConfig(
+            system_instruction=system_instruction or None,
+            response_mime_type="application/json",
+            response_schema=schema,
+            thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel[level_name]),
+            max_output_tokens=self._config.companion.max_output_tokens,
+        )
+
+    async def generate_json(
+        self,
+        system_instruction: str,
+        contents: list[dict[str, Any]],
+        schema: Any,
+        image: tuple[bytes, str] | None = None,
+        *,
+        source: str = "chat",
+    ) -> dict[str, Any]:
+        """One non-streaming structured-output call; returns the parsed JSON object.
+
+        ``contents`` is Gemini-format (``{"role": "user"|"model", "parts": [...]}``).
+        429 is never retried; a transient network error is retried once, on
+        ``[model] fallback`` when configured. Every attempt outcome is logged with ``source``.
+        """
+        if image is not None:
+            contents = attach_image(contents, image)
+        est_tokens = _estimate_contents_tokens(contents, system_instruction)
+        max_prompt_tokens = self._config.model.max_prompt_tokens
+        if est_tokens > max_prompt_tokens:
+            raise PromptBudgetExceeded(
+                f"Estimated input tokens ({est_tokens}) exceed budget ({max_prompt_tokens})."
+            )
+
+        client = self._get_client()
+        gen_config = self._build_json_config(system_instruction, schema)
+        model = self._config.model.default
+        start = time.perf_counter()
+        attempt = 0
+
+        def _log(ok: bool, error: str | None) -> None:
+            log_request(
+                provider=self.name,
+                model=model,
+                est_input_tokens=est_tokens,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                ok=ok,
+                error=error,
+                path=self._log_path,
+                source=source,
+            )
+
+        while True:
+            try:
+                response = await asyncio.to_thread(
+                    client.models.generate_content,
+                    model=model,
+                    contents=contents,
+                    config=gen_config,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                if _is_rate_limit_error(exc):
+                    _log(False, _short_error(exc))
+                    raise GeminiRateLimitError("Gemini API rate limit exceeded (429).") from exc
+                if _is_transient_network_error(exc) and attempt < MAX_NETWORK_RETRIES:
+                    attempt += 1
+                    model = self._config.model.fallback or model
+                    continue
+                _log(False, _short_error(exc))
+                raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc
+
+        parsed = getattr(response, "parsed", None)
+        if not isinstance(parsed, dict):
+            try:
+                parsed = json.loads(getattr(response, "text", None) or "")
+            except (TypeError, ValueError):
+                parsed = None
+        if not isinstance(parsed, dict):
+            _log(False, "invalid_json")
+            raise GeminiError("Gemini returned a response that is not a JSON object.")
+        _log(True, None)
+        return parsed

@@ -1,0 +1,295 @@
+"""Companion brain: one structured-output Gemini call per turn.
+
+Each turn: load chat history -> retrieve facts -> build prompt -> ``generate_json``
+-> validate -> append to history -> store new fact -> update mood.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from core.config import AppConfig
+from core.history import ChatHistory
+from core.mood import DEFAULT_MOOD_PATH, MoodState
+from core.persona import EMOTIONS, SFX, build_system_instruction
+from providers.gemini import attach_image
+
+HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
+MOOD_DELTA_LIMIT = 0.2
+COMPANION_CHAT_TITLE = "Companion"
+PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
+
+
+class BrainValidationError(ValueError):
+    """The model's JSON did not meet the contract (e.g. empty reply)."""
+
+
+class JSONModel(Protocol):
+    async def generate_json(
+        self,
+        system_instruction: str,
+        contents: list[dict[str, Any]],
+        schema: Any,
+        image: tuple[bytes, str] | None = None,
+        *,
+        source: str = "chat",
+    ) -> dict[str, Any]: ...
+
+
+@dataclass(slots=True)
+class BrainResult:
+    reply: str
+    emotion: str
+    sfx: str
+    mood_delta: dict[str, float]
+    new_memory: str | None
+    source: str = "chat"
+    mood: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# --------------------------------------------------------------------- schema
+
+
+def build_schema() -> Any:
+    """Response schema as ``google.genai.types.Schema`` (imported lazily)."""
+    from google.genai import types
+
+    T = types.Type
+    return types.Schema(
+        type=T.OBJECT,
+        properties={
+            "reply": types.Schema(type=T.STRING, description="What you say aloud. Short."),
+            "emotion": types.Schema(type=T.STRING, enum=list(EMOTIONS)),
+            "sfx": types.Schema(type=T.STRING, enum=list(SFX)),
+            "mood_delta": types.Schema(
+                type=T.OBJECT,
+                properties={
+                    "energy": types.Schema(type=T.NUMBER, minimum=-0.2, maximum=0.2),
+                    "mischief": types.Schema(type=T.NUMBER, minimum=-0.2, maximum=0.2),
+                },
+                required=["energy", "mischief"],
+                property_ordering=["energy", "mischief"],
+            ),
+            "new_memory": types.Schema(type=T.STRING, nullable=True),
+        },
+        required=["reply", "emotion", "sfx", "mood_delta", "new_memory"],
+        property_ordering=["reply", "emotion", "sfx", "mood_delta", "new_memory"],
+    )
+
+
+# ----------------------------------------------------------------- prompting
+
+
+def build_contents(
+    history_messages: Sequence[dict[str, str]],
+    retrieved_facts: Sequence[str],
+    user_text: str,
+    image: tuple[bytes, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Gemini contents in order: [Memory] turn, last chat messages, current user message (+image)."""
+    contents: list[dict[str, Any]] = []
+    facts = [f.strip() for f in retrieved_facts if f and f.strip()]
+    if facts:
+        memory_block = "[Memory]\n" + "\n".join(f"- {f}" for f in facts)
+        contents.append({"role": "user", "parts": [{"text": memory_block}]})
+    for msg in list(history_messages)[-HISTORY_TURNS:]:
+        role = "model" if msg.get("role") == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": str(msg.get("content", ""))}]})
+    contents.append({"role": "user", "parts": [{"text": user_text}]})
+    if image is not None:
+        contents = attach_image(contents, image)
+    return contents
+
+
+# ---------------------------------------------------------------- validation
+
+
+def _clamp_delta(value: Any) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if v != v:  # NaN
+        return 0.0
+    return max(-MOOD_DELTA_LIMIT, min(MOOD_DELTA_LIMIT, v))
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[: max(1, limit - 1)]
+    space = cut.rfind(" ")
+    if space >= limit // 2:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:-") + "…"
+
+
+def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "chat") -> BrainResult:
+    """Coerce the model's JSON into a safe ``BrainResult``.
+
+    - ``reply``: whitespace-collapsed, must be non-empty, truncated to ``max_reply_chars``.
+    - ``emotion``: one of ``EMOTIONS`` else ``"neutral"``.
+    - ``sfx``: one of ``SFX`` else ``"none"``.
+    - ``mood_delta``: ``energy``/``mischief`` each clamped to +/-0.2 (missing/invalid -> 0).
+    - ``new_memory``: trimmed string, or None if absent/empty.
+    """
+    if not isinstance(raw, dict):
+        raise BrainValidationError("model output is not a JSON object")
+    reply = " ".join(str(raw.get("reply") or "").split())
+    if not reply:
+        raise BrainValidationError("model returned an empty reply")
+    reply = _truncate(reply, max_reply_chars)
+
+    emotion = str(raw.get("emotion") or "").strip().lower()
+    if emotion not in EMOTIONS:
+        emotion = "neutral"
+    sfx = str(raw.get("sfx") or "").strip().lower()
+    if sfx not in SFX:
+        sfx = "none"
+
+    delta_raw = raw.get("mood_delta")
+    delta_raw = delta_raw if isinstance(delta_raw, dict) else {}
+    mood_delta = {
+        "energy": _clamp_delta(delta_raw.get("energy", 0.0)),
+        "mischief": _clamp_delta(delta_raw.get("mischief", 0.0)),
+    }
+
+    mem = raw.get("new_memory")
+    new_memory = " ".join(mem.split()) if isinstance(mem, str) else None
+    if not new_memory or new_memory.lower() in ("null", "none"):
+        new_memory = None
+
+    return BrainResult(
+        reply=reply, emotion=emotion, sfx=sfx, mood_delta=mood_delta, new_memory=new_memory, source=source
+    )
+
+
+# --------------------------------------------------------------------- brain
+
+
+class CompanionBrain:
+    """Runs companion turns against a ``generate_json`` model (GeminiProvider in production)."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        model: JSONModel,
+        history: ChatHistory,
+        memory: Any | None = None,
+        *,
+        mood_path: Path | str = DEFAULT_MOOD_PATH,
+        clock: Callable[[], datetime] | None = None,
+        schema: Any | None = None,
+    ) -> None:
+        self.config = config
+        self.model = model
+        self.history = history
+        self.memory = memory  # MemoryStore or None
+        self.mood_path = Path(mood_path)
+        self._clock = clock or (lambda: datetime.now().astimezone())
+        self._schema = schema
+
+    @property
+    def schema(self) -> Any:
+        if self._schema is None:
+            self._schema = build_schema()
+        return self._schema
+
+    def companion_chat_id(self) -> str:
+        """Most recent chat titled "Companion", created on first use."""
+        for info in self.history.list_chats():
+            if info.title == COMPANION_CHAT_TITLE:
+                return info.id
+        return self.history.create_chat(title=COMPANION_CHAT_TITLE)
+
+    async def _facts(self, query: str) -> list[str]:
+        if self.memory is None or not getattr(self.memory, "enabled", False) or not query.strip():
+            return []
+        # MemoryStore's sqlite connection is bound to its creating thread, so it is
+        # called inline (same as the TUI does); a local MiniLM embed is a few ms.
+        found = self.memory.retrieve(query)
+        found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
+        return [str(item.get("content", "")) for item in found]
+
+    async def _store_fact(self, fact: str | None) -> None:
+        if not fact or self.memory is None or not getattr(self.memory, "enabled", False):
+            return
+        if self.memory.has_fact(fact):
+            return
+        self.memory.add_fact(fact)
+
+    def _summary(self) -> str:
+        if self.memory is None or not getattr(self.memory, "enabled", False):
+            return ""
+        return self.memory.read_summary()
+
+    async def _turn(
+        self,
+        *,
+        prompt_text: str,
+        query: str,
+        chat_id: str | None,
+        image: tuple[bytes, str] | None,
+        source: str,
+        user_text_to_save: str | None,
+    ) -> BrainResult:
+        chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
+        now = self._clock()
+        mood = MoodState.load(self.mood_path)
+        mood.decay(now)
+
+        history_messages = self.history.load_messages(chat_id)
+        facts = await self._facts(query)
+        contents = build_contents(history_messages, facts, prompt_text, image)
+        system = build_system_instruction(
+            mood, now, self._summary(), max_reply_chars=self.config.companion.max_reply_chars
+        )
+
+        raw = await self.model.generate_json(system, contents, self.schema, source=source)
+        result = parse_and_validate(raw, self.config.companion.max_reply_chars, source=source)
+
+        if user_text_to_save is not None:
+            self.history.append(chat_id, "user", user_text_to_save)
+        self.history.append(chat_id, "assistant", result.reply)
+        await self._store_fact(result.new_memory)
+        mood.apply_delta(result.mood_delta)
+        mood.save(self.mood_path)
+        result.mood = mood.to_dict()
+        return result
+
+    async def companion_turn(
+        self,
+        user_text: str,
+        chat_id: str | None = None,
+        image: tuple[bytes, str] | None = None,
+    ) -> BrainResult:
+        text = user_text.strip()
+        if not text and image is None:
+            raise BrainValidationError("empty message")
+        saved = text or "[image]"
+        return await self._turn(
+            prompt_text=text or "(look at this)",
+            query=text,
+            chat_id=chat_id,
+            image=image,
+            source="chat",
+            user_text_to_save=saved,
+        )
+
+    async def proactive_turn(self, seed_text: str, chat_id: str | None = None) -> BrainResult:
+        """Unprompted turn: the seed is sent to the model but only the reply is saved."""
+        return await self._turn(
+            prompt_text=f"{PROACTIVE_PREFIX}\n{seed_text}",
+            query=seed_text,
+            chat_id=chat_id,
+            image=None,
+            source="proactive",
+            user_text_to_save=None,
+        )

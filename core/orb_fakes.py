@@ -1,0 +1,60 @@
+"""Offline stand-ins for the orb service: a canned brain and a fake TTS (no network)."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from core.brain import BrainResult
+
+
+class FakeBrain:
+    """Echoes the user's text back as a BrainResult; never calls a model."""
+
+    def __init__(self, delay_s: float = 0.0) -> None:
+        self.delay_s = delay_s
+        self.calls: list[tuple[str, str, Any]] = []
+
+    def _result(self, reply: str, source: str) -> BrainResult:
+        return BrainResult(
+            reply=reply,
+            emotion="happy",
+            sfx="pop",
+            mood_delta={"energy": 0.0, "mischief": 0.0},
+            new_memory=None,
+            source=source,
+            mood={"energy": 0.5, "mischief": 0.5},
+        )
+
+    async def companion_turn(self, user_text: str, chat_id: str | None = None, image: Any = None) -> BrainResult:
+        self.calls.append(("chat", user_text, image))
+        if self.delay_s:
+            await asyncio.sleep(self.delay_s)
+        return self._result(f"you said: {user_text}", "chat")
+
+    async def proactive_turn(self, seed_text: str, chat_id: str | None = None) -> BrainResult:
+        self.calls.append(("proactive", seed_text, None))
+        return self._result("psst, still there?", "proactive")
+
+
+class FakeTTS:
+    """Returns fixed fake MP3 bytes, optionally after waiting on ``gate``; records cancellation."""
+
+    AUDIO = b"ID3fake-mp3-bytes"
+
+    def __init__(self, gate: asyncio.Event | None = None) -> None:
+        self.gate = gate
+        self.started = asyncio.Event()
+        self.cancelled = False
+        self.texts: list[str] = []
+
+    async def synthesize(self, text: str) -> bytes:
+        self.texts.append(text)
+        self.started.set()
+        try:
+            if self.gate is not None:
+                await self.gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return self.AUDIO

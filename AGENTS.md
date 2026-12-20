@@ -59,12 +59,20 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ├── providers/
 │   ├── base.py            # LLMProvider ABC
 │   ├── fake.py            # FakeProvider (offline streaming)
-│   └── gemini.py          # (planned) Gemini API provider
+│   └── gemini.py          # Gemini provider (stream_chat + generate_json)
 ├── core/
 │   ├── config.py          # TOML config loader/saver
 │   ├── history.py         # per-chat transcripts in history/<chat_id>.jsonl
-│   ├── memory.py          # (planned) SQLite + sqlite-vec memory
-│   └── telemetry.py       # (planned) JSONL request logger
+│   ├── memory.py          # SQLite + sqlite-vec memory
+│   ├── telemetry.py       # JSONL request logger (with `source`)
+│   ├── quota.py           # companion daily quota guard
+│   ├── mood.py            # companion mood (memory/mood.json)
+│   ├── persona.py         # companion system prompt
+│   ├── brain.py           # companion single-call JSON turns
+│   ├── idle.py            # idle/sleep + proactive scheduler
+│   ├── tts.py             # Fish Audio TTS client
+│   ├── orb_server.py      # local 127.0.0.1 service for the orb (aiohttp)
+│   └── orb_fakes.py       # FakeBrain / FakeTTS for offline checks
 ├── ui/
 │   ├── chat.py            # ChatApp, TranscriptLog, PasteInput
 │   ├── settings.py        # keyboard-only SettingsScreen modal
@@ -72,6 +80,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── theme.py           # themes + icon sets
 │   ├── widgets.py         # transcript entries + Rich renderers
 │   └── neuro.tcss         # the single stylesheet
+├── assets/sfx/            # orb sound effects (Phase 2)
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
 ├── history/               # gitignored chat transcripts
@@ -102,5 +111,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `vectors.db` stay global. Titles are never LLM-generated.
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
   reset), which needs the `tzdata` package on Windows.
+- **Companion orb (Phase 1)**: backend only, see PLAN.md "Companion Orb". Fish Audio key: `FISH_API_KEY`
+  or keyring `("fish-audio", "api_key")`. TTS telemetry goes to `logs/tts_requests.jsonl` so it does not
+  count against the Gemini quota. No Electron/GUI/JS until Phase 2.
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached
   option-list styles); use `ui.widgets.fade_in_backdrop`.

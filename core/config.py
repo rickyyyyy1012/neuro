@@ -64,6 +64,43 @@ class PathsSection:
 
 
 @dataclass(slots=True)
+class CompanionSection:
+    enabled: bool = True
+    max_reply_chars: int = 300
+    max_output_tokens: int = 512
+    port: int = 8765
+
+
+@dataclass(slots=True)
+class TTSSection:
+    model: str = "s3-pro-free"
+    voice_id: str = ""  # Fish Audio reference_id; empty = default voice
+    format: str = "mp3"
+    timeout_s: float = 20.0
+
+
+@dataclass(slots=True)
+class QuotaSection:
+    daily_limit: int = 500
+    reserve_for_user: int = 100
+
+
+@dataclass(slots=True)
+class IdleSection:
+    sleepy_after_s: float = 300.0
+    asleep_after_s: float = 600.0
+    proactive_min_s: float = 180.0
+    proactive_max_s: float = 420.0
+    proactive_max_per_hour: int = 2
+    screen_checkin: bool = False
+
+
+@dataclass(slots=True)
+class SfxSection:
+    enabled: bool = True
+
+
+@dataclass(slots=True)
 class AppConfig:
     app: AppSection = field(default_factory=AppSection)
     model: ModelSection = field(default_factory=ModelSection)
@@ -72,6 +109,11 @@ class AppConfig:
     memory: MemorySection = field(default_factory=MemorySection)
     ui: UISection = field(default_factory=UISection)
     paths: PathsSection = field(default_factory=PathsSection)
+    companion: CompanionSection = field(default_factory=CompanionSection)
+    tts: TTSSection = field(default_factory=TTSSection)
+    quota: QuotaSection = field(default_factory=QuotaSection)
+    idle: IdleSection = field(default_factory=IdleSection)
+    sfx: SfxSection = field(default_factory=SfxSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -107,6 +149,33 @@ class AppConfig:
                 "logs_dir": self.paths.logs_dir,
                 "requests_log": self.paths.requests_log,
             },
+            "companion": {
+                "enabled": self.companion.enabled,
+                "max_reply_chars": self.companion.max_reply_chars,
+                "max_output_tokens": self.companion.max_output_tokens,
+                "port": self.companion.port,
+            },
+            "tts": {
+                "model": self.tts.model,
+                "voice_id": self.tts.voice_id,
+                "format": self.tts.format,
+                "timeout_s": self.tts.timeout_s,
+            },
+            "quota": {
+                "daily_limit": self.quota.daily_limit,
+                "reserve_for_user": self.quota.reserve_for_user,
+            },
+            "idle": {
+                "sleepy_after_s": self.idle.sleepy_after_s,
+                "asleep_after_s": self.idle.asleep_after_s,
+                "proactive_min_s": self.idle.proactive_min_s,
+                "proactive_max_s": self.idle.proactive_max_s,
+                "proactive_max_per_hour": self.idle.proactive_max_per_hour,
+                "screen_checkin": self.idle.screen_checkin,
+            },
+            "sfx": {
+                "enabled": self.sfx.enabled,
+            },
         }
 
 
@@ -126,6 +195,11 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     memory_raw = raw.get("memory", {})
     ui_raw = raw.get("ui", {})
     paths_raw = raw.get("paths", {})
+    companion_raw = raw.get("companion", {})
+    tts_raw = raw.get("tts", {})
+    quota_raw = raw.get("quota", {})
+    idle_raw = raw.get("idle", {})
+    sfx_raw = raw.get("sfx", {})
 
     return AppConfig(
         app=AppSection(
@@ -159,6 +233,33 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             memory_dir=str(paths_raw.get("memory_dir", "memory")),
             logs_dir=str(paths_raw.get("logs_dir", "logs")),
             requests_log=str(paths_raw.get("requests_log", "logs/requests.jsonl")),
+        ),
+        companion=CompanionSection(
+            enabled=bool(companion_raw.get("enabled", True)),
+            max_reply_chars=int(companion_raw.get("max_reply_chars", 300)),
+            max_output_tokens=int(companion_raw.get("max_output_tokens", 512)),
+            port=int(companion_raw.get("port", 8765)),
+        ),
+        tts=TTSSection(
+            model=str(tts_raw.get("model", "s3-pro-free")),
+            voice_id=str(tts_raw.get("voice_id", "")),
+            format=str(tts_raw.get("format", "mp3")),
+            timeout_s=float(tts_raw.get("timeout_s", 20)),
+        ),
+        quota=QuotaSection(
+            daily_limit=int(quota_raw.get("daily_limit", 500)),
+            reserve_for_user=int(quota_raw.get("reserve_for_user", 100)),
+        ),
+        idle=IdleSection(
+            sleepy_after_s=float(idle_raw.get("sleepy_after_s", 300)),
+            asleep_after_s=float(idle_raw.get("asleep_after_s", 600)),
+            proactive_min_s=float(idle_raw.get("proactive_min_s", 180)),
+            proactive_max_s=float(idle_raw.get("proactive_max_s", 420)),
+            proactive_max_per_hour=int(idle_raw.get("proactive_max_per_hour", 2)),
+            screen_checkin=bool(idle_raw.get("screen_checkin", False)),
+        ),
+        sfx=SfxSection(
+            enabled=bool(sfx_raw.get("enabled", True)),
         ),
     )
 

@@ -1,0 +1,299 @@
+"""Offline tests for core.brain, core.persona and GeminiProvider.generate_json."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+from google.genai import types
+import pytest
+
+from core.brain import (
+    BrainValidationError,
+    CompanionBrain,
+    build_contents,
+    build_schema,
+    parse_and_validate,
+)
+from core.config import AppConfig, CompanionSection, MemorySection, ModelSection
+from core.history import ChatHistory
+from core.memory import MemoryStore
+from core.mood import MoodState
+from core.persona import EMOTIONS, SFX, build_system_instruction
+from providers.gemini import GeminiProvider, GeminiRateLimitError
+
+NOW = datetime(2026, 12, 20, 21, 15, tzinfo=timezone.utc)
+GOOD = {
+    "reply": "hey you [laughs]",
+    "emotion": "smug",
+    "sfx": "pop",
+    "mood_delta": {"energy": 0.1, "mischief": -0.05},
+    "new_memory": "  The user likes   espresso. ",
+}
+
+
+def _config(max_reply_chars: int = 300) -> AppConfig:
+    return AppConfig(
+        model=ModelSection(default="gemini-3.5-flash-lite", fallback="gemini-3.1-flash-lite", thinking_level="LOW"),
+        memory=MemorySection(enabled=True, retrieval_top_k=5),
+        companion=CompanionSection(max_reply_chars=max_reply_chars, max_output_tokens=400),
+    )
+
+
+def _embed(text: str) -> list[float]:
+    lower = text.lower()
+    if "espresso" in lower or "coffee" in lower:
+        return [1.0, 0.0, 0.0, 0.0]
+    if "python" in lower:
+        return [0.0, 1.0, 0.0, 0.0]
+    return [0.0, 0.0, 0.0, 1.0]
+
+
+class _FakeModel:
+    def __init__(self, raw: dict[str, Any] | None = None) -> None:
+        self.raw = raw or dict(GOOD)
+        self.calls: list[dict[str, Any]] = []
+
+    async def generate_json(self, system_instruction, contents, schema, image=None, *, source="chat"):
+        self.calls.append({"system": system_instruction, "contents": contents, "schema": schema, "source": source})
+        return dict(self.raw)
+
+
+def _brain(tmp_path: Path, model: Any, memory: MemoryStore | None = None) -> CompanionBrain:
+    return CompanionBrain(
+        _config(),
+        model,
+        ChatHistory(tmp_path / "history", clock=lambda: NOW),
+        memory,
+        mood_path=tmp_path / "memory" / "mood.json",
+        clock=lambda: NOW,
+    )
+
+
+# --------------------------------------------------------------- schema
+
+
+def test_schema_shape() -> None:
+    s = build_schema()
+    assert isinstance(s, types.Schema) and s.type == types.Type.OBJECT
+    assert s.required == ["reply", "emotion", "sfx", "mood_delta", "new_memory"]
+    assert s.properties["emotion"].enum == list(EMOTIONS) and len(EMOTIONS) == 7
+    assert s.properties["sfx"].enum == list(SFX) == ["none", "pop", "blip", "vine_boom"]
+    assert s.properties["new_memory"].nullable is True
+    assert s.properties["new_memory"].type == types.Type.STRING
+    delta = s.properties["mood_delta"]
+    assert delta.type == types.Type.OBJECT and set(delta.properties) == {"energy", "mischief"}
+    # SDK accepts it in a JSON-mode config.
+    types.GenerateContentConfig(response_mime_type="application/json", response_schema=s)
+
+
+# ----------------------------------------------------------- validation
+
+
+def test_validate_good() -> None:
+    r = parse_and_validate(GOOD)
+    assert (r.reply, r.emotion, r.sfx) == ("hey you [laughs]", "smug", "pop")
+    assert r.mood_delta == {"energy": 0.1, "mischief": -0.05}
+    assert r.new_memory == "The user likes espresso."
+
+
+@pytest.mark.parametrize("reply", ["", "   ", None])
+def test_validate_empty_reply_raises(reply: Any) -> None:
+    with pytest.raises(BrainValidationError):
+        parse_and_validate({**GOOD, "reply": reply})
+
+
+def test_validate_non_dict_raises() -> None:
+    with pytest.raises(BrainValidationError):
+        parse_and_validate(["nope"])
+
+
+def test_validate_truncates_long_reply() -> None:
+    r = parse_and_validate({**GOOD, "reply": "word " * 100}, max_reply_chars=50)
+    assert len(r.reply) <= 50 and r.reply.endswith("…")
+
+
+def test_validate_coerces_enums_and_clamps_delta() -> None:
+    r = parse_and_validate(
+        {**GOOD, "emotion": "furious", "sfx": "airhorn", "mood_delta": {"energy": 5, "mischief": "x"}}
+    )
+    assert (r.emotion, r.sfx) == ("neutral", "none")
+    assert r.mood_delta == {"energy": 0.2, "mischief": 0.0}
+    r = parse_and_validate({**GOOD, "mood_delta": {"energy": -0.9}})
+    assert r.mood_delta == {"energy": -0.2, "mischief": 0.0}
+
+
+@pytest.mark.parametrize("mem", [None, "", "   ", "null", 42])
+def test_validate_new_memory_empty_becomes_none(mem: Any) -> None:
+    assert parse_and_validate({**GOOD, "new_memory": mem}).new_memory is None
+
+
+# -------------------------------------------------------------- prompting
+
+
+def test_build_contents_order_and_window() -> None:
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(20)]
+    contents = build_contents(history, ["likes espresso", "uses python"], "now")
+    assert contents[0] == {"role": "user", "parts": [{"text": "[Memory]\n- likes espresso\n- uses python"}]}
+    middle = contents[1:-1]
+    assert [c["parts"][0]["text"] for c in middle] == [f"m{i}" for i in range(8, 20)]
+    assert middle[-1]["role"] == "model"
+    assert contents[-1] == {"role": "user", "parts": [{"text": "now"}]}
+
+
+def test_build_contents_without_facts_has_no_memory_turn() -> None:
+    contents = build_contents([], [], "hi")
+    assert contents == [{"role": "user", "parts": [{"text": "hi"}]}]
+
+
+def test_build_contents_image_part_on_last_user_turn() -> None:
+    contents = build_contents([{"role": "assistant", "content": "yo"}], [], "look", (b"\x89PNG", "image/png"))
+    assert contents[-1]["parts"] == [
+        {"text": "look"},
+        {"inline_data": {"mime_type": "image/png", "data": b"\x89PNG"}},
+    ]
+    # SDK accepts the dict shape.
+    types.Content.model_validate(contents[-1])
+
+
+def test_system_instruction_includes_mood_time_summary() -> None:
+    text = build_system_instruction(MoodState(energy=0.9, mischief=0.1), NOW, "User is Ric.", max_reply_chars=123)
+    assert "123 characters" in text and "energy high" in text
+    assert "[Local time]" in text and "[Memory Summary]\nUser is Ric." in text
+
+
+# ------------------------------------------------------------------ brain
+
+
+async def test_companion_turn_end_to_end(tmp_path: Path) -> None:
+    memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
+    memory.add_fact("The user drinks coffee daily.")
+    model = _FakeModel()
+    brain = _brain(tmp_path, model, memory)
+
+    result = await brain.companion_turn("want an espresso?")
+
+    call = model.calls[0]
+    assert call["source"] == "chat"
+    assert call["contents"][0]["parts"][0]["text"].startswith("[Memory]\n- The user drinks coffee daily.")
+    assert call["contents"][-1]["parts"][0]["text"] == "want an espresso?"
+    chat_id = brain.companion_chat_id()
+    assert brain.history.get_chat(chat_id).title == "Companion"
+    assert brain.history.load_messages(chat_id) == [
+        {"role": "user", "content": "want an espresso?"},
+        {"role": "assistant", "content": "hey you [laughs]"},
+    ]
+    assert memory.has_fact("The user likes espresso.")
+    mood = MoodState.load(tmp_path / "memory" / "mood.json")
+    assert mood.energy == pytest.approx(0.6) and mood.mischief == pytest.approx(0.45)
+    assert result.mood["energy"] == pytest.approx(0.6)
+    memory.close()
+
+
+async def test_retrieved_facts_come_before_turns(tmp_path: Path) -> None:
+    memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
+    memory.add_turn("user", "I love coffee in the morning")
+    memory.add_fact("The user prefers espresso.")
+    (tmp_path / "memory" / "recent.jsonl").unlink()  # nothing excluded as "recent"
+    model = _FakeModel({**GOOD, "new_memory": None})
+    await _brain(tmp_path, model, memory).companion_turn("coffee?")
+    block = model.calls[0]["contents"][0]["parts"][0]["text"]
+    assert block.index("The user prefers espresso.") < block.index("I love coffee")
+    memory.close()
+
+
+async def test_new_memory_exact_dedupe(tmp_path: Path) -> None:
+    memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
+    brain = _brain(tmp_path, _FakeModel(), memory)
+    await brain.companion_turn("one")
+    await brain.companion_turn("two")
+    rows = memory._conn.execute("SELECT COUNT(*) FROM memory_entries WHERE kind='fact'").fetchone()
+    assert rows[0] == 1
+    memory.close()
+
+
+async def test_proactive_turn_saves_only_assistant(tmp_path: Path) -> None:
+    model = _FakeModel({**GOOD, "new_memory": None})
+    brain = _brain(tmp_path, model)
+    result = await brain.proactive_turn("Ask how the user is feeling.")
+    assert result.source == "proactive" and model.calls[0]["source"] == "proactive"
+    assert "Ask how the user is feeling." in model.calls[0]["contents"][-1]["parts"][0]["text"]
+    assert brain.history.load_messages(brain.companion_chat_id()) == [
+        {"role": "assistant", "content": "hey you [laughs]"}
+    ]
+
+
+async def test_failed_validation_writes_nothing(tmp_path: Path) -> None:
+    brain = _brain(tmp_path, _FakeModel({**GOOD, "reply": ""}))
+    with pytest.raises(BrainValidationError):
+        await brain.companion_turn("hi")
+    assert brain.history.load_messages(brain.companion_chat_id()) == []
+    assert not (tmp_path / "memory" / "mood.json").exists()
+
+
+async def test_image_passed_through_brain(tmp_path: Path) -> None:
+    model = _FakeModel()
+    await _brain(tmp_path, model).companion_turn("what's this", image=(b"jpg", "image/jpeg"))
+    assert model.calls[0]["contents"][-1]["parts"][-1] == {"inline_data": {"mime_type": "image/jpeg", "data": b"jpg"}}
+
+
+# --------------------------------------------------- generate_json (mocked SDK)
+
+
+class _Net(ConnectionError):
+    pass
+
+
+class _RL(Exception):
+    code = 429
+
+
+def _provider(tmp_path: Path, side_effect: Any) -> tuple[GeminiProvider, MagicMock, Path]:
+    client = MagicMock()
+    client.models.generate_content.side_effect = side_effect
+    log = tmp_path / "requests.jsonl"
+    return GeminiProvider(_config(), client=client, log_path=log), client, log
+
+
+def _resp(obj: dict) -> SimpleNamespace:
+    return SimpleNamespace(parsed=None, text=json.dumps(obj))
+
+
+async def test_generate_json_call_shape_and_telemetry_source(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, [_resp(GOOD)])
+    schema = build_schema()
+    contents = [{"role": "user", "parts": [{"text": "hi"}]}]
+    out = await provider.generate_json("SYS", contents, schema, (b"img", "image/png"), source="proactive")
+    assert out == GOOD
+    kwargs = client.models.generate_content.call_args.kwargs
+    cfg = kwargs["config"]
+    assert kwargs["model"] == "gemini-3.5-flash-lite"
+    assert cfg.system_instruction == "SYS" and cfg.response_mime_type == "application/json"
+    assert cfg.response_schema is schema and cfg.max_output_tokens == 400
+    assert cfg.thinking_config.thinking_level == types.ThinkingLevel.LOW
+    assert kwargs["contents"][-1]["parts"][-1] == {"inline_data": {"mime_type": "image/png", "data": b"img"}}
+    assert contents == [{"role": "user", "parts": [{"text": "hi"}]}]  # caller's list untouched
+    entry = json.loads(log.read_text().splitlines()[-1])
+    assert entry["ok"] is True and entry["source"] == "proactive"
+    client.models.generate_content_stream.assert_not_called()
+
+
+async def test_generate_json_429_no_retry(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, _RL("429 RESOURCE_EXHAUSTED"))
+    with pytest.raises(GeminiRateLimitError):
+        await provider.generate_json("S", [{"role": "user", "parts": [{"text": "x"}]}], None, source="chat")
+    assert client.models.generate_content.call_count == 1
+    entry = json.loads(log.read_text().splitlines()[-1])
+    assert entry["ok"] is False and entry["error"] == "rate_limited_429" and entry["source"] == "chat"
+
+
+async def test_generate_json_network_retry_once_on_fallback(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, [_Net("reset"), _resp(GOOD)])
+    await provider.generate_json("S", [{"role": "user", "parts": [{"text": "x"}]}], None)
+    models = [c.kwargs["model"] for c in client.models.generate_content.call_args_list]
+    assert models == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert json.loads(log.read_text().splitlines()[-1])["model"] == "gemini-3.1-flash-lite"
