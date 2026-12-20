@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.config import AppConfig, load_config
+from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from core.memory import MemoryStore
 from providers.base import LLMProvider
 from providers.fake import FakeProvider
@@ -30,9 +30,10 @@ def build_provider(config: AppConfig) -> LLMProvider:
 def main() -> None:
     config = load_config()
     provider = build_provider(config)
-    memory = MemoryStore(config) if config.memory.enabled else None
-    if memory is not None:
-        memory.preload()
+    # Always construct the store (cheap when disabled) so [memory] enabled can be
+    # toggled live from the settings modal; preload() is a no-op when disabled.
+    memory = MemoryStore(config)
+    memory.preload()
     try:
         app = ChatApp(
             provider=provider,
@@ -41,11 +42,11 @@ def main() -> None:
             model_label=config.model.default or provider.name,
             memory=memory,
             config=config,
+            config_path=DEFAULT_CONFIG_PATH,
         )
         app.run()
     finally:
-        if memory is not None:
-            memory.close()
+        memory.close()
 
 
 if __name__ == "__main__":

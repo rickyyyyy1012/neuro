@@ -150,9 +150,24 @@ Keybindings to preserve in the rebuild (from tests + footer):
 
 Constraints to respect in the rebuild:
 - Textual 8.2.8 (installed version)
-- Single theme "neuro-dark", no theme picker
+- ~~Single theme "neuro-dark", no theme picker~~ superseded: three themes approved (see below)
 - [ui] icon_set supports "nerd" and "ascii"
 - Streaming must remain flicker-free
 - Memory context injection happens before each stream
 
 Do not implement the rebuild now.
+
+### Rebuild done (2026-12-20)
+
+- `ui/chat.py`: `ChatApp` (header, `TranscriptLog` #chat-pane, #stream-view, #activity,
+  bordered #input-box with `PasteInput` #chat-input, #status-bar, #key-hints).
+  Streaming runs in an exclusive async worker; the live reply renders in #stream-view
+  and is committed to the append-only log when done (flicker-free). The transcript is
+  kept as `Entry` objects so it re-renders on theme change and resize.
+- `ui/settings.py`: `SettingsScreen` modal, fully keyboard-driven (priority Up/Down
+  bindings that `SkipAction` inside TextArea / open Select; Enter on Input advances;
+  Ctrl+S saves; Esc cancels and reverts the live theme preview).
+- `ui/theme.py`: themes `midnight` (default), `mono`, `amber`; icon sets `nerd` / `ascii`.
+- `[ui] theme` added to `config.toml` and `core/config.py`.
+- Restart-required: `[app] provider`, `[memory] embedding_model`. Everything else hot-reloads.
+- `app.py` now always constructs `MemoryStore` so memory can be enabled live.

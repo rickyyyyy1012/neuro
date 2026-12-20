@@ -1,0 +1,513 @@
+"""Main neuro-chat Textual application."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import time
+import tomllib
+
+import tomli_w
+from textual import events, on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal
+from textual.theme import Theme
+from textual.timer import Timer
+from textual.selection import Selection
+from textual.widgets import Input, RichLog, Static
+
+from core.clipboard import get_clipboard, set_clipboard
+from core.config import DEFAULT_CONFIG_PATH, AppConfig
+from core.memory import MemoryStore
+from core.telemetry import today_ok_count
+from providers.base import LLMProvider
+from ui.settings import SettingsScreen
+from ui.theme import THEMES, get_icons, next_theme_name, resolve_theme_name
+from ui.widgets import Entry, Palette, render_entry
+
+__all__ = ["ChatApp", "PasteInput", "DAILY_REQUEST_LIMIT"]
+
+DAILY_REQUEST_LIMIT = 500
+SPINNER_INTERVAL = 0.08
+CURSOR_INTERVAL = 0.5
+KEY_HINTS = "F1 settings   F2 copy reply   F3 theme   ^L clear   ^C copy   ^Q quit"
+
+
+def persist_ui_theme(path: Path, theme_name: str) -> None:
+    """Read-modify-write only ``[ui] theme`` in config.toml, preserving everything else."""
+    data: dict[str, object] = {}
+    if path.exists():
+        with path.open("rb") as f:
+            data = tomllib.load(f)
+    ui = data.get("ui")
+    ui = dict(ui) if isinstance(ui, dict) else {}
+    ui["theme"] = theme_name
+    data["ui"] = ui
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as f:
+        tomli_w.dump(data, f)
+
+
+class TranscriptLog(RichLog):
+    """Append-only transcript with text selection and right-click copy."""
+
+    ALLOW_SELECT = True
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        if not self.lines:
+            return None
+        full_text = "\n".join(line.text for line in self.lines)
+        extracted = selection.extract(full_text)
+        if not extracted:
+            return None
+        return extracted, "\n"
+
+    def on_click(self, event: events.Click) -> None:
+        if event.button in (2, 3):
+            selected = self.screen.get_selected_text()
+            if selected:
+                set_clipboard(self.app, selected)
+                self.app.notify("Copied", timeout=2)
+            event.stop()
+
+
+class PasteInput(Input):
+    """Input whose Ctrl+V / right-click paste reads the system clipboard."""
+
+    def action_paste(self) -> None:
+        self._paste_from_clipboard()
+
+    def on_click(self, event: events.Click) -> None:
+        if event.button in (2, 3):
+            self._paste_from_clipboard()
+            event.stop()
+
+    def _paste_from_clipboard(self) -> None:
+        text = get_clipboard(self.app)
+        if not text:
+            return
+        # Single-line input: collapse newlines so a multi-line paste stays usable.
+        text = " ".join(text.splitlines())
+        start, end = sorted(self.selection)
+        self.replace(text, start, end)
+
+
+class ChatApp(App[None]):
+    """Coding-agent-style chat TUI: transcript, streaming reply, bordered input, status footer."""
+
+    CSS_PATH = "neuro.tcss"
+    TITLE = "neuro-chat"
+
+    BINDINGS = [
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+        Binding("ctrl+c", "copy_selection", "Copy", priority=True, show=False),
+        Binding("f1", "open_settings", "Settings"),
+        Binding("f2", "copy_last_response", "Copy reply"),
+        Binding("f3", "cycle_theme", "Theme"),
+        Binding("ctrl+l", "clear_chat", "Clear"),
+    ]
+
+    def __init__(
+        self,
+        provider: LLMProvider,
+        system_prompt: str | None = None,
+        app_title: str | None = None,
+        model_label: str | None = None,
+        memory: MemoryStore | None = None,
+        config: AppConfig | None = None,
+        config_path: Path | str | None = None,
+    ) -> None:
+        super().__init__()
+        self.provider = provider
+        self.config = config if config is not None else AppConfig()
+        self.config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
+        self.system_prompt = (
+            system_prompt if system_prompt is not None else self.config.personality.system_prompt
+        )
+        self.app_title = app_title or self.config.app.name or "neuro-chat"
+        self.model_label = model_label or self.config.model.default or provider.name
+        self.memory = memory
+        self.icons = get_icons(self.config.ui.icon_set)
+
+        self.messages: list[dict[str, str]] = []
+        self.transcript: list[Entry] = []
+        self.last_response: str = ""
+        self.request_count: int = 0
+        self.is_streaming: bool = False
+
+        self._stream_buffer: list[str] = []
+        self._first_token_seen = False
+        self._stream_started_at = 0.0
+        self._spinner_index = 0
+        self._cursor_visible = True
+        self._spinner_timer: Timer | None = None
+        self._cursor_timer: Timer | None = None
+        self._resize_timer: Timer | None = None
+
+        for theme in THEMES:
+            self.register_theme(theme)
+        self.theme = resolve_theme_name(self.config.ui.theme)
+
+    # ------------------------------------------------------------------ layout
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="header"):
+            yield Static(id="brand")
+            yield Static(id="header-fill")
+            yield Static(id="theme-status")
+        yield TranscriptLog(id="chat-pane", wrap=True, markup=False, highlight=False, min_width=20)
+        yield Static(id="stream-view")
+        yield Static(id="activity")
+        with Horizontal(id="input-box"):
+            yield Static(self.icons.user_marker, id="prompt-marker")
+            yield PasteInput(placeholder="Message neuro-chat…", id="chat-input")
+        with Horizontal(id="status-bar"):
+            yield Static(id="model-status")
+            yield Static(self.icons.separator, classes="sep")
+            yield Static(self._format_memory_status(), id="memory-status")
+            yield Static(self.icons.separator, classes="sep")
+            yield Static(id="request-counter")
+        yield Static(KEY_HINTS, id="key-hints")
+
+    def on_mount(self) -> None:
+        self.title = self.app_title
+        self._spinner_timer = self.set_interval(SPINNER_INTERVAL, self._tick_spinner, pause=True)
+        self._cursor_timer = self.set_interval(CURSOR_INTERVAL, self._tick_cursor, pause=True)
+        self.theme_changed_signal.subscribe(self, self._on_theme_changed)
+        self.query_one("#stream-view", Static).display = False
+        self._refresh_header()
+        self._refresh_model_status()
+        self._refresh_counter(initial=True)
+        self._add_entry("banner", self._banner_text())
+        self.query_one("#chat-input", PasteInput).focus()
+
+    # ----------------------------------------------------------------- helpers
+
+    @property
+    def palette(self) -> Palette:
+        return Palette.from_theme(self.current_theme)
+
+    def _banner_text(self) -> str:
+        return (
+            f"Welcome to {self.app_title}\n"
+            "Type a message and press Enter.  F1 opens settings, F3 switches theme."
+        )
+
+    def _memory_enabled(self) -> bool:
+        return bool(self.memory is not None and self.memory.enabled)
+
+    def _format_memory_status(self) -> str:
+        return f"Memory: {'on' if self._memory_enabled() else 'off'}"
+
+    def _format_counter(self) -> str:
+        return f"Requests today: {self.request_count} / {DAILY_REQUEST_LIMIT}"
+
+    def _refresh_header(self) -> None:
+        self.query_one("#brand", Static).update(f"{self.icons.brand} {self.app_title}")
+        self.query_one("#theme-status", Static).update(self.theme)
+
+    def _refresh_model_status(self) -> None:
+        label = self.model_label
+        if self.provider.name == "fake":
+            label = f"{label} (fake provider)"
+        self.query_one("#model-status", Static).update(label)
+
+    def _refresh_memory_status(self) -> None:
+        widget = self.query_one("#memory-status", Static)
+        widget.update(self._format_memory_status())
+        widget.set_class(self._memory_enabled(), "-on")
+
+    def _refresh_counter(self, *, initial: bool = False) -> None:
+        previous = self.request_count
+        self.request_count = today_ok_count(self.config.paths.requests_log)
+        counter = self.query_one("#request-counter", Static)
+        counter.update(self._format_counter())
+        if not initial and self.request_count != previous:
+            counter.add_class("-bump")
+            self.set_timer(0.8, lambda: counter.remove_class("-bump"))
+
+    # -------------------------------------------------------------- transcript
+
+    def _write_entry(self, entry: Entry) -> None:
+        log = self.query_one("#chat-pane", TranscriptLog)
+        log.write(render_entry(entry, self.palette, self.icons), expand=True)
+        log.write("")
+
+    def _add_entry(self, kind: str, text: str) -> None:
+        entry = Entry(kind=kind, text=text)  # type: ignore[arg-type]
+        self.transcript.append(entry)
+        self._write_entry(entry)
+
+    def _rerender_transcript(self) -> None:
+        log = self.query_one("#chat-pane", TranscriptLog)
+        log.clear()
+        for entry in self.transcript:
+            self._write_entry(entry)
+        if self.is_streaming:
+            self._render_stream_view()
+
+    def _on_theme_changed(self, _theme: Theme) -> None:
+        self._refresh_header()
+        self._rerender_transcript()
+
+    def on_resize(self) -> None:
+        # RichLog does not re-wrap old content; re-render once the resize settles.
+        if self._resize_timer is not None:
+            self._resize_timer.stop()
+        self._resize_timer = self.set_timer(0.15, self._rerender_transcript)
+
+    # -------------------------------------------------------------- animation
+
+    def _tick_spinner(self) -> None:
+        self._spinner_index = (self._spinner_index + 1) % len(self.icons.spinner_frames)
+        self._render_activity()
+
+    def _tick_cursor(self) -> None:
+        self._cursor_visible = not self._cursor_visible
+        self._render_stream_view()
+        self._render_activity()
+
+    def _render_activity(self) -> None:
+        activity = self.query_one("#activity", Static)
+        if not self.is_streaming:
+            activity.update("")
+            return
+        elapsed = time.monotonic() - self._stream_started_at
+        if not self._first_token_seen:
+            frame = self.icons.spinner_frames[self._spinner_index]
+            activity.update(f"{frame} Thinking…  {elapsed:.1f}s")
+        else:
+            activity.update(f"  Responding…  {elapsed:.1f}s")
+
+    def _render_stream_view(self) -> None:
+        view = self.query_one("#stream-view", Static)
+        if not self.is_streaming or not self._first_token_seen:
+            return
+        cursor = self.icons.cursor if self._cursor_visible else " "
+        entry = Entry(kind="assistant", text="".join(self._stream_buffer))
+        view.update(render_entry(entry, self.palette, self.icons, cursor=cursor))
+
+    def _set_streaming(self, active: bool) -> None:
+        self.is_streaming = active
+        assert self._spinner_timer is not None and self._cursor_timer is not None
+        self.query_one("#input-box").set_class(active, "-busy")
+        view = self.query_one("#stream-view", Static)
+        if active:
+            self._stream_buffer = []
+            self._first_token_seen = False
+            self._stream_started_at = time.monotonic()
+            self._spinner_index = 0
+            self._cursor_visible = True
+            self._spinner_timer.resume()
+        else:
+            self._spinner_timer.pause()
+            self._cursor_timer.pause()
+            view.update("")
+            view.display = False
+        self._render_activity()
+
+    def _on_first_token(self) -> None:
+        self._first_token_seen = True
+        assert self._spinner_timer is not None and self._cursor_timer is not None
+        self._spinner_timer.pause()
+        self._cursor_timer.resume()
+        self.query_one("#stream-view", Static).display = True
+
+    # --------------------------------------------------------------- chatting
+
+    @on(Input.Submitted, "#chat-input")
+    def _on_chat_submitted(self, event: Input.Submitted) -> None:
+        text = event.value.strip()
+        if not text:
+            return
+        if self.is_streaming:
+            self.notify("Still responding…", timeout=2)
+            return
+        event.input.value = ""
+        self._add_entry("user", text)
+        self.messages.append({"role": "user", "content": text})
+        self._set_streaming(True)
+        self._stream_response(text)
+
+    async def _summarize_via_provider(self, prompt: str) -> str:
+        parts: list[str] = []
+        async for chunk in self.provider.stream_chat(
+            [{"role": "user", "content": prompt}],
+            system="You summarize conversations concisely and accurately.",
+        ):
+            parts.append(chunk)
+        return "".join(parts)
+
+    def _build_request(self, user_text: str) -> tuple[list[dict[str, str]], str]:
+        """Assemble outgoing messages and system instruction (memory folded in)."""
+        if self._memory_enabled():
+            assert self.memory is not None
+            ctx = self.memory.get_context(user_text, system_prompt=self.system_prompt)
+            system = (
+                f"{self.system_prompt}\n\n[Memory Summary]\n{ctx.system_extra}"
+                if ctx.system_extra
+                else self.system_prompt
+            )
+            return list(ctx.context_turns), system
+        return list(self.messages), self.system_prompt
+
+    @work(exclusive=True, group="chat")
+    async def _stream_response(self, user_text: str) -> None:
+        log = self.query_one("#chat-pane", TranscriptLog)
+        try:
+            outgoing, system = self._build_request(user_text)
+            async for chunk in self.provider.stream_chat(outgoing, system):
+                if not chunk:
+                    continue
+                if not self._first_token_seen:
+                    self._on_first_token()
+                self._stream_buffer.append(chunk)
+                self._render_stream_view()
+                log.scroll_end(animate=False)
+
+            full_response = "".join(self._stream_buffer)
+            self._set_streaming(False)
+            if full_response:
+                self.messages.append({"role": "assistant", "content": full_response})
+                self.last_response = full_response
+                self._add_entry("assistant", full_response)
+            else:
+                self.messages.pop()
+                self._add_entry("info", "(empty response)")
+
+            if self._memory_enabled() and full_response:
+                assert self.memory is not None
+                self.memory.add_turn("user", user_text)
+                self.memory.add_turn("assistant", full_response)
+                await self.memory.maybe_summarize(self._summarize_via_provider)
+        except Exception as exc:  # noqa: BLE001
+            if self.is_streaming:
+                self._set_streaming(False)
+                if self.messages and self.messages[-1]["role"] == "user":
+                    self.messages.pop()
+            self._add_entry("error", str(exc) or exc.__class__.__name__)
+        finally:
+            if self.is_streaming:
+                self._set_streaming(False)
+            self._refresh_counter()
+            log.scroll_end(animate=False)
+
+    # ---------------------------------------------------------------- actions
+
+    def action_copy_selection(self) -> None:
+        """Ctrl+C: copy the current selection if there is one; never quits."""
+        text = self.screen.get_selected_text() or ""
+        if not text and self.focused is not None:
+            selected = getattr(self.focused, "selected_text", "")
+            text = selected if isinstance(selected, str) else ""
+        if text:
+            set_clipboard(self, text)
+            self.notify("Copied", timeout=2)
+
+    def action_copy_last_response(self) -> None:
+        if not self.last_response:
+            self.notify("No assistant response yet", timeout=2)
+            return
+        if set_clipboard(self, self.last_response):
+            self.notify("Copied", timeout=2)
+        else:
+            self.notify("Clipboard unavailable", severity="warning", timeout=3)
+
+    def action_cycle_theme(self) -> None:
+        if isinstance(self.screen, SettingsScreen):
+            return
+        name = next_theme_name(self.theme)
+        self.theme = name
+        self.config.ui.theme = name
+        try:
+            persist_ui_theme(self.config_path, name)
+        except OSError as exc:
+            self.notify(f"Theme not saved: {exc}", severity="warning", timeout=3)
+        self.notify(f"Theme: {name}", timeout=1.5)
+
+    def action_clear_chat(self) -> None:
+        if self.is_streaming or isinstance(self.screen, SettingsScreen):
+            return
+        self.messages.clear()
+        self.transcript.clear()
+        self.last_response = ""
+        self.query_one("#chat-pane", TranscriptLog).clear()
+        self._add_entry("banner", self._banner_text())
+
+    def action_open_settings(self) -> None:
+        if self.is_streaming or isinstance(self.screen, SettingsScreen):
+            return
+        self.push_screen(
+            SettingsScreen(config=self.config, config_path=self.config_path),
+            self._apply_settings,
+        )
+
+    # -------------------------------------------------------------- hot reload
+
+    def _apply_settings(self, updated: AppConfig | None) -> None:
+        """Apply saved settings live; provider/embedding_model need a restart."""
+        if updated is None:
+            # Cancelled: make sure any live theme preview is reverted.
+            self.theme = resolve_theme_name(self.config.ui.theme)
+            return
+        previous = self.config
+        restart_needed = [
+            label
+            for label, changed in (
+                ("provider", previous.app.provider != updated.app.provider),
+                ("embedding_model", previous.memory.embedding_model != updated.memory.embedding_model),
+            )
+            if changed
+        ]
+
+        self.config = updated
+        self.system_prompt = updated.personality.system_prompt
+        self.model_label = updated.model.default or self.provider.name
+        update_provider = getattr(self.provider, "update_config", None)
+        if callable(update_provider):
+            update_provider(updated)
+        self._reload_memory(updated)
+
+        self.icons = get_icons(updated.ui.icon_set)
+        self.query_one("#prompt-marker", Static).update(self.icons.user_marker)
+        for sep in self.query(".sep").results(Static):
+            sep.update(self.icons.separator)
+        new_theme = resolve_theme_name(updated.ui.theme)
+        if new_theme != self.theme:
+            self.theme = new_theme  # re-renders via theme_changed_signal
+        else:
+            self._refresh_header()
+            self._rerender_transcript()
+
+        self._refresh_model_status()
+        self._refresh_memory_status()
+        message = "Settings saved"
+        if restart_needed:
+            message += f" — restart to apply {', '.join(restart_needed)}"
+        self.notify(message, timeout=3)
+
+    def _reload_memory(self, updated: AppConfig) -> None:
+        memory = self.memory
+        if memory is None:
+            return
+        memory.config = updated
+        memory.enabled = updated.memory.enabled
+        memory.recent_buffer_size = updated.memory.recent_buffer_size
+        memory.summarize_every_n_turns = updated.memory.summarize_every_n_turns
+        memory.retrieval_top_k = updated.memory.retrieval_top_k
+        memory.max_prompt_tokens = updated.model.max_prompt_tokens
+        if memory.enabled and memory._conn is None:  # noqa: SLF001
+            memory._init_db()  # noqa: SLF001
+            self._preload_memory()
+
+    @work(thread=True, exclusive=True, group="memory-preload")
+    def _preload_memory(self) -> None:
+        """Load the embedding model off the event loop after enabling memory live."""
+        if self.memory is not None:
+            try:
+                self.memory.preload()
+            except Exception as exc:  # noqa: BLE001
+                self.call_from_thread(
+                    self.notify, f"Memory preload failed: {exc}", severity="error", timeout=4
+                )
+

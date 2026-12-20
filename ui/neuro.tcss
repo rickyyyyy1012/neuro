@@ -1,0 +1,240 @@
+/* neuro-chat — one stylesheet for the whole UI. Colours come from the active theme. */
+
+Screen {
+    background: $background;
+    color: $foreground;
+    layers: base overlay;
+}
+
+/* ── header ─────────────────────────────────────────────── */
+
+#header {
+    height: 1;
+    padding: 0 2;
+    background: $surface;
+}
+#brand {
+    width: auto;
+    color: $primary;
+    text-style: bold;
+}
+#header-fill { width: 1fr; }
+#theme-status {
+    width: auto;
+    color: $text-muted;
+}
+
+/* ── transcript ─────────────────────────────────────────── */
+
+#chat-pane {
+    height: 1fr;
+    padding: 1 2 0 2;
+    background: $background;
+    border: none;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: $background;
+    scrollbar-background-hover: $background;
+    scrollbar-color: $panel;
+    scrollbar-color-hover: $primary 40%;
+    scrollbar-color-active: $primary;
+}
+#chat-pane:focus { background-tint: $foreground 0%; }
+
+#stream-view {
+    height: auto;
+    max-height: 60%;
+    padding: 0 2;
+    background: $background;
+}
+
+#activity {
+    height: 1;
+    padding: 0 2;
+    color: $primary;
+}
+
+/* ── input ──────────────────────────────────────────────── */
+
+#input-box {
+    height: 3;
+    margin: 0 1;
+    padding: 0 1;
+    border: round $border-blurred;
+    background: $background;
+}
+#input-box:focus-within { border: round $primary; }
+#input-box.-busy { border: round $panel; }
+
+#prompt-marker {
+    width: 2;
+    color: $accent;
+    text-style: bold;
+}
+#chat-input {
+    width: 1fr;
+    height: 1;
+    border: none;
+    padding: 0;
+    background: $background;
+}
+#chat-input:focus { border: none; background-tint: $foreground 0%; }
+#chat-input > .input--placeholder { color: $text-muted; }
+
+/* ── footer ─────────────────────────────────────────────── */
+
+#status-bar {
+    height: 1;
+    padding: 0 2;
+    color: $text-muted;
+}
+#status-bar Static { width: auto; }
+#status-bar .sep { padding: 0 1; color: $panel-lighten-2; }
+#model-status { color: $secondary; }
+#memory-status.-on { color: $success; }
+#request-counter { color: $text-muted; }
+#request-counter.-bump { color: $accent; text-style: bold; }
+#key-hints {
+    height: 1;
+    padding: 0 2;
+    color: $text-muted;
+}
+
+/* ── notifications ──────────────────────────────────────── */
+
+Toast {
+    width: auto;
+    max-width: 40;
+    padding: 0 2;
+    background: $panel;
+    border-left: outer $primary;
+}
+Toast .toast--title { display: none; }
+
+/* ── settings modal ─────────────────────────────────────── */
+
+SettingsScreen {
+    align: center middle;
+    background: $background 70%;
+}
+
+#settings-dialog {
+    width: 84;
+    max-width: 96%;
+    height: 90%;
+    max-height: 46;
+    padding: 0 1;
+    background: $surface;
+    border: round $primary;
+    border-title-color: $primary;
+    border-title-style: bold;
+    border-subtitle-color: $text-muted;
+}
+
+#settings-body {
+    height: 1fr;
+    padding: 0 1;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: $surface;
+    scrollbar-color: $panel;
+    scrollbar-color-hover: $primary 40%;
+}
+
+#settings-body .section {
+    margin: 1 0 0 0;
+    padding: 0 1;
+    color: $primary;
+    text-style: bold;
+}
+
+.field {
+    height: auto;
+    padding: 0 1 0 0;
+    border-left: thick $surface;
+}
+.field:focus-within {
+    border-left: thick $primary;
+    background: $boost;
+}
+.field.-invalid { border-left: thick $error; }
+
+.field-label {
+    width: 20;
+    height: 3;
+    padding: 1 1 0 1;
+    color: $text-muted;
+}
+.field:focus-within > .field-label { color: $foreground; text-style: bold; }
+.field.-tall > .field-label { height: 2; }
+
+.field Input, .field Select { width: 1fr; }
+.field Input { border: tall $border-blurred; background: $panel; }
+.field Input:focus { border: tall $primary; }
+.field Input.-invalid { border: tall $error; }
+.field Select > SelectCurrent { border: tall $border-blurred; background: $panel; }
+.field Select:focus > SelectCurrent { border: tall $primary; }
+.field Switch { border: tall $border-blurred; background: $panel; }
+.field Switch:focus { border: tall $primary; }
+.field TextArea {
+    width: 1fr;
+    height: 6;
+    border: tall $border-blurred;
+    background: $panel;
+}
+.field TextArea:focus { border: tall $primary; }
+
+.field .hint {
+    width: 1fr;
+    padding: 1 0 0 2;
+    color: $text-muted;
+}
+.field .badge {
+    width: auto;
+    height: 1;
+    margin: 1 0 0 1;
+    padding: 0 1;
+    color: $warning;
+    background: $warning 15%;
+}
+
+#api-key-status {
+    padding: 0 0 0 21;
+    color: $text-muted;
+}
+
+#settings-error {
+    height: auto;
+    padding: 0 2;
+    color: $error;
+    display: none;
+}
+#settings-error.-visible { display: block; }
+
+#settings-actions {
+    height: 1;
+    margin: 1 0;
+    padding: 0 1;
+}
+#settings-help {
+    width: 1fr;
+    color: $text-muted;
+}
+#settings-actions Button {
+    height: 1;
+    min-width: 10;
+    margin-left: 2;
+    padding: 0 2;
+    border: none;
+    background: $panel;
+    color: $foreground;
+    text-style: none;
+}
+#settings-actions Button.-primary {
+    background: $panel;
+    color: $primary;
+    text-style: bold;
+}
+#settings-actions Button:hover { background: $boost; }
+#settings-actions Button.-primary:hover { background: $boost; }
+#settings-actions Button:focus {
+    text-style: bold reverse;
+}

@@ -53,6 +53,7 @@ class MemorySection:
 @dataclass(slots=True)
 class UISection:
     icon_set: str = "nerd"
+    theme: str = "midnight"
 
 
 @dataclass(slots=True)
@@ -99,6 +100,7 @@ class AppConfig:
             },
             "ui": {
                 "icon_set": self.ui.icon_set,
+                "theme": self.ui.theme,
             },
             "paths": {
                 "memory_dir": self.paths.memory_dir,
@@ -151,6 +153,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
         ),
         ui=UISection(
             icon_set=str(ui_raw.get("icon_set", "nerd")),
+            theme=str(ui_raw.get("theme", "midnight")),
         ),
         paths=PathsSection(
             memory_dir=str(paths_raw.get("memory_dir", "memory")),

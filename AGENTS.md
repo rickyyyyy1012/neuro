@@ -65,8 +65,11 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── memory.py          # (planned) SQLite + sqlite-vec memory
 │   └── telemetry.py       # (planned) JSONL request logger
 ├── ui/
-│   ├── chat.py            # Textual chat app
-│   └── settings.py        # (planned) in-app settings menu
+│   ├── chat.py            # ChatApp, TranscriptLog, PasteInput
+│   ├── settings.py        # keyboard-only SettingsScreen modal
+│   ├── theme.py           # themes + icon sets
+│   ├── widgets.py         # transcript entries + Rich renderers
+│   └── neuro.tcss         # the single stylesheet
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
 └── logs/                  # gitignored runtime logs
@@ -87,6 +90,6 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Run the app**: `python -m app`
 - **Run tests**: `python -m pytest`
 - **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
-- **Keybindings**: `F1` settings modal, `F2` copy last assistant response, `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+L` clear chat, `Ctrl+Q` quit.
-- **UI theme**: Single custom Textual theme `neuro-dark` (`ui/theme.py`); do not add a theme picker without approval.
+- **Keybindings**: `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+L` clear chat, `Ctrl+Q` quit.
+- **UI themes**: Three Textual themes in `ui/theme.py` — `midnight` (default), `mono`, `amber`; selected by `[ui] theme`, switchable with `F3` or the settings modal. Do not add more without approval. All styles live in `ui/neuro.tcss`.
 - **Clipboard**: Always use `core/clipboard.py` (`pyperclip` with Textual OSC 52 / `App.clipboard` fallback). Never log clipboard contents.
