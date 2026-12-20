@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 import tomllib
 from unittest.mock import patch
@@ -312,26 +313,55 @@ async def test_ctrl_l_clears_chat(tmp_path: Path) -> None:
 # --------------------------------------------------------------- animations
 
 
+class GatedProvider(FakeProvider):
+    """Yields each chunk only when the test releases it; no wall-clock timing.
+
+    ``started`` is set once the app has called ``stream_chat`` (streaming state is on).
+    ``consumed[i]`` is set when the app asks for the next chunk, i.e. after it has fully
+    handled chunk ``i`` (first-token switch, buffer append, render).
+    """
+
+    def __init__(self, chunks: list[str]) -> None:
+        super().__init__(chunks=chunks, chunk_delay_seconds=0.0)
+        self._gated = chunks
+        self.started = asyncio.Event()
+        self.release = [asyncio.Event() for _ in chunks]
+        self.consumed = [asyncio.Event() for _ in chunks]
+
+    async def stream_chat(self, messages, system):  # type: ignore[override]
+        del messages, system
+        self.started.set()
+        for i, chunk in enumerate(self._gated):
+            await self.release[i].wait()
+            yield chunk
+            self.consumed[i].set()
+
+
 async def test_spinner_then_cursor_then_both_stop(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.toml"
     _seed(cfg_path)
-    app = _app(cfg_path, chunks=["slow ", "reply"], chunk_delay_seconds=0.3)
+    provider = GatedProvider(["slow ", "reply"])
+    app = ChatApp(provider=provider, config=load_config(cfg_path), config_path=cfg_path)
 
     with patch("ui.chat.today_ok_count", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press(*"hi", "enter")
-            await pilot.pause(0.1)
+            await asyncio.wait_for(provider.started.wait(), 5)
+            await pilot.pause()
             assert app.is_streaming
             activity = str(app.query_one("#activity", Static).render())
             assert any(frame in activity for frame in app.icons.spinner_frames)
             assert "Thinking" in activity
 
-            await pilot.pause(0.35)  # first chunk arrived
+            provider.release[0].set()  # first chunk arrives
+            await asyncio.wait_for(provider.consumed[0].wait(), 5)
+            await pilot.pause()
             view = app.query_one("#stream-view", Static)
             assert view.display
             assert app._first_token_seen  # noqa: SLF001
             assert "slow" in "".join(app._stream_buffer)  # noqa: SLF001
 
+            provider.release[1].set()
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert not app.is_streaming

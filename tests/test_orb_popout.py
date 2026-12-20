@@ -30,10 +30,12 @@ class FakeOrbSession:
     def __init__(self, fail: str | None = None) -> None:
         self.fail = fail
         self.electron = FakeElectron()
+        self.attempted = asyncio.Event()  # __aenter__ was called (the orb worker is running)
         self.entered = asyncio.Event()
         self.exited = False
 
     async def __aenter__(self) -> FakeElectron:
+        self.attempted.set()
         if self.fail:
             raise OrbLaunchError(self.fail)
         self.entered.set()
@@ -79,10 +81,17 @@ async def test_f6_pauses_terminal_and_resumes_on_orb_close(tmp_path: Path) -> No
 
 
 async def test_f6_launch_error_shown_and_input_reenabled(tmp_path: Path) -> None:
-    app = _app(tmp_path, FakeOrbSession(fail="orb server did not report ORB_READY in time."))
+    session = FakeOrbSession(fail="orb server did not report ORB_READY in time.")
+    app = _app(tmp_path, session)
     with patch("ui.chat.today_ok_count", return_value=0):
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.press("f6")
+            # pilot.press can return before the F6 binding has created the orb worker, in
+            # which case wait_for_complete() would see no worker. Wait until the worker has
+            # actually entered the session, then wait for it to finish.
+            await asyncio.wait_for(session.attempted.wait(), 5)
+            assert app._orb_worker is not None  # noqa: SLF001
+            await app._orb_worker.wait()  # noqa: SLF001
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert not app.orb_open and not app.query_one("#chat-input", PasteInput).disabled
