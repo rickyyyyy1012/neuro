@@ -21,6 +21,7 @@ from textual.widgets import Button, Input, Select, Static, Switch, TextArea
 
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, save_config
 from ui.theme import ICON_SETS, THEME_NAMES, resolve_theme_name
+from ui.widgets import fade_in_backdrop
 
 KEYRING_SERVICE = "neuro-chat"
 KEYRING_USERNAME = "api_key"
@@ -270,9 +271,7 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
 
     def on_mount(self) -> None:
         self.query_one("#system-prompt-input", TextArea).focus()
-        dialog = self.query_one("#settings-dialog")
-        dialog.styles.opacity = 0.0
-        dialog.styles.animate("opacity", 1.0, duration=0.18, easing="out_cubic")
+        fade_in_backdrop(self)
 
     # ------------------------------------------------------------- navigation
 

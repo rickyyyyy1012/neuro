@@ -112,3 +112,30 @@ def test_log_request_never_raises_on_io_error(tmp_path: Path, capsys) -> None:
 
     captured = capsys.readouterr()
     assert "telemetry warning" in captured.err
+
+
+def test_today_ok_count_resets_at_pacific_midnight_not_utc(tmp_path: Path) -> None:
+    from zoneinfo import ZoneInfo
+
+    pt = ZoneInfo("America/Los_Angeles")
+    log_path = tmp_path / "requests.jsonl"
+    # "Now" is 10:00 PT on Dec 20 (= 18:00 UTC, same UTC date).
+    now = datetime(2026, 12, 20, 10, 0, tzinfo=pt)
+
+    def ok_at(moment: datetime) -> None:
+        log_request(provider="gemini", model="m", est_input_tokens=1, latency_ms=1, ok=True,
+                    path=log_path, ts=moment)
+
+    ok_at(datetime(2026, 12, 19, 23, 59, tzinfo=pt))  # yesterday PT, but Dec 20 07:59 UTC -> excluded
+    ok_at(datetime(2026, 12, 20, 0, 1, tzinfo=pt))    # today PT (08:01 UTC)               -> included
+    ok_at(datetime(2026, 12, 20, 9, 30, tzinfo=pt))   # today PT                           -> included
+
+    assert today_ok_count(path=log_path, now=now) == 2
+
+    # Late evening PT: UTC has already rolled over to Dec 21, but the quota day has not.
+    late = datetime(2026, 12, 20, 23, 0, tzinfo=pt)  # = Dec 21 07:00 UTC
+    assert late.astimezone(timezone.utc).date().day == 21
+    assert today_ok_count(path=log_path, now=late) == 2
+
+    # Just after PT midnight everything from Dec 20 PT is excluded.
+    assert today_ok_count(path=log_path, now=datetime(2026, 12, 21, 0, 0, 30, tzinfo=pt)) == 0

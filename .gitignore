@@ -5,6 +5,7 @@
 # Runtime artifacts (do not commit)
 logs/
 /memory/
+/history/
 *.db
 *.jsonl
 

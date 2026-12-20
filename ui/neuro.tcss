@@ -18,6 +18,14 @@ Screen {
     color: $primary;
     text-style: bold;
 }
+#chat-title {
+    width: auto;
+    max-width: 60%;
+    padding: 0 0 0 1;
+    color: $text-muted;
+    text-overflow: ellipsis;
+    text-wrap: nowrap;
+}
 #header-fill { width: 1fr; }
 #theme-status {
     width: auto;
@@ -237,4 +245,69 @@ SettingsScreen {
 #settings-actions Button.-primary:hover { background: $boost; }
 #settings-actions Button:focus {
     text-style: bold reverse;
+}
+
+/* ── chat history modal ─────────────────────────────────── */
+
+HistoryScreen {
+    align: center middle;
+    background: $background 70%;
+}
+
+#history-dialog {
+    width: 84;
+    max-width: 96%;
+    height: 80%;
+    max-height: 32;
+    padding: 1 1 0 1;
+    background: $surface;
+    border: round $primary;
+    border-title-color: $primary;
+    border-title-style: bold;
+    border-subtitle-color: $text-muted;
+}
+
+#history-list {
+    height: 1fr;
+    border: none;
+    padding: 0;
+    background: $surface;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: $surface;
+    scrollbar-color: $panel;
+}
+#history-list:focus { border: none; background-tint: $foreground 0%; }
+#history-list > .option-list--option-highlighted {
+    background: $boost;
+    color: $foreground;
+    text-style: none;
+}
+#history-list:focus > .option-list--option-highlighted {
+    background: $primary 25%;
+    color: $foreground;
+}
+
+#history-empty {
+    height: 1fr;
+    content-align: center middle;
+    color: $text-muted;
+}
+
+#history-rename {
+    margin: 1 0 0 0;
+    border: tall $primary;
+    background: $panel;
+}
+
+#history-status {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+#history-status.-warn { color: $warning; text-style: bold; }
+
+#history-help {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
 }

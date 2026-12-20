@@ -18,9 +18,11 @@ from textual.widgets import Input, RichLog, Static
 
 from core.clipboard import get_clipboard, set_clipboard
 from core.config import DEFAULT_CONFIG_PATH, AppConfig
+from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
 from core.telemetry import today_ok_count
 from providers.base import LLMProvider
+from ui.history import HistoryResult, HistoryScreen
 from ui.settings import SettingsScreen
 from ui.theme import THEMES, get_icons, next_theme_name, resolve_theme_name
 from ui.widgets import Entry, Palette, render_entry
@@ -30,7 +32,7 @@ __all__ = ["ChatApp", "PasteInput", "DAILY_REQUEST_LIMIT"]
 DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
-KEY_HINTS = "F1 settings   F2 copy reply   F3 theme   ^L clear   ^C copy   ^Q quit"
+KEY_HINTS = "F1 settings  F2 copy reply  F3 theme  F4 history  ^N new  ^L clear  ^Q quit"
 
 
 def persist_ui_theme(path: Path, theme_name: str) -> None:
@@ -104,6 +106,8 @@ class ChatApp(App[None]):
         Binding("f1", "open_settings", "Settings"),
         Binding("f2", "copy_last_response", "Copy reply"),
         Binding("f3", "cycle_theme", "Theme"),
+        Binding("f4", "open_history", "History"),
+        Binding("ctrl+n", "new_chat", "New chat"),
         Binding("ctrl+l", "clear_chat", "Clear"),
     ]
 
@@ -116,6 +120,7 @@ class ChatApp(App[None]):
         memory: MemoryStore | None = None,
         config: AppConfig | None = None,
         config_path: Path | str | None = None,
+        history: ChatHistory | None = None,
     ) -> None:
         super().__init__()
         self.provider = provider
@@ -127,6 +132,8 @@ class ChatApp(App[None]):
         self.app_title = app_title or self.config.app.name or "neuro-chat"
         self.model_label = model_label or self.config.model.default or provider.name
         self.memory = memory
+        self.history = history
+        self.chat_id: str | None = None
         self.icons = get_icons(self.config.ui.icon_set)
 
         self.messages: list[dict[str, str]] = []
@@ -153,6 +160,7 @@ class ChatApp(App[None]):
     def compose(self) -> ComposeResult:
         with Horizontal(id="header"):
             yield Static(id="brand")
+            yield Static(id="chat-title")
             yield Static(id="header-fill")
             yield Static(id="theme-status")
         yield TranscriptLog(id="chat-pane", wrap=True, markup=False, highlight=False, min_width=20)
@@ -178,7 +186,7 @@ class ChatApp(App[None]):
         self._refresh_header()
         self._refresh_model_status()
         self._refresh_counter(initial=True)
-        self._add_entry("banner", self._banner_text())
+        self._start_history()
         self.query_one("#chat-input", PasteInput).focus()
 
     # ----------------------------------------------------------------- helpers
@@ -190,7 +198,7 @@ class ChatApp(App[None]):
     def _banner_text(self) -> str:
         return (
             f"Welcome to {self.app_title}\n"
-            "Type a message and press Enter.  F1 opens settings, F3 switches theme."
+            "Type a message and press Enter.  F1 settings, F3 theme, F4 chat history."
         )
 
     def _memory_enabled(self) -> bool:
@@ -326,6 +334,7 @@ class ChatApp(App[None]):
         event.input.value = ""
         self._add_entry("user", text)
         self.messages.append({"role": "user", "content": text})
+        self._record("user", text)
         self._set_streaming(True)
         self._stream_response(text)
 
@@ -371,6 +380,7 @@ class ChatApp(App[None]):
                 self.messages.append({"role": "assistant", "content": full_response})
                 self.last_response = full_response
                 self._add_entry("assistant", full_response)
+                self._record("assistant", full_response)
             else:
                 self.messages.pop()
                 self._add_entry("info", "(empty response)")
@@ -414,7 +424,7 @@ class ChatApp(App[None]):
             self.notify("Clipboard unavailable", severity="warning", timeout=3)
 
     def action_cycle_theme(self) -> None:
-        if isinstance(self.screen, SettingsScreen):
+        if isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
         name = next_theme_name(self.theme)
         self.theme = name
@@ -426,21 +436,143 @@ class ChatApp(App[None]):
         self.notify(f"Theme: {name}", timeout=1.5)
 
     def action_clear_chat(self) -> None:
-        if self.is_streaming or isinstance(self.screen, SettingsScreen):
+        if self.is_streaming or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
         self.messages.clear()
         self.transcript.clear()
         self.last_response = ""
         self.query_one("#chat-pane", TranscriptLog).clear()
         self._add_entry("banner", self._banner_text())
+        self._sync_recent_buffer()
+
+    def action_open_history(self) -> None:
+        if isinstance(self.screen, (SettingsScreen, HistoryScreen)):
+            return
+        if self.history is None:
+            self.notify("Chat history is not enabled", timeout=2)
+            return
+        self.push_screen(
+            HistoryScreen(
+                self.history,
+                active_chat_id=self.chat_id,
+                icons=self.icons,
+                is_busy=lambda: self.is_streaming,
+            ),
+            self._apply_history_result,
+        )
+
+    def action_new_chat(self) -> None:
+        if isinstance(self.screen, (SettingsScreen, HistoryScreen)):
+            return
+        if self.is_streaming:
+            self.notify("Streaming in progress", severity="warning", timeout=2)
+            return
+        self._new_chat()
 
     def action_open_settings(self) -> None:
-        if self.is_streaming or isinstance(self.screen, SettingsScreen):
+        if self.is_streaming or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
         self.push_screen(
             SettingsScreen(config=self.config, config_path=self.config_path),
             self._apply_settings,
         )
+
+    # ------------------------------------------------------------ chat history
+
+    def _start_history(self) -> None:
+        """Resume the last chat (or start one). Without a ChatHistory, chats are ephemeral."""
+        if self.history is None:
+            self._show_chat([])
+            return
+        if self.memory is not None:
+            migrate_legacy_recent(self.history, self.memory.recent_path)
+        chat_id = self.history.last_chat_id()
+        if chat_id is None:
+            self._new_chat()
+        else:
+            self._open_chat(chat_id)
+
+    def _record(self, role: str, content: str) -> None:
+        if self.history is None or self.chat_id is None:
+            return
+        try:
+            if not self.history.exists(self.chat_id):
+                # The active chat was deleted elsewhere; start a fresh file for it.
+                self.chat_id = self.history.create_chat()
+                self.history.set_last_chat_id(self.chat_id)
+            self.history.append(self.chat_id, role, content)
+        except OSError as exc:
+            self.notify(f"History not saved: {exc}", severity="warning", timeout=3)
+        self._refresh_chat_title()
+
+    def _show_chat(self, messages: list[dict[str, str]]) -> None:
+        """Replace the conversation and transcript with ``messages``."""
+        self.messages = [dict(m) for m in messages]
+        self.last_response = next(
+            (m["content"] for m in reversed(self.messages) if m["role"] == "assistant"), ""
+        )
+        self.transcript = []
+        self.query_one("#chat-pane", TranscriptLog).clear()
+        self._add_entry("banner", self._banner_text())
+        for message in self.messages:
+            self._add_entry(message["role"], message["content"])
+        self._sync_recent_buffer()
+        self._refresh_chat_title()
+        self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
+
+    def _sync_recent_buffer(self) -> None:
+        """Scope memory's recent buffer to the active chat (summary + vectors stay global)."""
+        if self.memory is None or self.history is None:
+            return
+        write_recent_buffer(self.memory.recent_path, self.messages, self.memory.recent_buffer_size)
+
+    def _drop_if_empty(self, chat_id: str | None) -> None:
+        """Delete an abandoned chat that never got a message, so history stays tidy."""
+        assert self.history is not None
+        if chat_id and self.history.exists(chat_id) and self.history.get_chat(chat_id).message_count == 0:
+            self.history.delete_chat(chat_id)
+
+    def _open_chat(self, chat_id: str) -> None:
+        assert self.history is not None
+        if chat_id != self.chat_id:
+            self._drop_if_empty(self.chat_id)
+        self.chat_id = chat_id
+        self.history.set_last_chat_id(chat_id)
+        self._show_chat(self.history.load_messages(chat_id))
+
+    def _new_chat(self) -> None:
+        if self.history is None:
+            self._show_chat([])
+            return
+        self._drop_if_empty(self.chat_id)
+        self.chat_id = self.history.create_chat()
+        self.history.set_last_chat_id(self.chat_id)
+        self._show_chat([])
+
+    def _apply_history_result(self, result: HistoryResult | None) -> None:
+        assert self.history is not None
+        if result is not None and result.action == "new":
+            self._new_chat()
+        elif result is not None and result.action == "open" and result.chat_id:
+            if result.chat_id != self.chat_id:
+                self._open_chat(result.chat_id)
+            else:
+                self._refresh_chat_title()
+        elif self.chat_id is not None and not self.history.exists(self.chat_id):
+            # The active chat was deleted from the popup.
+            fallback = self.history.last_chat_id()
+            if fallback is not None:
+                self._open_chat(fallback)
+            else:
+                self._new_chat()
+        else:
+            self._refresh_chat_title()  # it may have been renamed
+
+    def _refresh_chat_title(self) -> None:
+        title = ""
+        if self.history is not None and self.chat_id and self.history.exists(self.chat_id):
+            title = self.history.get_chat(self.chat_id).title
+        self.query_one("#chat-title", Static).update(f"{self.icons.separator} {title}" if title else "")
 
     # -------------------------------------------------------------- hot reload
 

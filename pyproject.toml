@@ -11,6 +11,7 @@ dependencies = [
     "textual>=1.0.0",
     "tomli-w>=1.0.0",
     "pyperclip>=1.9.0",
+    "tzdata>=2024.1",  # IANA tz data for zoneinfo on Windows (quota resets at PT midnight)
 ]
 
 [project.optional-dependencies]

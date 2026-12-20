@@ -9,6 +9,8 @@ from rich.console import RenderableType
 from rich.markdown import Markdown
 from rich.table import Table
 from rich.text import Text
+from textual.color import Color
+from textual.screen import Screen
 from textual.theme import Theme
 
 from ui.theme import Icons
@@ -98,3 +100,15 @@ def render_entry(
         else:
             banner.append(f"  {line}", style=palette.muted)
     return banner
+
+
+def fade_in_backdrop(screen: Screen[object], alpha: float = 0.7, duration: float = 0.16) -> None:
+    """Fade a modal's dimmed backdrop in.
+
+    Only the screen background animates. Animating the dialog's own opacity leaves
+    Textual 8.2.8 with cached option-list/dropdown styles computed at opacity 0,
+    which hides their highlighted row.
+    """
+    base = Color.parse(screen.app.current_theme.background or "#000000")
+    screen.styles.background = base.with_alpha(0.0)
+    screen.styles.animate("background", base.with_alpha(alpha), duration=duration, easing="out_cubic")

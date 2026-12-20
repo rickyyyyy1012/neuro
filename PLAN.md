@@ -171,3 +171,25 @@ Do not implement the rebuild now.
 - `[ui] theme` added to `config.toml` and `core/config.py`.
 - Restart-required: `[app] provider`, `[memory] embedding_model`. Everything else hot-reloads.
 - `app.py` now always constructs `MemoryStore` so memory can be enabled live.
+
+## Chat History + PT Quota Day (2026-12-20)
+
+- `today_ok_count()` now counts since the most recent midnight **America/Los_Angeles** (Gemini free-tier
+  reset), not UTC. `tzdata` added to runtime deps (Windows has no IANA data). There is no public
+  remaining-quota endpoint; 429 is the only real signal; quota is per project, not per key.
+- `core/history.py` (`ChatHistory`): `history/<chat_id>.jsonl`, first line `{"type":"meta","id","title",
+  "created_at"}`, then `{"ts","role","content"}` per message. `updated_at`/`message_count` are derived
+  from the file. Ids: `YYYY-MM-DD-HHMM`, `-2`, `-3`… on same-minute collisions. Default title "New chat";
+  the first user message sets it (≤50 chars, word boundary). No LLM titles.
+- Active chat: `history/last.json` (`{"chat_id": ...}`); startup resumes it, else the most recently
+  updated chat, else creates one. Empty chats are dropped when you leave them.
+- Memory scoping: on every chat switch (startup, F4 open, Ctrl+N, Ctrl+L) the UI rewrites
+  `memory/recent.jsonl` with the active chat's last `recent_buffer_size` turns; `MemoryStore.add_turn`
+  keeps appending to it as usual. `summary.md` and `vectors.db` stay global (long-term memory).
+  `core/memory.py` is unchanged.
+- Legacy: on first start with an empty `history/`, an existing `memory/recent.jsonl` is imported into a
+  chat titled "Legacy" (not discarded).
+- UI: `ui/history.py` `HistoryScreen` on F4 (Up/Down, Enter open, Esc close, N new, R inline rename,
+  D then D/Y delete). Enter is refused with a "Streaming in progress" toast while a reply streams.
+  `Ctrl+N` starts a new chat. Header shows the active chat title.
+- `ChatApp(history=None)` keeps chats in memory only (used by older tests); `app.py` passes `ChatHistory()`.

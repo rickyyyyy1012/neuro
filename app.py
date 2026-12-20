@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
+from core.history import ChatHistory
 from core.memory import MemoryStore
 from providers.base import LLMProvider
 from providers.fake import FakeProvider
@@ -43,6 +44,7 @@ def main() -> None:
             memory=memory,
             config=config,
             config_path=DEFAULT_CONFIG_PATH,
+            history=ChatHistory(),
         )
         app.run()
     finally:

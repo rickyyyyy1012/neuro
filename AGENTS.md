@@ -62,16 +62,19 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   └── gemini.py          # (planned) Gemini API provider
 ├── core/
 │   ├── config.py          # TOML config loader/saver
+│   ├── history.py         # per-chat transcripts in history/<chat_id>.jsonl
 │   ├── memory.py          # (planned) SQLite + sqlite-vec memory
 │   └── telemetry.py       # (planned) JSONL request logger
 ├── ui/
 │   ├── chat.py            # ChatApp, TranscriptLog, PasteInput
 │   ├── settings.py        # keyboard-only SettingsScreen modal
+│   ├── history.py         # keyboard-only HistoryScreen popup (F4)
 │   ├── theme.py           # themes + icon sets
 │   ├── widgets.py         # transcript entries + Rich renderers
 │   └── neuro.tcss         # the single stylesheet
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
+├── history/               # gitignored chat transcripts
 └── logs/                  # gitignored runtime logs
 ```
 
@@ -90,6 +93,14 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Run the app**: `python -m app`
 - **Run tests**: `python -m pytest`
 - **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
-- **Keybindings**: `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+L` clear chat, `Ctrl+Q` quit.
+- **Keybindings**: `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` new chat, `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+L` clear chat, `Ctrl+Q` quit.
 - **UI themes**: Three Textual themes in `ui/theme.py` — `midnight` (default), `mono`, `amber`; selected by `[ui] theme`, switchable with `F3` or the settings modal. Do not add more without approval. All styles live in `ui/neuro.tcss`.
 - **Clipboard**: Always use `core/clipboard.py` (`pyperclip` with Textual OSC 52 / `App.clipboard` fallback). Never log clipboard contents.
+- **Chat history**: `core/history.py` stores one `history/<chat_id>.jsonl` per chat (first line is a
+  `{"type": "meta", ...}` record; ids are `YYYY-MM-DD-HHMM[-N]`); `history/last.json` remembers the active
+  chat. Switching chats rewrites `memory/recent.jsonl` from that chat's history; `summary.md` and
+  `vectors.db` stay global. Titles are never LLM-generated.
+- **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
+  reset), which needs the `tzdata` package on Windows.
+- **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached
+  option-list styles); use `ui.widgets.fade_in_backdrop`.
