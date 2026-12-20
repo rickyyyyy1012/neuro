@@ -1,0 +1,70 @@
+# HANDOFF — companion orb project state
+
+Read this first in a fresh Claude Code session. Do NOT re-read every file —
+use this to orient, then read only files relevant to the next phase.
+
+## Repo state
+- master: includes Phases 1, 2, 3 (verify with `git log --oneline -5`)
+- Current branch at handoff time: feat/companion-orb-phase3, committed 2d9ed98
+- Python tests: 153 passed (`python -m pytest -q`)
+- Node tests: 32 passed (`cd orb && npm test`)
+
+## Phases
+- Phase 1 (backend logic: brain, mood, TTS client, quota, idle, orb_server) — DONE, merged
+- Phase 2 (Electron shell: transparent click-through window, eyes, emotions, hover bar, drag) — DONE, merged
+- Phase 3 (WS wiring, Fish TTS playback, amplitude visuals, screenshot vision, F6 launch) — DONE on feat/companion-orb-phase3, merged after manual verification
+- Phase 4 (proactive idle loop + polish) — NEXT
+- Phase 5 (VRM/Three.js avatar) — LATER
+
+## Key decisions (do NOT re-litigate)
+- Electron for orb: click-through via setIgnoreMouseEvents(true, { forward: true })
+  + renderer hit-test sends over:bool to main
+- Electron launched as electron.exe direct (read from node_modules/electron/path.txt),
+  NOT the .cmd shim — shim orphans the window on terminate
+- Eyes rendered on canvas (glow follows lid-cut shapes); pure math in eyes.js
+- Window drag uses setBounds, not setPosition (mixed-DPI window-grow bug)
+- preload API is window.orbBridge (not window.orb — collides with <div id="orb">)
+- TTS calls log to logs/tts_requests.jsonl — separate from Gemini quota
+  (requests.jsonl counts toward 500/day; don't mix them)
+- Emotions exact order: neutral, happy, smug, annoyed, surprised, thinking, sleepy
+- Persona prompt in core/persona.py (Neuro prompt; ends with [Limits] reply ≤ N chars)
+- Fish Audio s3-pro-free: model is an HTTP HEADER, not a body field
+- Fish 429: retry once after 1.5s, then raise TTSRateLimited
+- Gemini key: keyring service "neuro-chat" / api_key, or env GEMINI_API_KEY
+- Fish key: keyring service "fish-audio" / api_key, or env FISH_API_KEY
+- Quota reset: PT midnight (America/Los_Angeles via zoneinfo, tzdata installed)
+- History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}
+- Orb uses its own chat titled "Companion" by default
+- Memory: recent buffer scoped per chat; summary.md + vectors.db global
+- JSON brain schema: reply, emotion, sfx, mood_delta, new_memory
+- Telemetry log_request has optional source field ("chat" | "proactive")
+- Orb wake-up: F6 in terminal; terminal input disabled while orb open
+
+## Unverified after Phase 3
+- Real Fish Audio call (Phase 1-3 all used a TTS stub or tone)
+- Real Gemini call from the orb (Phase 3 tests used --fake server)
+- Real screenshot vision with a real screen image
+
+## Manual verification pending (do BEFORE Phase 4)
+- [ ] F6 in terminal launches orb without errors
+- [ ] Real Gemini reply + real Fish TTS plays audibly
+- [ ] Amplitude pulses eyes/glow with actual syllables
+- [ ] Screenshot button captures real desktop; orb hides briefly
+- [ ] Mute, pop-back, Ctrl+Q in orb resume terminal cleanly
+- [ ] logs/requests.jsonl has ok:true source:chat; logs/tts_requests.jsonl has 1 entry
+
+## Deferred to Phase 4+
+- Proactive idle loop: only POST /proactive/test triggers now; auto scheduler not wired
+  (needs cursor/interaction input from Electron renderer back to server)
+- Screen check-in (opt-in): config flag exists; not connected to idle loop
+- Watchdog for orphaned orb/server if terminal is killed hard
+- Settings panel in orb (placeholder button)
+- Real vine_boom audio file (user supplies at assets/sfx/)
+- VRM/Three.js avatar (Phase 5)
+
+## Constraints (from AGENTS.md, still apply)
+- No real Gemini/Fish calls in tests; FakeProvider + mocked Fish in all unit tests
+- No emoji in orb glyphs (text/Unicode only)
+- Read model names from config.toml — never hardcode
+- API keys never logged, never in config.toml, never echoed in exceptions
+- pytest must stay green; node --test must stay green
