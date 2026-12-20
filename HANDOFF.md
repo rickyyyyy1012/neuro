@@ -4,12 +4,10 @@ Read this first in a fresh Claude Code session. Do NOT re-read every file —
 use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
-- master: includes Phases 1, 2, 3, 4, 4.5 (verify with `git log --oneline -5`)
-- Latest commit: 8840535 on feat/companion-orb-phase4 (Phase 4.5). If master
-  does not contain it yet, merge: `git checkout master && git merge --ff-only
-  feat/companion-orb-phase4 && git push origin master`.
-- Python tests: 185 passed (`python -m pytest -q`)
-- Node tests: 55 passed (`cd orb && npm test`)
+- master: includes Phases 1–5 + eye-clipping fix (verify with `git log --oneline -5`)
+- Latest commit: 0b327ea fix: orb eyes clipped during emotion + gaze shifts
+- Python tests: 195 passed (`python -m pytest -q`)
+- Node tests: 57 passed (`cd orb && npm test`)
 
 ## Phases
 - Phase 1 — backend (brain, mood, Fish TTS client, quota, idle, orb_server) — DONE
@@ -71,64 +69,32 @@ use this to orient, then read only files relevant to the next phase.
   voice. Takes effect at the next F6.
 - Keep the ball: no VRM/Three.js avatar.
 
-## (FIXED in Phase 5) F6 locked the terminal, so the user could not chat
+## Fixed — orb eye clipping (Phase 5 follow-up)
+Symptom: black from orb body clipped eyes on lid-based emotions (annoyed worst,
+smug/thinking/sleepy affected) when gaze shifted horizontally.
+Root cause: Both eyes are drawn into one offscreen layer and the lids are
+destination-out cut rects 6 eye-widths wide; when sideways gaze pulls the eyes
+together, one eye's cut (tilted on annoyed) erased the other eye, exposing the
+black orb body.
+Fixed in 0b327ea. Regression test in orb/test/eyes.test.js asserts eye
+bounding boxes stay inside orb circle + canvas bounds for every emotion at gaze cap.
+Manual visual verification: pending user check in live app.
 
-Phase 3 disabled the terminal Input on F6, on the assumption that the orb
-would have its own text box. Phase 4.5 removed the orb text box ("terminal is
-the only typing surface"). Combined: F6 → orb open → terminal locked → orb
-has no text box → **no way to send a message** except the Screenshot button.
-That's a real regression from the intended design. Phase 5 fixes it.
+## Phase 5 — Unified chat — DONE (4497832)
+- Terminal stays usable on F6; sends go over WS to the orb server (single writer preserved)
+- Server broadcasts replies to all clients; errors go only to the sender
+- Terminal connections tagged `?client=terminal` — never asked for screenshots
+- F1 / F4 / Ctrl+N refused while orb is open ("Close the orb first")
+- On orb close: link dropped, counter refreshed, `[orb]` reloaded, chat reloaded from disk
+- Deferred:
+  - Orb has no "thinking" visual for terminal-typed messages (renderer only reacts to replies)
+  - Terminal doesn't stream while orb is open (reply arrives as one message)
+  - Screenshot/proactive turns live in "Companion" chat only — disappear from active chat on reload
 
-## Phase 5 — Unified chat (the fix)
-
-Design: while the orb is open, the terminal stays usable and its messages
-route through the orb server. Single writer preserved (server owns all brain
-calls during the orb session).
-
-- Terminal opens a SECOND WebSocket to the orb server on F6 (same token).
-- Terminal does NOT disable its Input anymore. Enter → send
-  `{type:"chat", text}` over that WS.
-- Orb server processes the chat (existing orb-server chat handler) and
-  broadcasts `{type:"reply", ...}` to ALL WS clients.
-- Terminal receives the reply over its WS and renders it into the terminal
-  transcript (RichLog). Show the existing thinking spinner while waiting;
-  on arrival, render the reply text (no streaming — the WS reply is one
-  object; that's fine).
-- Orb receives the same reply over its WS and renders the bubble + speaks
-  (existing Phase 3 code — no renderer changes needed).
-- On orb close (Pop-back / Ctrl+Q in orb): terminal closes its WS and reverts
-  to the local brain path (providers/gemini.py stream_chat). Reload memory
-  recent buffer + history state — reuse the existing Phase 4 reload logic
-  that already runs after orb close.
-- Screenshot chats (orb-initiated) and proactive messages also arrive at the
-  terminal over WS → terminal renders them in transcript so the user sees
-  everything.
-- Single-writer preserved: during orb session, only the orb server touches
-  brain/history/memory. Terminal does not call providers/gemini.py while the
-  orb is open.
-
-Files likely touched:
-- core/orb_launcher.py — OrbSession opens a WS client (aiohttp ClientSession);
-  expose it on the session handle; close on __aexit__
-- ui/chat.py — F6 no longer disables Input; send path becomes conditional
-  (orb session active → send via orb WS; else → local brain); an on_ws_reply
-  handler renders into transcript; on orb close, revert
-- tests/test_orb_popout.py — replace "typing blocked while orb open" with
-  "typing routes through orb server while orb open"
-- tests/test_orb_launcher.py — WS client open/close on session enter/exit
-- new test: terminal send → mocked orb server receives chat → broadcast →
-  terminal transcript shows reply
-
-Do NOT change:
-- core/brain.py, providers/gemini.py, core/persona.py, JSON schema, emotions
-- history / memory storage format
-- orb renderer code (it already handles replies over WS; no client changes)
-- the orb text box removal (Phase 4.5 stays)
-
-## Unverified (not yet tested end-to-end with real keys)
-- Real Fish Audio voice with a real voice_id (F1 field added but not verified)
+## Unverified (not yet tested with real keys — verify manually when convenient)
+- Real Fish Audio voice with a real voice_id (F1 field + Fish key set)
 - Real screenshot vision with a real screen image
-- Proactive idle message (fires at all — worth one manual check)
+- Proactive idle message firing
 - Settings persistence across orb sessions
 
 ## Deferred / future
