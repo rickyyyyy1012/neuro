@@ -1,0 +1,92 @@
+# AGENTS.md — neuro-chat
+
+Instructions and conventions for any coding agent working in this repository.
+
+## Project Overview
+
+`neuro-chat` is a personal, zero-budget, terminal-based AI chatbot with a
+coding-agent-style TUI (inspired by Claude Code):
+
+- Bordered input box at the bottom
+- Scrolling output pane with streaming text
+- Spinner while the model is thinking / streaming
+- Visible request counter
+- In-app settings menu (planned milestone)
+
+Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3.11+.
+
+## Stack (Do Not Change Without Approval)
+
+- **TUI**: `textual` (built on `rich`).
+- **LLM SDK**: `google-genai` (`from google import genai`), streaming via
+  `client.models.generate_content_stream(model=..., contents=...)`, iterating `chunk.text`.
+- **Config**: TOML read with stdlib `tomllib`, written with `tomli-w`.
+- **API Key**: OS credential store via `keyring` (service name `"neuro-chat"`).
+  `GEMINI_API_KEY` env var is allowed as a dev override. Never store keys in
+  `config.toml`, never commit them, never hardcode them.
+- **Memory (planned)**: SQLite + `sqlite-vec`, plus `memory/recent.jsonl` and
+  `memory/summary.md`.
+- **Embeddings (planned)**: Local `sentence-transformers` model
+  `all-MiniLM-L6-v2` (zero API calls).
+- **Tests**: `pytest` + `pytest-asyncio`. Test Textual apps headlessly with
+  `app.run_test()`.
+
+## Hard Constraints
+
+1. **Provider boundary**: All model calls go through `providers/base.py`
+   (`LLMProvider`). The UI (`ui/`) never imports `google-genai` or any SDK directly.
+2. **Streaming required**: Every chat response must stream incrementally.
+3. **No network in tests**: `FakeProvider` (`providers/fake.py`) is the default
+   provider during development and testing. Tests must never make real API calls.
+4. **Prompt budget**: Keep the assembled prompt under ~15,000 tokens
+   (free tier ceiling is 250K TPM at 15 RPM — TPM is the real bottleneck).
+5. **Telemetry**: Every real API call must log to `logs/requests.jsonl`:
+   timestamp, model, estimated input tokens, latency, and success/failure.
+6. **Async UI**: Use `async` throughout where the UI or streaming needs it.
+   Never block the Textual event loop.
+7. **Git hygiene**: Keep `.env`, `.env.*`, `logs/`, and `memory/` in `.gitignore`.
+8. **Config hygiene**: Model names live in `config.toml`, never hardcoded in Python.
+
+## Repository Layout
+
+```
+.
+├── AGENTS.md              # rules for agent sessions
+├── PLAN.md                # state, decisions, roadmap
+├── pyproject.toml         # package metadata and dependencies
+├── config.toml            # non-secret runtime configuration
+├── app.py                 # entry point (`python -m app`)
+├── providers/
+│   ├── base.py            # LLMProvider ABC
+│   ├── fake.py            # FakeProvider (offline streaming)
+│   └── gemini.py          # (planned) Gemini API provider
+├── core/
+│   ├── config.py          # TOML config loader/saver
+│   ├── memory.py          # (planned) SQLite + sqlite-vec memory
+│   └── telemetry.py       # (planned) JSONL request logger
+├── ui/
+│   ├── chat.py            # Textual chat app
+│   └── settings.py        # (planned) in-app settings menu
+├── tests/                 # pytest suite (offline only)
+├── memory/                # gitignored runtime data
+└── logs/                  # gitignored runtime logs
+```
+
+## Conventions
+
+- Keep modules small, typed, and focused.
+- Use `pathlib.Path` for paths (Windows-friendly).
+- Prefer stdlib (`tomllib`, `dataclasses`, `abc`, `asyncio`, `json`).
+- Handle optional dependencies cleanly so Milestone 1 runs without `google-genai`,
+  `keyring`, `sqlite-vec`, or `sentence-transformers`.
+- Message format passed to `LLMProvider.stream_chat(messages, system)`:
+  a sequence of dicts `{"role": "user" | "assistant", "content": str}`.
+
+## Running the App & Tests
+
+- **Run the app**: `python -m app`
+- **Run tests**: `python -m pytest`
+- **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
+- **Keybindings**: `F1` settings modal, `F2` copy last assistant response, `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+L` clear chat, `Ctrl+Q` quit.
+- **UI theme**: Single custom Textual theme `neuro-dark` (`ui/theme.py`); do not add a theme picker without approval.
+- **Clipboard**: Always use `core/clipboard.py` (`pyperclip` with Textual OSC 52 / `App.clipboard` fallback). Never log clipboard contents.

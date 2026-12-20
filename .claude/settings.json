@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest:*)",
+      "Bash(python -m app:*)",
+      "Bash(python scripts:*)",
+      "Bash(pip install:*)",
+      "Bash(git:*)"
+    ]
+  }
+}

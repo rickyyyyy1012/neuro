@@ -1,0 +1,31 @@
+[app]
+name = "neuro-chat"
+provider = "gemini"
+
+[model]
+default = "gemini-3.5-flash-lite"
+fallback = "gemini-3.1-flash-lite"
+thinking_level = "LOW"
+max_prompt_tokens = 15000
+
+[personality]
+system_prompt = "You are neuro-chat, a concise, helpful personal AI assistant running in the user's terminal. Keep answers clear, accurate, and easy to read."
+
+[fake_provider]
+chunk_delay_seconds = 0.08
+
+[memory]
+enabled = true
+recent_buffer_size = 20
+summarize_every_n_turns = 15
+retrieval_top_k = 5
+embedding_model = "all-MiniLM-L6-v2"
+
+[ui]
+# Icon set: "nerd" (Unicode/braille glyphs) or "ascii" (plain ASCII fallback)
+icon_set = "nerd"
+
+[paths]
+memory_dir = "memory"
+logs_dir = "logs"
+requests_log = "logs/requests.jsonl"

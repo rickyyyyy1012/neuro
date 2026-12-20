@@ -1,0 +1,240 @@
+"""Gemini API provider using the google-genai SDK."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Iterator, Sequence
+import os
+from pathlib import Path
+import time
+from typing import Any
+
+from core.config import AppConfig
+from core.telemetry import DEFAULT_REQUESTS_LOG, log_request
+from providers.base import LLMProvider, Message
+
+KEYRING_SERVICE = "neuro-chat"
+KEYRING_USERNAME = "api_key"
+ENV_API_KEY = "GEMINI_API_KEY"
+MAX_NETWORK_RETRIES = 1
+
+_STREAM_END = object()
+
+
+class GeminiError(RuntimeError):
+    """Typed error raised by GeminiProvider on API or network failures."""
+
+
+class GeminiRateLimitError(GeminiError):
+    """Raised on HTTP 429 / quota exhaustion. Never retried automatically."""
+
+
+class PromptBudgetExceeded(GeminiError):
+    """Raised when estimated input tokens exceed the configured prompt budget."""
+
+
+class MissingAPIKeyError(GeminiError):
+    """Raised when neither GEMINI_API_KEY nor keyring entry is present."""
+
+
+def resolve_api_key() -> str:
+    """Resolve the Gemini API key without logging or exposing it.
+
+    Resolution order:
+      1. Environment variable ``GEMINI_API_KEY``
+      2. OS keyring entry (service ``"neuro-chat"``, username ``"api_key"``)
+    """
+    env_key = os.environ.get(ENV_API_KEY, "").strip()
+    if env_key:
+        return env_key
+
+    try:
+        import keyring
+
+        stored_key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
+        if stored_key and stored_key.strip():
+            return stored_key.strip()
+    except Exception:  # noqa: BLE001
+        pass
+
+    raise MissingAPIKeyError(
+        "Gemini API key not found. Provide it via either:\n"
+        f"  1. Environment variable {ENV_API_KEY}\n"
+        f"  2. OS keyring: keyring.set_password('{KEYRING_SERVICE}', '{KEYRING_USERNAME}', 'YOUR_KEY')"
+    )
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough char/4 token estimate."""
+    if not text:
+        return 0
+    return (len(text) + 3) // 4
+
+
+def build_contents(messages: Sequence[Message]) -> list[dict[str, Any]]:
+    """Build Gemini ``contents`` from conversation messages only.
+
+    System prompts are passed separately via ``GenerateContentConfig.system_instruction``.
+    """
+    contents: list[dict[str, Any]] = []
+    for message in messages:
+        role = message.get("role", "user")
+        gemini_role = "model" if role == "assistant" else "user"
+        text = message.get("content", "")
+        contents.append({"role": gemini_role, "parts": [{"text": text}]})
+    return contents
+
+
+def _estimate_contents_tokens(contents: Sequence[dict[str, Any]], system: str = "") -> int:
+    total_chars = len(system)
+    for item in contents:
+        for part in item.get("parts", []):
+            total_chars += len(str(part.get("text", "")))
+    return (total_chars + 3) // 4 if total_chars else 0
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    status_code = getattr(exc, "status_code", None)
+    if code == 429 or status_code == 429:
+        return True
+    msg = str(exc).upper()
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg
+
+
+def _is_transient_network_error(exc: Exception) -> bool:
+    if isinstance(exc, (OSError, TimeoutError, ConnectionError)):
+        return True
+    exc_type = type(exc).__name__.lower()
+    if any(token in exc_type for token in ("timeout", "connect", "network", "transport")):
+        return True
+    return False
+
+
+def _short_error(exc: Exception) -> str:
+    if _is_rate_limit_error(exc):
+        return "rate_limited_429"
+    return f"{type(exc).__name__}"
+
+
+def _next_chunk(iterator: Iterator[Any]) -> Any:
+    return next(iterator, _STREAM_END)
+
+
+class GeminiProvider(LLMProvider):
+    """Streaming LLM provider backed by the google-genai SDK."""
+
+    name: str = "gemini"
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        client: Any | None = None,
+        log_path: Path | str | None = None,
+    ) -> None:
+        self._config = config
+        self._log_path = Path(log_path) if log_path is not None else Path(
+            config.paths.requests_log or DEFAULT_REQUESTS_LOG
+        )
+        self._client = client
+
+    def update_config(self, config: AppConfig) -> None:
+        """Hot-reload runtime configuration (model, fallback, thinking_level, budget)."""
+        self._config = config
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        api_key = resolve_api_key()
+        from google import genai
+
+        self._client = genai.Client(api_key=api_key)
+        return self._client
+
+    def _build_generate_config(self, system: str) -> Any:
+        from google.genai import types
+
+        level_name = self._config.model.thinking_level.strip().upper()
+        thinking_level = types.ThinkingLevel[level_name]
+        return types.GenerateContentConfig(
+            system_instruction=system or None,
+            thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+        )
+
+    async def stream_chat(
+        self,
+        messages: Sequence[Message],
+        system: str,
+    ) -> AsyncIterator[str]:
+        contents = build_contents(messages)
+        est_tokens = _estimate_contents_tokens(contents, system)
+        max_prompt_tokens = self._config.model.max_prompt_tokens
+        if est_tokens > max_prompt_tokens:
+            raise PromptBudgetExceeded(
+                f"Estimated input tokens ({est_tokens}) exceed budget ({max_prompt_tokens})."
+            )
+
+        client = self._get_client()
+        gen_config = self._build_generate_config(system)
+        model = self._config.model.default
+        start = time.perf_counter()
+        attempt = 0
+
+        while True:
+            try:
+                stream = await asyncio.to_thread(
+                    client.models.generate_content_stream,
+                    model=model,
+                    contents=contents,
+                    config=gen_config,
+                )
+                iterator = iter(stream)
+                while True:
+                    chunk = await asyncio.to_thread(_next_chunk, iterator)
+                    if chunk is _STREAM_END:
+                        break
+                    text = getattr(chunk, "text", None)
+                    if text:
+                        yield text
+
+                latency_ms = (time.perf_counter() - start) * 1000.0
+                log_request(
+                    provider=self.name,
+                    model=model,
+                    est_input_tokens=est_tokens,
+                    latency_ms=latency_ms,
+                    ok=True,
+                    error=None,
+                    path=self._log_path,
+                )
+                return
+            except Exception as exc:  # noqa: BLE001
+                if _is_rate_limit_error(exc):
+                    latency_ms = (time.perf_counter() - start) * 1000.0
+                    log_request(
+                        provider=self.name,
+                        model=model,
+                        est_input_tokens=est_tokens,
+                        latency_ms=latency_ms,
+                        ok=False,
+                        error=_short_error(exc),
+                        path=self._log_path,
+                    )
+                    raise GeminiRateLimitError("Gemini API rate limit exceeded (429).") from exc
+
+                if _is_transient_network_error(exc) and attempt < MAX_NETWORK_RETRIES:
+                    attempt += 1
+                    continue
+
+                latency_ms = (time.perf_counter() - start) * 1000.0
+                log_request(
+                    provider=self.name,
+                    model=model,
+                    est_input_tokens=est_tokens,
+                    latency_ms=latency_ms,
+                    ok=False,
+                    error=_short_error(exc),
+                    path=self._log_path,
+                )
+                raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc

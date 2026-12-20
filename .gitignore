@@ -1,0 +1,19 @@
+# Secrets & local env
+.env
+.env.*
+
+# Runtime artifacts (do not commit)
+logs/
+memory/
+*.db
+*.jsonl
+
+# Python / tooling
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/

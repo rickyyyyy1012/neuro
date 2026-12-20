@@ -1,0 +1,52 @@
+"""Entry point for neuro-chat (`python -m app`)."""
+
+from __future__ import annotations
+
+from core.config import AppConfig, load_config
+from core.memory import MemoryStore
+from providers.base import LLMProvider
+from providers.fake import FakeProvider
+from ui.chat import ChatApp
+
+
+def build_provider(config: AppConfig) -> LLMProvider:
+    """Create the configured LLM provider from ``[app] provider``.
+
+    Defaults to ``"fake"`` until real API usage is verified by the user.
+    """
+    provider_name = config.app.provider.strip().lower()
+    if provider_name == "fake":
+        return FakeProvider(chunk_delay_seconds=config.fake_provider.chunk_delay_seconds)
+    if provider_name == "gemini":
+        from providers.gemini import GeminiProvider
+
+        return GeminiProvider(config=config)
+    raise ValueError(
+        f"Unknown provider {config.app.provider!r} in config.toml. "
+        "Supported values: 'fake', 'gemini'."
+    )
+
+
+def main() -> None:
+    config = load_config()
+    provider = build_provider(config)
+    memory = MemoryStore(config) if config.memory.enabled else None
+    if memory is not None:
+        memory.preload()
+    try:
+        app = ChatApp(
+            provider=provider,
+            system_prompt=config.personality.system_prompt,
+            app_title=config.app.name,
+            model_label=config.model.default or provider.name,
+            memory=memory,
+            config=config,
+        )
+        app.run()
+    finally:
+        if memory is not None:
+            memory.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,158 @@
+# PLAN.md — neuro-chat
+
+## Current Status
+
+**Polish Pass (Phase A & B Complete)**: Folded rolling summary into `system_instruction`, excluded recent turns from semantic retrieval, made `model.default` / `model.fallback` / `thinking_level` hot-reloadable, added clipboard support (`core/clipboard.py`), fixed `Ctrl+C` (copy) vs `Ctrl+Q` (quit), added `F2` copy-last-response, made `SettingsScreen` keyboard-navigable, and added the single `neuro-dark` theme with `icon_set` (`nerd` | `ascii`) and custom braille spinner + blinking streaming cursor.
+
+## Terminal Font & Icon Set
+
+The terminal font is configured in **Windows Terminal** (not by `neuro-chat`).
+- Default `[ui] icon_set = "nerd"` uses braille spinner frames (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`), cursor `▌`, and Unicode icons. For best rendering, set your Windows Terminal profile font to a Nerd Font such as **CaskaydiaCove Nerd Font** or **JetBrainsMono Nerd Font**.
+- Set `[ui] icon_set = "ascii"` in `config.toml` for plain ASCII glyphs in any font.
+- For manual mouse selection across the transcript in Windows Terminal, `Shift+drag` uses Windows Terminal's native selection in addition to in-app `SelectableRichLog` selection + `F2` (copy last response).
+
+- Environment verified: Windows 11, Python 3.15.2 (`C:\Python315\python.exe`).
+- Installed packages added in Milestone 2: `google-genai 3.12.0`, `keyring 25.7.0`.
+- Workspace root (`c:\Users\Ricardo\Desktop\neuro`) initialized directly as the `neuro-chat` repo root.
+
+## Running the One-Shot Live Check (Manual)
+
+1. Store your API key in the OS credential store:
+   ```powershell
+   python -c "import keyring; keyring.set_password('neuro-chat','api_key','PASTE_KEY')"
+   ```
+2. Set `provider = "gemini"` in `config.toml` (or set `$env:GEMINI_API_KEY` for a dev override).
+3. Run the guarded live check (spends at most 1 request per UTC day):
+   ```powershell
+   python scripts/live_check.py
+   ```
+
+## google-genai Call Shape (Verified against v3.12.0)
+
+```python
+from google import genai
+from google.genai import types
+
+client = genai.Client(api_key=api_key)
+config = types.GenerateContentConfig(
+    system_instruction=system or None,
+    thinking_config=types.ThinkingConfig(
+        thinking_level=types.ThinkingLevel["MINIMAL"]  # MINIMAL | LOW | MEDIUM | HIGH | XHIGH
+    ),
+)
+stream = client.models.generate_content_stream(
+    model=model,
+    contents=contents,  # conversation messages ONLY: {"role": "user"|"model", "parts": [{"text": ...}]}
+    config=config,
+)
+for chunk in stream:
+    if chunk.text:
+        yield chunk.text
+```
+
+- `system_instruction` carries the system prompt; `contents` contains ONLY conversation messages with `"assistant"` mapped to `"model"`.
+- HTTP 429 / `RESOURCE_EXHAUSTED` is **never retried** — it logs `ok=false` (`error="rate_limited_429"`) and raises `GeminiRateLimitError` (subclass of `GeminiError`).
+- Transient network errors (`OSError`, `TimeoutError`, `ConnectionError`, etc.) retry at most once before logging `ok=false` and raising `GeminiError`.
+
+## Milestone 1 Plan & Checklist
+
+1. Confirm empty workspace and Python environment.
+2. Create repo scaffold (`providers/`, `core/`, `ui/`, `tests/`, `memory/`, `logs/`), `pyproject.toml`, `config.toml`, `.gitignore`.
+3. Write `AGENTS.md` and `PLAN.md`.
+4. Implement `core/config.py`, `providers/base.py`, `providers/fake.py`, `ui/chat.py`, and `app.py`.
+5. Write tests:
+   - `tests/test_fake_provider.py`: verifies `LLMProvider` interface contract (yields non-empty chunks, completes, respects delay).
+   - `tests/test_chat_ui.py`: headless Textual smoke test using `app.run_test()` that submits a message and asserts streamed output and counter update.
+6. Run `python -m pytest` and verify everything passes.
+
+## Design Decisions
+
+1. **Repo root placement**: Project files live directly in the workspace root (`neuro/`) rather than a nested `neuro-chat/` subdirectory so `python -m app` and `python -m pytest` work immediately from the workspace root.
+2. **Dependency groups**: `pyproject.toml` keeps runtime dependencies minimal (`textual`, `tomli-w`) and places `dev`, `gemini`, and `memory` dependencies in optional extras so the MVP stays lightweight.
+3. **Message schema**: `LLMProvider.stream_chat(messages, system)` accepts `Sequence[dict[str, str]]` with `"role"` (`"user"` or `"assistant"`) and `"content"` keys, plus `system: str`. Simple, provider-agnostic, easy to serialize to `memory/recent.jsonl`.
+4. **Live streaming in RichLog**: `RichLog` is append-oriented; to stream tokens smoothly on a single assistant response line/block without duplicating lines, `ui/chat.py` tracks the active response buffer in a dedicated streaming `Static` widget while streaming, then commits the finished message into `RichLog` and clears the streaming widget. This keeps the transcript clean, scrollable, and flicker-free.
+5. **Request counter**: Displayed in a compact bottom status bar next to the key-hint footer (placeholder counter incremented per submitted turn in Milestone 1; real API/TPM tracking lands with `core/telemetry.py`).
+6. **Spinner**: `LoadingIndicator` is shown inside a compact status strip while waiting for the first chunk and during streaming, then hidden when the stream completes.
+7. **Config models**: Model names (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) and `thinking_level` (`MINIMAL`) live exclusively in `config.toml` and are read via `core/config.py`.
+8. **Testing setup**: `asyncio_mode = "auto"` in `pyproject.toml` so async provider tests and Textual `run_test()` smoke tests run without boilerplate decorators.
+
+## What Exists (Milestone 1)
+
+- `pyproject.toml`, `config.toml`, `.gitignore`
+- `AGENTS.md`, `PLAN.md`
+- `core/config.py`: TOML config dataclass loader and saver (`tomllib` / `tomli-w`)
+- `providers/base.py`: `LLMProvider` abstract base class (`async def stream_chat(self, messages, system) -> AsyncIterator[str]`)
+- `providers/fake.py`: `FakeProvider` yielding fixed multi-chunk streaming responses with async delay
+- `ui/chat.py`: Textual `ChatApp` with `RichLog` transcript, streaming preview widget, `LoadingIndicator` spinner, bordered `Input`, and status bar with request counter
+- `app.py`: entry point (`python -m app`)
+- `tests/test_fake_provider.py`, `tests/test_chat_ui.py`
+
+## Deliberately Deferred (Not in Milestone 1)
+
+- `providers/gemini.py` (real Gemini API integration — no external API calls yet)
+- `core/telemetry.py` (`logs/requests.jsonl` logging, token estimation, RPM/TPM tracking)
+- `core/memory.py` (SQLite + `sqlite-vec`, `memory/recent.jsonl`, `memory/summary.md`, `all-MiniLM-L6-v2` embeddings)
+- `ui/settings.py` (in-app settings menu, model/thinking-level editor, keyring API key prompt)
+- Voice, avatar, and local-model fallback
+
+## Roadmap (Next Milestones)
+
+### Milestone 2 — Gemini Provider & Telemetry
+- Implement `core/telemetry.py` to log timestamp, model, estimated input tokens, latency, and success/failure to `logs/requests.jsonl`.
+- Implement `providers/gemini.py` using `google-genai` (`client.models.generate_content_stream`), `keyring` (service `"neuro-chat"`), and `GEMINI_API_KEY` env override.
+- Enforce the ~15K token prompt budget before sending requests.
+- Add unit tests mocking the Gemini client (still zero network calls).
+- Wire provider selection in `app.py` from `config.toml` with automatic fallback to `gemini-3.1-flash-lite` on transient errors.
+
+### Milestone 3 — Persistent Memory
+- Implement `core/memory.py` with `memory/recent.jsonl`, `memory/summary.md`, and SQLite + `sqlite-vec`.
+- Integrate local `sentence-transformers` (`all-MiniLM-L6-v2`) for zero-cost embeddings.
+- Assemble context window within the ~15K token budget.
+
+### Milestone 4 — In-App Settings Menu
+- Implement `ui/settings.py` as a Textual modal/screen.
+- Allow editing model, `thinking_level`, personality system prompt, and provider via `tomli-w`.
+- Allow saving/updating the Gemini API key directly into OS `keyring` (never into `config.toml`).
+
+### Future Milestones
+- Local model fallback
+- Voice I/O
+- Avatar / visual presentation
+
+## UI Rebuild Decision (2026-12-20)
+
+The ui/ module will be rebuilt from scratch in a future Claude Code session.
+The last polish pass regressed the visual UI; rather than fix forward, we
+are keeping the current code as reference only and rebuilding the interface.
+
+What stays (do NOT rebuild):
+- providers/ (Gemini, Fake, base interface)
+- core/ (config, memory, telemetry, clipboard)
+- config.toml, app.py
+- tests/ — these document behavior contracts and act as the spec for the
+  rebuild (keybindings, memory integration, clipboard, settings hot-reload)
+
+What gets rebuilt:
+- ui/chat.py (main screen, streaming, spinner, cursor)
+- ui/settings.py (settings modal, keyboard navigation)
+- ui/theme.py (theme registration and palette)
+- Any new .tcss style files
+
+Keybindings to preserve in the rebuild (from tests + footer):
+- Ctrl+V / right-click on input: paste
+- Ctrl+C / right-click on output (when selection exists): copy selection
+- F2: copy last assistant response
+- Ctrl+L: clear chat
+- F1: open settings modal
+- Ctrl+Q: quit  (Ctrl+C no longer quits — it copies)
+- Settings modal: Up/Down/Tab navigate; Enter advances / opens / toggles /
+  presses; Escape cancels
+
+Constraints to respect in the rebuild:
+- Textual 8.2.8 (installed version)
+- Single theme "neuro-dark", no theme picker
+- [ui] icon_set supports "nerd" and "ascii"
+- Streaming must remain flicker-free
+- Memory context injection happens before each stream
+
+Do not implement the rebuild now.
