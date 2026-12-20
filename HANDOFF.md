@@ -6,14 +6,15 @@ use this to orient, then read only files relevant to the next phase.
 ## Repo state
 - master: includes Phases 1, 2, 3 (verify with `git log --oneline -5`)
 - Current branch at handoff time: feat/companion-orb-phase3, committed 2d9ed98
-- Python tests: 153 passed (`python -m pytest -q`)
-- Node tests: 32 passed (`cd orb && npm test`)
+- Python tests: 179 passed (`python -m pytest -q`) after Phase 4
+- Node tests: 48 passed (`cd orb && npm test`) after Phase 4
 
 ## Phases
 - Phase 1 (backend logic: brain, mood, TTS client, quota, idle, orb_server) — DONE, merged
 - Phase 2 (Electron shell: transparent click-through window, eyes, emotions, hover bar, drag) — DONE, merged
 - Phase 3 (WS wiring, Fish TTS playback, amplitude visuals, screenshot vision, F6 launch) — DONE on feat/companion-orb-phase3, merged after manual verification
-- Phase 4 (proactive idle loop + polish) — NEXT
+- Phase 4 (proactive idle loop, screen check-in opt-in, orphan watchdog, orb settings panel) — DONE on
+  feat/companion-orb-phase4 (see PLAN.md "Phase 4"); manual idle/proactive check pending
 - Phase 5 (VRM/Three.js avatar) — LATER
 
 ## Key decisions (do NOT re-litigate)
@@ -53,12 +54,15 @@ use this to orient, then read only files relevant to the next phase.
 - [ ] Mute, pop-back, Ctrl+Q in orb resume terminal cleanly
 - [ ] logs/requests.jsonl has ok:true source:chat; logs/tts_requests.jsonl has 1 entry
 
-## Deferred to Phase 4+
-- Proactive idle loop: only POST /proactive/test triggers now; auto scheduler not wired
-  (needs cursor/interaction input from Electron renderer back to server)
-- Screen check-in (opt-in): config flag exists; not connected to idle loop
-- Watchdog for orphaned orb/server if terminal is killed hard
-- Settings panel in orb (placeholder button)
+## Phase 4 decisions (do NOT re-litigate)
+- Proactive event is its own WS type "proactive" (also from /proactive/test)
+- Proactive gate: chat in flight / orb hovered or in use / last orb chat < [idle] quiet_after_s,
+  plus IdleController (not asleep, cooldown, per-hour cap) and QuotaGuard.can_proactive()
+- Activity time in IdleController only moves forward; last_interaction_ms = "ms ago", not a timestamp
+- Orb settings live in [orb] (theme, muted), written with save_section; never [ui] theme
+- Parent-death watchdog = stdin pipe EOF (--parent-pipe); server orphan timeout 30 s; Electron gives up 60 s
+
+## Deferred to Phase 5+
 - Real vine_boom audio file (user supplies at assets/sfx/)
 - VRM/Three.js avatar (Phase 5)
 

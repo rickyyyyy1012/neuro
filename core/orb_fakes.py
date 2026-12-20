@@ -32,8 +32,8 @@ class FakeBrain:
             await asyncio.sleep(self.delay_s)
         return self._result(f"you said: {user_text}", "chat")
 
-    async def proactive_turn(self, seed_text: str, chat_id: str | None = None) -> BrainResult:
-        self.calls.append(("proactive", seed_text, None))
+    async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> BrainResult:
+        self.calls.append(("proactive", seed_text, image))
         return self._result("psst, still there?", "proactive")
 
 

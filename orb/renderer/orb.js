@@ -31,6 +31,8 @@
   const dev = document.getElementById("dev");
   const conn = document.getElementById("conn");
   const chip = document.getElementById("chip");
+  const glowEl = document.getElementById("glow");
+  const panel = document.getElementById("settings");
   const btn = {
     input: document.getElementById("btn-input"),
     mute: document.getElementById("btn-mute"),
@@ -119,10 +121,15 @@
     const overOrb = d <= S.orb.r;
     const overBar = barVisible() && inRect(x, y, bar, 2);
     const overInput = sayForm.classList.contains("open") && inRect(x, y, sayForm, 2);
+    const overPanel = panelOpen() && inRect(x, y, panel, 2);
     const near = d <= S.orb.r + NEAR_PX;
 
-    setBar(near || overBar || overInput || sayForm.classList.contains("open"));
-    setOver(S.dragging || overOrb || overBar || overInput);
+    setBar(near || overBar || overInput || sayForm.classList.contains("open") || panelOpen());
+    setOver(S.dragging || overOrb || overBar || overInput || overPanel);
+  }
+
+  function panelOpen() {
+    return Boolean(panel && panel.classList.contains("open"));
   }
 
   function setOver(over) {
@@ -339,12 +346,20 @@
 
   window.addEventListener("orb:message", (e) => {
     const m = e.detail || {};
-    if (m.type !== "reply") return;
+    if (m.type !== "reply" && m.type !== "proactive") return;
+    const proactive = m.type === "proactive" || m.source === "proactive";
     if (S.sleep !== "awake") setSleep("awake");
     setEmotion(m.emotion);
-    if (m.reply) showBubble(String(m.reply), 0, m.source === "proactive" ? "proactive" : "");
+    if (proactive) {
+      // Unprompted: soft glow pulse + italic bubble (there is no user line to answer).
+      glowEl.classList.remove("pulse");
+      void glowEl.offsetWidth;
+      glowEl.classList.add("pulse");
+    }
+    if (m.reply && !panelOpen()) showBubble(String(m.reply), 0, proactive ? "proactive" : "");
     playSfx(m.sfx);
   });
+  glowEl.addEventListener("animationend", () => glowEl.classList.remove("pulse"));
 
   function showError(text) {
     showBubble(String(text), 3500, "error");
@@ -412,15 +427,41 @@
     }
   }
 
-  btn.input.addEventListener("click", () => toggleInput());
-  btn.mute.addEventListener("click", () => {
-    S.muted = !S.muted;
+  /** Mute voice + sfx. opts.persist === false when the value came from the server. */
+  function setMuted(muted, opts) {
+    const m = Boolean(muted);
+    if (m === S.muted) return;
+    S.muted = m;
     btn.mute.setAttribute("aria-pressed", String(S.muted));
     btn.mute.title = S.muted ? "Unmute sounds" : "Mute sounds";
-    window.dispatchEvent(new CustomEvent("orb:mute", { detail: { muted: S.muted } }));
+    const persist = !(opts && opts.persist === false);
+    window.dispatchEvent(new CustomEvent("orb:mute", { detail: { muted: S.muted, persist } }));
+  }
+
+  const THEMES = ["midnight", "mono", "amber"];
+  function setTheme(name) {
+    const theme = THEMES.includes(name) ? name : "midnight";
+    root.dataset.theme = theme;
+  }
+
+  btn.input.addEventListener("click", () => toggleInput());
+  btn.mute.addEventListener("click", () => setMuted(!S.muted));
+  // btn.shot is wired by screenshot.js (the only manual screenshot trigger).
+  btn.settings.addEventListener("click", () => {
+    if (!window.OrbSettingsPanel) return;
+    if (sayForm.classList.contains("open")) toggleInput(false);
+    bubble.classList.remove("show");
+    window.OrbSettingsPanel.toggle();
+    btn.settings.setAttribute("aria-pressed", String(panelOpen()));
+    setBar(true);
+    setOver(true);
   });
-  // btn.shot is wired by screenshot.js (the only screenshot trigger).
-  btn.settings.addEventListener("click", () => showBubble("Settings arrive in a later phase.", 2200));
+  if (panel) {
+    new MutationObserver(() => btn.settings.setAttribute("aria-pressed", String(panelOpen()))).observe(panel, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+  }
   btn.popback.addEventListener("click", () => bridge.popback());
 
   say.addEventListener("keydown", (e) => {
@@ -672,6 +713,16 @@
     },
     get muted() {
       return S.muted;
+    },
+    // Phase 4
+    setMuted,
+    setTheme,
+    get theme() {
+      return root.dataset.theme || "midnight";
+    },
+    /** The user is using the orb right now (hover, text box, settings): no proactive turns. */
+    get engaged() {
+      return S.over || S.dragging || sayForm.classList.contains("open") || panelOpen();
     },
     setConnection,
     showError,

@@ -35,6 +35,7 @@ enabled = true
 max_reply_chars = 300
 max_output_tokens = 512
 port = 8765
+orphan_timeout_s = 30
 
 [tts]
 model = "s3-pro-free"
@@ -53,6 +54,12 @@ proactive_min_s = 180
 proactive_max_s = 420
 proactive_max_per_hour = 2
 screen_checkin = false
+scheduler_interval_s = 30
+quiet_after_s = 45
 
 [sfx]
 enabled = true
+
+[orb]
+theme = "midnight"
+muted = false

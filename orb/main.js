@@ -147,6 +147,15 @@ ipcMain.on("resize", (_e, msg) => {
   win.setBounds({ x: Math.round(cx - size / 2), y: Math.round(cy - size / 2), width: size, height: size });
 });
 
+// Settings panel: back to the default size, keeping the orb's centre where it is.
+ipcMain.on("reset-size", () => {
+  if (!win) return;
+  const b = win.getBounds();
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  win.setBounds({ x: Math.round(cx - SIZE / 2), y: Math.round(cy - SIZE / 2), width: SIZE, height: SIZE });
+});
+
 ipcMain.on("popback", () => app.quit());
 
 ipcMain.handle("is-dev", () => DEV);

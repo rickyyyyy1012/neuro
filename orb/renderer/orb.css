@@ -242,3 +242,60 @@ button:focus-visible, #say:focus-visible {
   pointer-events: none;
 }
 #chip[hidden] { display: none; }
+
+/* ------------------------------------------------------------- Phase 4 */
+
+/* Orb UI themes (bar, bubble, text box, settings). The orb and eyes never change. */
+:root[data-theme="mono"] {
+  --ui-bg: rgba(24, 24, 24, 0.9);
+  --ui-fg: #f2f2f2;
+  --ui-line: rgba(255, 255, 255, 0.22);
+  --ui-accent: rgba(255, 255, 255, 0.22);
+}
+:root[data-theme="amber"] {
+  --ui-bg: rgba(26, 18, 8, 0.9);
+  --ui-fg: #ffc861;
+  --ui-line: rgba(255, 176, 0, 0.3);
+  --ui-accent: rgba(255, 176, 0, 0.24);
+}
+:root { --ui-accent: rgba(170, 220, 255, 0.22); }
+#bar button[aria-pressed="true"] { background: var(--ui-accent); }
+
+/* Proactive (unprompted) message: a soft glow swell, twice. */
+#glow.pulse { animation: soft-pulse 1.4s ease-in-out 2; }
+@keyframes soft-pulse {
+  0%, 100% { filter: brightness(1); }
+  50%      { filter: brightness(1.9) saturate(1.2); }
+}
+#bubble.proactive { border-style: dashed; }
+
+/* Settings panel: overlays the top of the window while open. */
+#settings {
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  transform: translateX(-50%);
+  width: min(92vw, 250px);
+  box-sizing: border-box;
+  padding: 6px 8px 7px;
+  border-radius: 12px;
+  background: var(--ui-bg);
+  border: 1px solid var(--ui-line);
+  display: none;
+  font-size: 12px;
+}
+#settings.open { display: block; }
+#settings .title { font-weight: 600; margin-bottom: 4px; }
+#settings .keys { font-weight: 400; opacity: 0.6; font-size: 10px; margin-left: 4px; }
+#settings-rows { list-style: none; margin: 0; padding: 0; outline: none; }
+#settings-rows li {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 7px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+#settings-rows li.sel { background: var(--ui-accent); }
+#settings-rows:focus-visible li.sel { outline: 1px solid var(--ui-fg); outline-offset: -1px; }
+#settings-rows .val { opacity: 0.85; }
+#settings-hint { margin-top: 5px; font-size: 10.5px; opacity: 0.6; }

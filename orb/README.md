@@ -16,7 +16,8 @@ Pop-back or Ctrl+Q in the orb closes it and the terminal resumes.
 ```powershell
 cd orb
 npm install
-npm test         # pure JS tests: eye math, emotions, ws backoff, audio RMS, screen selection
+npm test         # pure JS tests: eye math, emotions, ws backoff/give-up, audio RMS, screen selection,
+                 # activity feed, settings keys, message routing
 npm run fake     # offline: fake feed, no server (S/A/D previews, devtools)
 npm start        # live mode; needs ORB_PORT/ORB_TOKEN (use F6 instead)
 ```
@@ -31,12 +32,15 @@ npm start        # live mode; needs ORB_PORT/ORB_TOKEN (use F6 instead)
   - `♪` mutes speech and sounds, stopping any current playback
   - `▣` sends a screenshot of the primary display; the text in the box is the prompt, or "Look at my screen."
   - `⏏` pop back (quits the orb, back to the terminal)
-  - `⚙` settings (placeholder)
+  - `⚙` settings panel: theme (midnight / mono / amber), voice mute, orb size reset.
+    Up/Down or Tab move, Enter/Space change, Left/Right cycle the theme, Esc closes.
+    Saved to `config.toml` `[orb]` through the server. Everything else is in the terminal (F1).
 - **Keys:**
   - `Ctrl+Q` pops back. `Esc` never quits.
   - `D` toggles the dev overlay. In live mode it also shows requests today / limit and the mood, from `GET /status`.
   - `S` / `A` (fake mode): sleep-cycle and amplitude previews.
-- **Connection:** a red dot on the orb's rim means the WebSocket is down. The orb retries after 1 s, 2 s, 4 s, 8 s, then every 10 s, with the same token. Sending while disconnected shows an error and keeps your text.
+- **Connection:** a red dot on the orb's rim means the WebSocket is down. The orb retries after 1 s, 2 s, 4 s, 8 s, then every 10 s, with the same token. Sending while disconnected shows an error and keeps your text. If the server stays unreachable for 60 s (it exits when the terminal dies), the orb quits by itself.
+- **Proactive messages:** the server sometimes speaks first while you are around but not using the orb. These show with a soft double glow pulse and a dashed, italic bubble. The orb sleeps (and stays quiet) after `[idle] asleep_after_s` of no cursor movement.
 
 ## Files
 
@@ -51,6 +55,10 @@ npm start        # live mode; needs ORB_PORT/ORB_TOKEN (use F6 instead)
 | `renderer/audio.js` | `/tts` fetch → `<audio>` → AnalyserNode → `--amp`; speechSynthesis fallback |
 | `renderer/screenshot.js` | screenshot button → `captureScreen()` → chat with `image_b64` |
 | `renderer/fake_feed.js` | offline feed for `--fake` |
+| `renderer/idle_feed.js` | `{type: "activity"}` to the server every 5 s (idle state + proactive gating) |
+| `renderer/settings_panel.js` | keyboard-first settings panel; pure key model is unit-tested |
 
-Screenshots are opt-in: the button is the only trigger. The orb hides itself for about 120 ms
-while the shot is taken.
+Screenshots are opt-in: the button is the only manual trigger. The one automatic path is the
+screen check-in, which exists only with `[idle] screen_checkin = true` (off by default); the server
+then sends `request_screenshot` and the renderer answers. The orb hides itself for about 120 ms
+while a shot is taken.

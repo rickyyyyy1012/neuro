@@ -283,13 +283,21 @@ class CompanionBrain:
             user_text_to_save=saved,
         )
 
-    async def proactive_turn(self, seed_text: str, chat_id: str | None = None) -> BrainResult:
-        """Unprompted turn: the seed is sent to the model but only the reply is saved."""
+    async def proactive_turn(
+        self,
+        seed_text: str,
+        chat_id: str | None = None,
+        image: tuple[bytes, str] | None = None,
+    ) -> BrainResult:
+        """Unprompted turn: the seed is sent to the model but only the reply is saved.
+
+        ``image`` is only set for an opted-in screen check-in (``[idle] screen_checkin``).
+        """
         return await self._turn(
             prompt_text=f"{PROACTIVE_PREFIX}\n{seed_text}",
             query=seed_text,
             chat_id=chat_id,
-            image=None,
+            image=image,
             source="proactive",
             user_text_to_save=None,
         )

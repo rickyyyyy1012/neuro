@@ -75,8 +75,18 @@ class IdleController:
         self._next_blink = start + self.rng.uniform(BLINK_MIN_S, BLINK_MAX_S)
         self.recent_seed_ids: list[str] = []
         self.proactive_times: list[float] = []
+        self.last_seed: Seed | None = None  # the seed maybe_proactive() picked last
         self.next_proactive_at = start + self._cooldown()
         self._load()
+        if self.proactive_times:
+            # A restart must not make the orb talk again sooner than the minimum cooldown.
+            self.next_proactive_at = max(
+                self.next_proactive_at, max(self.proactive_times) + self.cfg.proactive_min_s
+            )
+
+    @property
+    def last_proactive_at(self) -> float | None:
+        return max(self.proactive_times) if self.proactive_times else None
 
     # ----------------------------------------------------------- persistence
 
@@ -93,7 +103,13 @@ class IdleController:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".json.tmp")
         tmp.write_text(
-            json.dumps({"recent_seed_ids": self.recent_seed_ids, "proactive_times": self.proactive_times}),
+            json.dumps(
+                {
+                    "recent_seed_ids": self.recent_seed_ids,
+                    "proactive_times": self.proactive_times,
+                    "last_proactive_at": self.last_proactive_at,
+                }
+            ),
             encoding="utf-8",
         )
         os.replace(tmp, self.state_path)
@@ -165,6 +181,7 @@ class IdleController:
         if not candidates:
             return None
         seed = (seed_picker or self.rng.choice)(candidates)
+        self.last_seed = seed
 
         self.recent_seed_ids = (self.recent_seed_ids + [seed.id])[-NO_REPEAT:]
         self.proactive_times.append(now)

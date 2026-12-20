@@ -20,7 +20,7 @@ from textual.widgets import Input, RichLog, Static
 from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 from core.clipboard import get_clipboard, set_clipboard
-from core.config import DEFAULT_CONFIG_PATH, AppConfig
+from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
 from core.telemetry import today_ok_count
@@ -523,6 +523,18 @@ class ChatApp(App[None]):
         finally:
             self._set_orb_open(False)
             self._refresh_counter()  # the orb's turns are logged to the same telemetry file
+            self._reload_orb_settings()
+
+    def _reload_orb_settings(self) -> None:
+        """The orb's settings panel writes [orb] to config.toml while the terminal is paused.
+
+        Pick that up so a later F1 save (which writes the whole config) does not revert it.
+        """
+        try:
+            if self.config_path.exists():
+                self.config.orb = load_config(self.config_path).orb
+        except (OSError, ValueError):
+            pass
 
     async def action_quit(self) -> None:
         """Ctrl+Q: close the orb first (stops Electron + server), then quit."""
