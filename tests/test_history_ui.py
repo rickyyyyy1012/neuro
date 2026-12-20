@@ -302,3 +302,168 @@ async def test_selected_row_highlight_is_visible(tmp_path: Path) -> None:
                 "option-list--option", "option-list--option-highlighted"
             )
             assert highlighted.background != plain.background
+
+
+# --------------------------------------------------------------------------
+# Ctrl+L semantics, failed replies, and old-chat continuation (end-to-end).
+
+
+class RecordingProvider(FakeProvider):
+    """FakeProvider that remembers every (messages, system) it was asked to stream."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.calls: list[tuple[list[dict[str, str]], str]] = []
+
+    def stream_chat(self, messages, system):  # type: ignore[override]
+        self.calls.append(([dict(m) for m in messages], system))
+        return super().stream_chat(messages, system)
+
+
+class RaisingProvider(FakeProvider):
+    name = "raising"
+
+    async def stream_chat(self, messages, system):  # type: ignore[override]
+        raise RuntimeError("boom: upstream unavailable")
+        yield ""  # pragma: no cover - makes this an async generator
+
+
+def _store(tmp_path: Path, recent_buffer_size: int = 20) -> MemoryStore:
+    config = AppConfig(memory=MemorySection(enabled=True, recent_buffer_size=recent_buffer_size))
+    return MemoryStore(config, embedder=lambda _t: [1.0, 0.0, 0.0, 0.0], embedding_dim=4, base_dir=tmp_path)
+
+
+def _sent_contents(provider: RecordingProvider) -> list[str]:
+    """Contents of the last request, minus the global [Retrieved Memory] block."""
+    messages, _system = provider.calls[-1]
+    return [m["content"] for m in messages if not m["content"].startswith("[Retrieved Memory]")]
+
+
+async def test_ctrl_l_starts_a_new_chat_like_ctrl_n(tmp_path: Path) -> None:
+    history, old, new = _seed_history(tmp_path / "history")
+    store = _store(tmp_path)
+    app = _app(history, memory=store)
+    try:
+        with patch("ui.chat.today_ok_count", return_value=0):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                assert app.chat_id == new
+                assert "^N/^L new chat" in str(app.query_one("#key-hints", Static).render())
+
+                await pilot.press("ctrl+l")
+                await pilot.pause()
+                fresh = app.chat_id
+                assert fresh not in (old, new)
+                assert app.messages == [] and [e.kind for e in app.transcript] == ["banner"]
+                assert store.read_recent() == []  # memory buffer follows the new, empty chat
+                # The cleared chat is untouched in history and can be reopened.
+                assert [m["content"] for m in history.load_messages(new)] == [
+                    "Newer question about python",
+                    "Newer answer",
+                ]
+                assert history.last_chat_id() == fresh
+
+                # Same path as Ctrl+N: an untouched chat is replaced, not accumulated.
+                await pilot.press("ctrl+l")
+                await pilot.pause()
+                assert not history.exists(fresh)
+                assert len(history.list_chats()) == 3
+    finally:
+        store.close()
+
+
+async def test_failed_reply_leaves_history_live_list_and_memory_consistent(tmp_path: Path) -> None:
+    history, old, new = _seed_history(tmp_path / "history")
+    store = _store(tmp_path)
+    before_history = history.load_messages(new)
+    app = ChatApp(provider=RaisingProvider(), system_prompt="Be brief.", memory=store, history=history)
+    try:
+        with patch("ui.chat.today_ok_count", return_value=0):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                before_live = list(app.messages)
+                before_recent = store.read_recent()
+
+                await pilot.press(*"this will fail", "enter")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                assert not app.is_streaming
+                assert app.transcript[-1].kind == "error"
+                assert "boom" in app.transcript[-1].text
+                # Nothing about the failed exchange persists anywhere the model would see it.
+                assert app.messages == before_live
+                assert history.load_messages(new) == before_history
+                assert store.read_recent() == before_recent
+                assert store.turn_count() == 0
+                # The chat title is not changed by a failed first message either.
+                assert history.get_chat(new).title == "Newer question about python"
+    finally:
+        store.close()
+
+
+async def test_continuing_old_chat_sends_that_chats_recent_turns(tmp_path: Path) -> None:
+    history, old, new = _seed_history(tmp_path / "history")
+    store = _store(tmp_path)
+    provider = RecordingProvider(chunks=["ok"], chunk_delay_seconds=0.0)
+    app = ChatApp(provider=provider, system_prompt="Be brief.", memory=store, history=history)
+    try:
+        with patch("ui.chat.today_ok_count", return_value=0):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("f4")
+                await pilot.pause()
+                await pilot.press("down", "enter")
+                await pilot.pause()
+                assert app.chat_id == old
+
+                await pilot.press(*"continue rust", "enter")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+        assert _sent_contents(provider) == ["Old question about rust", "Old answer", "continue rust"]
+        assert [m["content"] for m in history.load_messages(old)][-2:] == ["continue rust", "ok"]
+        assert [m["content"] for m in history.load_messages(new)] == [
+            "Newer question about python",
+            "Newer answer",
+        ]
+    finally:
+        store.close()
+
+
+async def test_restart_resumes_saved_chat_and_rebuilds_recent_buffer(tmp_path: Path) -> None:
+    history, old, new = _seed_history(tmp_path / "history")
+    for i in range(3):
+        history.append(old, "user", f"rust q{i}")
+        history.append(old, "assistant", f"rust a{i}")
+    history.set_last_chat_id(old)  # saved by a previous session
+
+    # The on-disk buffer belongs to the *other* chat (as if the last session ended there).
+    store = _store(tmp_path, recent_buffer_size=4)
+    from core.history import write_recent_buffer
+
+    write_recent_buffer(store.recent_path, history.load_messages(new), size=4)
+    store.close()
+
+    # "Restart": brand-new store and app over the same directories.
+    store = _store(tmp_path, recent_buffer_size=4)
+    provider = RecordingProvider(chunks=["ok"], chunk_delay_seconds=0.0)
+    app = ChatApp(
+        provider=provider, system_prompt="Be brief.", memory=store, history=ChatHistory(tmp_path / "history")
+    )
+    try:
+        with patch("ui.chat.today_ok_count", return_value=0):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                assert app.chat_id == old
+                # Rebuilt from the resumed chat (last N=4 turns) before any message is sent.
+                assert [t["content"] for t in store.read_recent()] == ["rust q1", "rust a1", "rust q2", "rust a2"]
+                assert "rust a2" in _transcript_text(app)
+
+                await pilot.press(*"next", "enter")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+        assert _sent_contents(provider) == ["rust q1", "rust a1", "rust q2", "rust a2", "next"]
+    finally:
+        store.close()

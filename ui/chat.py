@@ -32,7 +32,7 @@ __all__ = ["ChatApp", "PasteInput", "DAILY_REQUEST_LIMIT"]
 DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
-KEY_HINTS = "F1 settings  F2 copy reply  F3 theme  F4 history  ^N new  ^L clear  ^Q quit"
+KEY_HINTS = "F1 settings  F2 copy reply  F3 theme  F4 history  ^N/^L new chat  ^Q quit"
 
 
 def persist_ui_theme(path: Path, theme_name: str) -> None:
@@ -108,7 +108,7 @@ class ChatApp(App[None]):
         Binding("f3", "cycle_theme", "Theme"),
         Binding("f4", "open_history", "History"),
         Binding("ctrl+n", "new_chat", "New chat"),
-        Binding("ctrl+l", "clear_chat", "Clear"),
+        Binding("ctrl+l", "new_chat", "New chat"),  # "clear chat" == start a fresh chat
     ]
 
     def __init__(
@@ -334,7 +334,8 @@ class ChatApp(App[None]):
         event.input.value = ""
         self._add_entry("user", text)
         self.messages.append({"role": "user", "content": text})
-        self._record("user", text)
+        # The user turn is written to the history file together with the reply, only on
+        # success, so a failed request never leaves a dangling user message on disk.
         self._set_streaming(True)
         self._stream_response(text)
 
@@ -380,6 +381,7 @@ class ChatApp(App[None]):
                 self.messages.append({"role": "assistant", "content": full_response})
                 self.last_response = full_response
                 self._add_entry("assistant", full_response)
+                self._record("user", user_text)
                 self._record("assistant", full_response)
             else:
                 self.messages.pop()
@@ -434,16 +436,6 @@ class ChatApp(App[None]):
         except OSError as exc:
             self.notify(f"Theme not saved: {exc}", severity="warning", timeout=3)
         self.notify(f"Theme: {name}", timeout=1.5)
-
-    def action_clear_chat(self) -> None:
-        if self.is_streaming or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
-            return
-        self.messages.clear()
-        self.transcript.clear()
-        self.last_response = ""
-        self.query_one("#chat-pane", TranscriptLog).clear()
-        self._add_entry("banner", self._banner_text())
-        self._sync_recent_buffer()
 
     def action_open_history(self) -> None:
         if isinstance(self.screen, (SettingsScreen, HistoryScreen)):

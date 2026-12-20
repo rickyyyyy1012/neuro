@@ -183,7 +183,7 @@ Do not implement the rebuild now.
   the first user message sets it (≤50 chars, word boundary). No LLM titles.
 - Active chat: `history/last.json` (`{"chat_id": ...}`); startup resumes it, else the most recently
   updated chat, else creates one. Empty chats are dropped when you leave them.
-- Memory scoping: on every chat switch (startup, F4 open, Ctrl+N, Ctrl+L) the UI rewrites
+- Memory scoping: on every chat switch (startup, F4 open, Ctrl+N/Ctrl+L) the UI rewrites
   `memory/recent.jsonl` with the active chat's last `recent_buffer_size` turns; `MemoryStore.add_turn`
   keeps appending to it as usual. `summary.md` and `vectors.db` stay global (long-term memory).
   `core/memory.py` is unchanged.
@@ -193,3 +193,19 @@ Do not implement the rebuild now.
   D then D/Y delete). Enter is refused with a "Streaming in progress" toast while a reply streams.
   `Ctrl+N` starts a new chat. Header shows the active chat title.
 - `ChatApp(history=None)` keeps chats in memory only (used by older tests); `app.py` passes `ChatHistory()`.
+
+### Follow-up fixes (2026-12-20)
+
+- **Ctrl+L = new chat.** Its original meaning was "clear chat", i.e. drop the conversation context
+  and start fresh. With persistent history that is exactly a new chat, so Ctrl+L is bound to the same
+  action as Ctrl+N (`action_new_chat`): the old chat stays in `history/`, the transcript and live
+  messages reset, and `memory/recent.jsonl` follows the new (empty) chat. There is no separate
+  "clear display only" action any more. Footer: `^N/^L new chat`.
+- **Failed replies.** The user turn is written to the chat's history file *together with* the
+  assistant reply, and only when the reply succeeds (option b: a failed request never lands on disk).
+  On failure the user message is also removed from the live message list, and `MemoryStore.add_turn`
+  never ran, so history, live context and memory agree. The transcript still shows the message and
+  the error so the user can see what happened. Empty replies are treated the same way.
+- **Old-chat continuation** is covered end-to-end: opening an old chat via F4 and sending a message
+  sends that chat's recent turns to the provider; restarting with a saved `history/last.json` resumes
+  that chat and rebuilds `recent.jsonl` (last N turns) before the first message.
