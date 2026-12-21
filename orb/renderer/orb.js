@@ -10,6 +10,7 @@
 
   const Eyes = window.Eyes;
   const Emotions = window.Emotions;
+  const States = window.OrbStates;
   const bridge = window.orbBridge || {
     // Allows opening index.html in a plain browser for layout checks.
     setOver() {}, dragStart() {}, move() {}, dragEnd() {}, resize() {}, popback() {},
@@ -86,6 +87,12 @@
     feed: null,
     devAllowed: false,
     fps: 0,
+    // voice-state visuals (states.js): mixed toward the target each frame
+    orbState: "idle",
+    stateVis: States.mix(States.get("idle"), States.get("idle"), 0),
+    stateFrame: null,
+    stateT0: performance.now(),
+    pulseOverride: null, // capture harness: fixed pulse level 0..1
   };
 
   // ------------------------------------------------------------- geometry
@@ -371,6 +378,8 @@
     const next = window.OrbMessages.orbState(state);
     if (root.dataset.orbState === next) return;
     root.dataset.orbState = next;
+    S.orbState = next;
+    S.stateT0 = performance.now(); // every state's pulse starts from rest
     if (next !== "idle" && S.sleep !== "awake") setSleep("awake");
   }
 
@@ -615,9 +624,12 @@
 
     // composite the eye shapes once, with a glow that follows the cut shapes
     const glowA = 0.55 * S.glowMult + S.amp * 0.3;
+    const sf = S.stateFrame;
+    const eyeRgb = sf ? sf.eyeRgb : States.EYE_BASE;
+    const eyeBoost = sf ? S.stateVis.eye : 0; // state-tinted eyes glow harder
     ctx.save();
-    ctx.shadowColor = `rgba(190, 230, 255, ${Math.min(1, glowA)})`;
-    ctx.shadowBlur = R * 0.22 * (0.6 + S.amp * 0.6);
+    ctx.shadowColor = `rgba(${eyeRgb[0]}, ${eyeRgb[1]}, ${eyeRgb[2]}, ${Math.min(1, glowA + eyeBoost * 0.35)})`;
+    ctx.shadowBlur = R * 0.22 * (0.6 + S.amp * 0.6 + eyeBoost * 0.7);
     ctx.globalAlpha = 0.55 + 0.45 * Math.min(1, S.glowMult + 0.2);
     ctx.drawImage(off, 0, 0);
     ctx.restore();
@@ -627,6 +639,23 @@
       if (!openL) drawClosed(ctx, cx + g.offsets.left.x, cy + g.offsets.left.y, w, h, a);
       if (!openR) drawClosed(ctx, cx + g.offsets.right.x, cy + g.offsets.right.y, w, h, a);
     }
+  }
+
+  // ------------------------------------------------------------ state visuals
+
+  function applyState(now) {
+    const dt = Math.min(64, now - (applyState.last || now));
+    applyState.last = now;
+    S.stateVis = States.mix(S.stateVis, States.get(S.orbState), 1 - Math.exp(-dt / 140));
+    const level = S.pulseOverride != null ? S.pulseOverride : States.pulseLevel(S.orbState, now - S.stateT0);
+    const f = States.frameValues(S.stateVis, level, States.pulseScale(S.orbState, level));
+    S.stateFrame = f;
+    root.style.setProperty("--state-rgb", f.rgb.join(", "));
+    root.style.setProperty("--state-tint", f.tint.toFixed(3));
+    root.style.setProperty("--state-halo", f.halo.toFixed(3));
+    root.style.setProperty("--state-ring", f.ring.toFixed(3));
+    root.style.setProperty("--state-scale", f.scale.toFixed(4));
+    root.style.setProperty("--state-dim", f.dim.toFixed(3));
   }
 
   // ------------------------------------------------------------------ loop
@@ -650,6 +679,7 @@
     root.style.setProperty("--amp", S.amp.toFixed(3));
     root.style.setProperty("--breath", Eyes.breath(now).toFixed(4));
     root.style.setProperty("--glow-mult", S.glowMult.toFixed(3));
+    applyState(now);
 
     render(now);
 
@@ -702,6 +732,14 @@
     setOrbState,
     get orbState() {
       return root.dataset.orbState || "idle";
+    },
+    /** Capture harness only: freeze the state pulse at a level 0..1 (null = animate). */
+    setPulseOverride(level) {
+      S.pulseOverride = level == null ? null : Math.max(0, Math.min(1, Number(level)));
+    },
+    /** Skip the state cross-fade (capture harness). */
+    snapState() {
+      S.stateVis = States.mix(States.get(S.orbState), States.get(S.orbState), 0);
     },
     get muted() {
       return S.muted;

@@ -67,7 +67,7 @@ class PathsSection:
 class CompanionSection:
     enabled: bool = True
     max_reply_chars: int = 300
-    max_output_tokens: int = 512
+    max_output_tokens: int = 1024  # JSON reply budget (thinking tokens share it)
     port: int = 8765
     orphan_timeout_s: float = 30.0  # server exits this long after its last WS client left
 
@@ -285,7 +285,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
         companion=CompanionSection(
             enabled=bool(companion_raw.get("enabled", True)),
             max_reply_chars=int(companion_raw.get("max_reply_chars", 300)),
-            max_output_tokens=int(companion_raw.get("max_output_tokens", 512)),
+            max_output_tokens=int(companion_raw.get("max_output_tokens", 1024)),
             port=int(companion_raw.get("port", 8765)),
             orphan_timeout_s=float(companion_raw.get("orphan_timeout_s", 30)),
         ),

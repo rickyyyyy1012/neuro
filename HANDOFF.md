@@ -51,6 +51,16 @@ use this to orient, then read only files relevant to the next phase.
   - Fix (violet on typed chats): the server never sent `thinking` for terminal chats; the
     `--state-thinking` colour equalled the smug emotion glow shown while `speaking`. Thinking
     is now a deep violet (150,95,255) no emotion uses.
+  - State visuals v2 (orb/renderer/states.js, pure + tested): the state tints the ORB BODY
+    (#orb::before), adds a big halo (#state-halo, inside #orb-wrap) and a rim ring (#orb::after)
+    and tints the eye glow. idle = dim neutral, no pulse; listening = cyan (0,200,255) pulse
+    1.10 / 1.2 s; hearing = hot aqua (30,255,245) 1.16 / 0.7 s; thinking = violet (130,40,255)
+    1.08 / 1.6 s; speaking = emotion glow + amp, unchanged. Visual check:
+    `electron e2e/state_capture.js <dir>` (cwd orb/) writes state_sheet.png.
+  - generate_json resilience: ```json fences / prose around the object parsed; invalid JSON
+    and 5xx each retried once on the same model (429 never); final error carries a 120-char
+    snippet (also in requests.jsonl `error`, and shown in the terminal via the WS `detail`
+    field). [companion] max_output_tokens 512 -> 1024.
   - Unverified live: talking into the real mic with the orb open (F6).
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 

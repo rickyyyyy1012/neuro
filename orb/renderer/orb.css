@@ -275,40 +275,72 @@ button:focus-visible {
 
 /* --------------------------------------------------- voice states (STT) */
 
-/* <html data-orb-state>: listening (cyan pulse), hearing (brighter cyan pulse), thinking
-   (violet slow pulse), speaking (the emotion glow + audio amplitude, unchanged), idle.
-   Listening/hearing reuse the cyan of the palette. Thinking is a deep violet that no emotion
-   glow uses: it used to equal the "smug" glow, so a spoken reply with a smug/thinking emotion
-   (state "speaking") looked like "thinking". */
+/* Values come from states.js via orb.js every frame:
+   --state-rgb   state colour       --state-tint  body tint alpha
+   --state-halo  big halo opacity   --state-ring  rim ring alpha
+   --state-scale pulse scale        --state-dim   emotion-glow multiplier (idle dims it)
+   idle = dim neutral, listening = cyan, hearing = hotter cyan, thinking = deep violet,
+   speaking = the emotion glow + amplitude, unchanged. */
 :root {
-  --state-listening: rgba(140, 245, 255, 0.7);
-  --state-hearing: rgba(140, 245, 255, 0.95);
-  --state-thinking: rgba(150, 95, 255, 0.9);
+  --state-rgb: 225, 228, 236;
+  --state-tint: 0;
+  --state-halo: 0;
+  --state-ring: 0;
+  --state-scale: 1;
+  --state-dim: 0.45;
 }
-:root[data-orb-state="listening"] #glow {
-  --glow-color: var(--state-listening);
-  animation: state-listen 2.6s ease-in-out infinite;
-}
-:root[data-orb-state="hearing"] #glow {
-  --glow-color: var(--state-hearing);
-  animation: state-hear 0.9s ease-in-out infinite;
-}
-:root[data-orb-state="thinking"] #glow {
-  --glow-color: var(--state-thinking);
-  animation: state-think 3.2s ease-in-out infinite;
-}
-/* speaking / idle: no override, the emotion glow and amplitude visuals apply. */
-:root[data-orb-state] #glow.pulse { animation: soft-pulse 1.4s ease-in-out 2; }
 
-@keyframes state-listen {
-  0%, 100% { filter: brightness(0.9); }
-  50%      { filter: brightness(1.25); }
+/* Big halo behind the orb: ~2.5x the emotion glow's visible radius (the 320 px window
+   clips anything larger). */
+#state-halo {
+  position: absolute;
+  inset: -120%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(var(--state-rgb), 0.95) 0%,
+    rgba(var(--state-rgb), 0.75) 18%,
+    rgba(var(--state-rgb), 0.32) 34%,
+    rgba(var(--state-rgb), 0.08) 46%,
+    transparent 50%
+  );
+  opacity: var(--state-halo);
+  scale: var(--state-scale);
+  pointer-events: none;
 }
-@keyframes state-hear {
-  0%, 100% { filter: brightness(1.2) saturate(1.1); }
-  50%      { filter: brightness(1.85) saturate(1.25); }
+
+/* The emotion glow is dimmed at idle and replaced by the state halo while listening /
+   hearing / thinking; speaking leaves it at full strength. */
+#glow { scale: 1; }
+:root[data-orb-state] #glow {
+  opacity: calc(var(--state-dim) * var(--glow-mult) * (0.42 + var(--breath) * 2 + var(--amp) * 0.55));
 }
-@keyframes state-think {
-  0%, 100% { filter: brightness(0.85); }
-  50%      { filter: brightness(1.45) saturate(1.15); }
+:root[data-orb-state="speaking"] #glow,
+:root:not([data-orb-state]) #glow {
+  opacity: calc(var(--glow-mult) * (0.42 + var(--breath) * 2 + var(--amp) * 0.55));
 }
+
+/* The orb body takes the state colour: a lit surface under the eyes, plus a rim ring. */
+#orb { scale: calc(1 + (var(--state-scale) - 1) * 0.35); }
+#orb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 38% 30%, rgba(var(--state-rgb), 0.95) 0%, rgba(var(--state-rgb), 0.55) 45%,
+      rgba(var(--state-rgb), 0.25) 75%, rgba(var(--state-rgb), 0.12) 100%);
+  opacity: var(--state-tint);
+  pointer-events: none;
+}
+#orb::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 3px solid rgba(var(--state-rgb), 0.95);
+  box-shadow: 0 0 14px 3px rgba(var(--state-rgb), 0.9), inset 0 0 12px 2px rgba(var(--state-rgb), 0.7);
+  opacity: var(--state-ring);
+  pointer-events: none;
+}
+#eyes { z-index: 1; } /* above the tint */

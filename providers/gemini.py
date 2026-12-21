@@ -19,6 +19,9 @@ KEYRING_SERVICE = "neuro-chat"
 KEYRING_USERNAME = "api_key"
 ENV_API_KEY = "GEMINI_API_KEY"
 MAX_NETWORK_RETRIES = 1
+MAX_INVALID_JSON_RETRIES = 1  # same request, same model
+MAX_SERVER_ERROR_RETRIES = 1  # 5xx, same model; 429 is never retried
+SNIPPET_CHARS = 120
 
 _STREAM_END = object()
 
@@ -128,6 +131,50 @@ def _is_transient_network_error(exc: Exception) -> bool:
     if any(token in exc_type for token in ("timeout", "connect", "network", "transport")):
         return True
     return False
+
+
+def _is_server_error(exc: Exception) -> bool:
+    """HTTP 5xx from the API (google.genai.errors.ServerError or anything with a 5xx code)."""
+    for attr in ("code", "status_code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int) and 500 <= value <= 599:
+            return True
+    return type(exc).__name__ == "ServerError"
+
+
+def _strip_fence(text: str) -> str:
+    t = text.strip()
+    if t.startswith("```"):
+        t = t[3:]
+        if t[:4].lower() == "json":
+            t = t[4:]
+        t = t.lstrip()
+    if t.endswith("```"):
+        t = t[:-3].rstrip()
+    return t
+
+
+def parse_json_object(text: str | None) -> dict[str, Any] | None:
+    """Model text -> a JSON object, tolerating a ```json fence and prose around the object."""
+    if not text:
+        return None
+    body = _strip_fence(text)
+    for candidate in (body, body[body.find("{") : body.rfind("}") + 1] if "{" in body else ""):
+        if not candidate:
+            continue
+        try:
+            value = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def response_snippet(text: str | None, limit: int = SNIPPET_CHARS) -> str:
+    """First ``limit`` chars of a response, on one line, for error messages and telemetry."""
+    flat = " ".join(str(text or "").split())
+    return flat[:limit] + ("…" if len(flat) > limit else "") if flat else "(empty)"
 
 
 def _short_error(exc: Exception) -> str:
@@ -285,7 +332,10 @@ class GeminiProvider(LLMProvider):
 
         ``contents`` is Gemini-format (``{"role": "user"|"model", "parts": [...]}``).
         429 is never retried; a transient network error is retried once, on
-        ``[model] fallback`` when configured. Every attempt outcome is logged with ``source``.
+        ``[model] fallback`` when configured. A 5xx and an unparseable response (truncated
+        JSON, plain text) are each retried once with the same request and model. The text is
+        parsed leniently (```json fences, prose around the object). The final invalid-JSON error
+        carries a short snippet of the response. Every attempt outcome is logged with ``source``.
         """
         if image is not None:
             contents = attach_image(contents, image)
@@ -301,6 +351,8 @@ class GeminiProvider(LLMProvider):
         model = self._config.model.default
         start = time.perf_counter()
         attempt = 0
+        server_retries = 0
+        invalid_retries = 0
 
         def _log(ok: bool, error: str | None) -> None:
             log_request(
@@ -322,7 +374,6 @@ class GeminiProvider(LLMProvider):
                     contents=contents,
                     config=gen_config,
                 )
-                break
             except Exception as exc:  # noqa: BLE001
                 if _is_rate_limit_error(exc):
                     _log(False, _short_error(exc))
@@ -331,17 +382,24 @@ class GeminiProvider(LLMProvider):
                     attempt += 1
                     model = self._config.model.fallback or model
                     continue
+                if _is_server_error(exc) and server_retries < MAX_SERVER_ERROR_RETRIES:
+                    server_retries += 1
+                    _log(False, f"{_short_error(exc)} (retrying)")
+                    continue
                 _log(False, _short_error(exc))
                 raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc
 
-        parsed = getattr(response, "parsed", None)
-        if not isinstance(parsed, dict):
-            try:
-                parsed = json.loads(getattr(response, "text", None) or "")
-            except (TypeError, ValueError):
-                parsed = None
-        if not isinstance(parsed, dict):
-            _log(False, "invalid_json")
-            raise GeminiError("Gemini returned a response that is not a JSON object.")
-        _log(True, None)
-        return parsed
+            parsed = getattr(response, "parsed", None)
+            text = getattr(response, "text", None)
+            if not isinstance(parsed, dict):
+                parsed = parse_json_object(text if isinstance(text, str) else None)
+            if isinstance(parsed, dict):
+                _log(True, None)
+                return parsed
+            snippet = response_snippet(text if isinstance(text, str) else None)
+            if invalid_retries < MAX_INVALID_JSON_RETRIES:
+                invalid_retries += 1
+                _log(False, f"invalid_json (retrying): {snippet}")
+                continue
+            _log(False, f"invalid_json: {snippet}")
+            raise GeminiError(f"Gemini returned a response that is not a JSON object: {snippet}")

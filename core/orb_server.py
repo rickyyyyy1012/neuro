@@ -153,8 +153,18 @@ def _short_error(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-def _error_event(code: str, data: dict[str, Any]) -> dict[str, Any]:
+def _error_detail(exc: BaseException) -> str | None:
+    """Our own Gemini error messages (e.g. the invalid-JSON snippet) are safe to show; nothing else."""
+    if type(exc).__name__.startswith("Gemini") and str(exc):
+        return str(exc)[:200]
+    return None
+
+
+def _error_event(code: str, data: dict[str, Any], exc: BaseException | None = None) -> dict[str, Any]:
     event: dict[str, Any] = {"type": "error", "error": code}
+    detail = _error_detail(exc) if exc is not None else None
+    if detail:
+        event["detail"] = detail
     request_id = data.get("request_id")
     if request_id:
         event["request_id"] = str(request_id)
@@ -439,7 +449,7 @@ class OrbServer:
                 )
             except Exception as exc:  # noqa: BLE001
                 if not ws.closed:
-                    await ws.send_json(_error_event(_short_error(exc), data))
+                    await ws.send_json(_error_event(_short_error(exc), data, exc))
                 return
             finally:
                 self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
@@ -588,7 +598,9 @@ class OrbServer:
                 result = await self.brain.companion_turn(text, chat_id=self._active_chat_id, input_source="voice")
             except Exception as exc:  # noqa: BLE001
                 # A spoken turn has no sender socket: everyone hears about the failure.
-                await self._broadcast({"type": "error", "error": _short_error(exc), "input_source": "voice"})
+                error = _error_event(_short_error(exc), {}, exc)
+                error["input_source"] = "voice"
+                await self._broadcast(error)
                 await self.set_orb_state(self._rest_state())
                 return None
             finally:

@@ -33,7 +33,7 @@ requests_log = "logs/requests.jsonl"
 [companion]
 enabled = true
 max_reply_chars = 300
-max_output_tokens = 512
+max_output_tokens = 1024
 port = 8765
 orphan_timeout_s = 30.0
 
