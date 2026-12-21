@@ -272,3 +272,41 @@ button:focus-visible {
 #settings-rows:focus-visible li.sel { outline: 1px solid var(--ui-fg); outline-offset: -1px; }
 #settings-rows .val { opacity: 0.85; }
 #settings-hint { margin-top: 5px; font-size: 10.5px; opacity: 0.6; }
+
+/* --------------------------------------------------- voice states (STT) */
+
+/* <html data-orb-state>: listening (cyan pulse), hearing (brighter cyan pulse), thinking
+   (violet slow pulse), speaking (the emotion glow + audio amplitude, unchanged), idle.
+   Colours come from the existing emotion palette (surprised cyan, smug violet). */
+:root {
+  --state-listening: rgba(140, 245, 255, 0.7);
+  --state-hearing: rgba(140, 245, 255, 0.95);
+  --state-thinking: rgba(205, 170, 255, 0.85);
+}
+:root[data-orb-state="listening"] #glow {
+  --glow-color: var(--state-listening);
+  animation: state-listen 2.6s ease-in-out infinite;
+}
+:root[data-orb-state="hearing"] #glow {
+  --glow-color: var(--state-hearing);
+  animation: state-hear 0.9s ease-in-out infinite;
+}
+:root[data-orb-state="thinking"] #glow {
+  --glow-color: var(--state-thinking);
+  animation: state-think 3.2s ease-in-out infinite;
+}
+/* speaking / idle: no override, the emotion glow and amplitude visuals apply. */
+:root[data-orb-state] #glow.pulse { animation: soft-pulse 1.4s ease-in-out 2; }
+
+@keyframes state-listen {
+  0%, 100% { filter: brightness(0.9); }
+  50%      { filter: brightness(1.25); }
+}
+@keyframes state-hear {
+  0%, 100% { filter: brightness(1.2) saturate(1.1); }
+  50%      { filter: brightness(1.85) saturate(1.25); }
+}
+@keyframes state-think {
+  0%, 100% { filter: brightness(0.85); }
+  50%      { filter: brightness(1.45) saturate(1.15); }
+}

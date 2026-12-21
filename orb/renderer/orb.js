@@ -364,6 +364,16 @@
     showBubble(String(text), 3500, "error");
   }
 
+  // ------------------------------------------------------------ orb state
+
+  /** Voice state from the server: drives <html data-orb-state> (colours live in orb.css). */
+  function setOrbState(state) {
+    const next = window.OrbMessages.orbState(state);
+    if (root.dataset.orbState === next) return;
+    root.dataset.orbState = next;
+    if (next !== "idle" && S.sleep !== "awake") setSleep("awake");
+  }
+
   // -------------------------------------------------------------- sending
 
   /**
@@ -688,6 +698,10 @@
     setBusy,
     get busy() {
       return S.busy;
+    },
+    setOrbState,
+    get orbState() {
+      return root.dataset.orbState || "idle";
     },
     get muted() {
       return S.muted;

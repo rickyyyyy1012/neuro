@@ -112,6 +112,19 @@ class SfxSection:
 
 
 @dataclass(slots=True)
+class SttSection:
+    """Local speech-to-text sidecar (stt/stt_service.py in its own Python 3.12 venv)."""
+
+    enabled: bool = True
+    python: str = "stt/.venv/Scripts/python.exe"  # relative paths resolve against the repo root
+    model: str = "base.en"
+    language: str = "en"
+    pause_while_speaking: bool = True
+    resume_delay_ms: int = 350
+    silence_timeout_s: float = 0.6
+
+
+@dataclass(slots=True)
 class AppConfig:
     app: AppSection = field(default_factory=AppSection)
     model: ModelSection = field(default_factory=ModelSection)
@@ -126,6 +139,7 @@ class AppConfig:
     idle: IdleSection = field(default_factory=IdleSection)
     sfx: SfxSection = field(default_factory=SfxSection)
     orb: OrbSection = field(default_factory=OrbSection)
+    stt: SttSection = field(default_factory=SttSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -195,6 +209,15 @@ class AppConfig:
                 "theme": self.orb.theme,
                 "muted": self.orb.muted,
             },
+            "stt": {
+                "enabled": self.stt.enabled,
+                "python": self.stt.python,
+                "model": self.stt.model,
+                "language": self.stt.language,
+                "pause_while_speaking": self.stt.pause_while_speaking,
+                "resume_delay_ms": self.stt.resume_delay_ms,
+                "silence_timeout_s": self.stt.silence_timeout_s,
+            },
         }
 
 
@@ -220,6 +243,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     idle_raw = raw.get("idle", {})
     sfx_raw = raw.get("sfx", {})
     orb_raw = raw.get("orb", {})
+    stt_raw = raw.get("stt", {})
 
     return AppConfig(
         app=AppSection(
@@ -287,6 +311,15 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
         orb=OrbSection(
             theme=str(orb_raw.get("theme", "midnight")),
             muted=bool(orb_raw.get("muted", False)),
+        ),
+        stt=SttSection(
+            enabled=bool(stt_raw.get("enabled", True)),
+            python=str(stt_raw.get("python", "stt/.venv/Scripts/python.exe")),
+            model=str(stt_raw.get("model", "base.en")),
+            language=str(stt_raw.get("language", "en")),
+            pause_while_speaking=bool(stt_raw.get("pause_while_speaking", True)),
+            resume_delay_ms=int(stt_raw.get("resume_delay_ms", 350)),
+            silence_timeout_s=float(stt_raw.get("silence_timeout_s", 0.6)),
         ),
     )
 

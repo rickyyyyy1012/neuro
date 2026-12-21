@@ -1,0 +1,6 @@
+# Local STT sidecar (Python 3.12 venv in stt/.venv). NOT for the main app's environment.
+# Install with stt/setup.ps1. Everything runs offline after the first model download.
+RealtimeSTT>=0.3
+faster-whisper>=1.0
+sounddevice>=0.4.6
+numpy

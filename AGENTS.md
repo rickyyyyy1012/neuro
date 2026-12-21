@@ -73,6 +73,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── tts.py             # Fish Audio TTS client
 │   ├── orb_server.py      # local 127.0.0.1 service for the orb (aiohttp)
 │   ├── orb_launcher.py    # OrbSession: server + Electron subprocesses (F6)
+│   ├── stt_sidecar.py     # spawns/reads the local STT sidecar (voice)
 │   └── orb_fakes.py       # FakeBrain / FakeTTS for offline checks
 ├── ui/
 │   ├── chat.py            # ChatApp, TranscriptLog, PasteInput
@@ -83,6 +84,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   └── neuro.tcss         # the single stylesheet
 ├── orb/                   # Electron companion window (Node; `npm test` in orb/)
 ├── assets/sfx/            # orb sound effects (Phase 2)
+├── stt/                   # STT sidecar: own Python 3.12 venv (stt/setup.ps1), never the main env
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
 ├── history/               # gitignored chat transcripts
@@ -116,5 +118,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Companion orb**: see PLAN.md "Companion Orb" (Phases 1–4) and HANDOFF.md. Fish Audio key: `FISH_API_KEY`
   or keyring `("fish-audio", "api_key")`. TTS telemetry goes to `logs/tts_requests.jsonl` so it does not
   count against the Gemini quota. The orb server writes only the `[orb]` config section (`save_section`).
+- **Voice (STT)**: `stt/stt_service.py` runs in `stt/.venv` (Python 3.12, RealtimeSTT + faster-whisper,
+  CPU int8). Never install RealtimeSTT into the main environment. The orb server spawns it while the orb is
+  open (`[stt]` config); missing venv = voice disabled, orb unaffected. Tests never open a mic.
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached
   option-list styles); use `ui.widgets.fade_in_backdrop`.

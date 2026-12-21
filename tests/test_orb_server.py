@@ -58,8 +58,10 @@ async def test_chat_round_trip_and_tts() -> None:
                 ev = await ws.receive_json(timeout=5)
             assert ev["type"] == "reply" and ev["reply"] == "you said: hi orb"
             assert set(ev) == {
-                "type", "id", "reply", "emotion", "sfx", "mood", "source", "request_id", "user_text", "has_image"
+                "type", "id", "reply", "emotion", "sfx", "mood", "source", "request_id", "user_text", "has_image",
+                "input_source", "display", "speak",
             }
+            assert (ev["input_source"], ev["display"], ev["speak"]) == ("screenshot", "both", True)
             assert ev["request_id"] is None and ev["user_text"] == "hi orb" and ev["has_image"] is True
             assert ev["source"] == "chat" and ev["emotion"] == "happy"
             assert brain.calls[0][2] == (b"\x89PNGdata", "image/png")
@@ -224,6 +226,14 @@ async def test_default_status_reads_telemetry_and_mood(tmp_path) -> None:
 # ------------------------------------------------------- Phase 5: unified chat
 
 
+async def _recv_reply(ws):
+    """Next reply/proactive event, skipping orb_state updates (the orb speaks every reply)."""
+    while True:
+        ev = await ws.receive_json(timeout=5)
+        if ev.get("type") != "orb_state":
+            return ev
+
+
 async def test_chat_reply_broadcast_to_terminal_and_renderer() -> None:
     brain = FakeBrain()
     server, base = await _start(brain=brain)
@@ -238,14 +248,16 @@ async def test_chat_reply_broadcast_to_terminal_and_renderer() -> None:
                 assert to_term["type"] == "reply" and to_term["reply"] == "you said: from terminal"
                 assert to_term["request_id"] == "abc" and to_term["user_text"] == "from terminal"
                 assert to_term["has_image"] is False
+                assert (to_term["input_source"], to_term["display"], to_term["speak"]) == ("terminal", "terminal", True)
 
                 # the orb's screenshot button: the terminal sees that turn too
                 img = base64.b64encode(b"\x89PNGdata").decode()
                 await orb.send_json({"type": "chat", "text": "Look at my screen.", "image_b64": img})
-                seen = await term.receive_json(timeout=5)
+                seen = await _recv_reply(term)
                 assert seen["request_id"] is None and seen["has_image"] is True
                 assert seen["user_text"] == "Look at my screen."
-                assert (await orb.receive_json(timeout=5))["id"] == seen["id"]
+                assert seen["display"] == "both"
+                assert (await _recv_reply(orb))["id"] == seen["id"]
         assert brain.calls[0][:2] == ("chat", "from terminal")
     finally:
         await server.stop()

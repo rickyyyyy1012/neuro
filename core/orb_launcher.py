@@ -76,7 +76,8 @@ def electron_binary(orb_dir: Path = ORB_DIR) -> Path:
 class OrbLink:
     """The terminal's WebSocket to the orb server (aiohttp client).
 
-    ``send_chat`` posts ``{"type": "chat", "text", "chat_id", "request_id"}``; ``events()``
+    ``send_chat`` posts ``{"type": "chat", "text", "chat_id", "request_id"}``;
+    ``set_active_chat`` posts ``{"type": "active_chat", "chat_id"}`` (voice turns go there); ``events()``
     yields every JSON object the server sends (replies to any client, proactive turns, ...)
     and ends when the socket closes.
     """
@@ -97,6 +98,16 @@ class OrbLink:
             payload["chat_id"] = chat_id
         try:
             await self._ws.send_json(payload)
+        except (ConnectionError, RuntimeError):
+            return False
+        return True
+
+    async def set_active_chat(self, chat_id: str | None) -> bool:
+        """Tell the server which chat spoken (STT) turns go to."""
+        if self._ws.closed:
+            return False
+        try:
+            await self._ws.send_json({"type": "active_chat", "chat_id": chat_id})
         except (ConnectionError, RuntimeError):
             return False
         return True

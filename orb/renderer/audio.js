@@ -42,6 +42,35 @@
     return String(text || "").replace(/\[[^\]]{1,24}\]/g, "").replace(/\s{2,}/g, " ").trim();
   }
 
+  /**
+   * Reports playback to the server (echo guard: the mic is paused while the orb talks).
+   * notify(type, id) with type "playback_started" | "playback_ended". Each started id is
+   * ended exactly once, also when playback is interrupted or fails midway.
+   */
+  function createPlaybackTracker(notify) {
+    let current = null;
+    return {
+      started(id) {
+        if (current != null && current !== id) notify("playback_ended", current);
+        if (current === id) return;
+        current = id;
+        notify("playback_started", id);
+      },
+      ended(id) {
+        if (current == null || (id != null && id !== current)) return;
+        const done = current;
+        current = null;
+        notify("playback_ended", done);
+      },
+      interrupt() {
+        this.ended(null);
+      },
+      get current() {
+        return current;
+      },
+    };
+  }
+
   // ------------------------------------------------------------- browser player
 
   const P = {
@@ -57,6 +86,7 @@
     amp: 0,
     fallbackTimer: 0,
     seq: 0,
+    playback: createPlaybackTracker(function () {}),
   };
 
   function UI() {
@@ -116,6 +146,7 @@
     cleanupNodes();
     clearInterval(P.fallbackTimer);
     if (window.speechSynthesis) window.speechSynthesis.cancel();
+    P.playback.interrupt();
     setAmp(0);
   }
 
@@ -127,12 +158,13 @@
     P.raf = requestAnimationFrame(meter);
   }
 
-  function speakFallback(text, seq) {
+  function speakFallback(text, seq, id) {
     const spoken = stripCues(text);
     if (!spoken || !window.speechSynthesis || seq !== P.seq) return;
     const u = new SpeechSynthesisUtterance(spoken);
     const t0 = performance.now();
     u.onstart = () => {
+      P.playback.started(id);
       // No analyser for the system voice: a gentle synthetic pulse instead.
       clearInterval(P.fallbackTimer);
       P.fallbackTimer = setInterval(() => {
@@ -142,6 +174,7 @@
     };
     u.onend = u.onerror = () => {
       clearInterval(P.fallbackTimer);
+      P.playback.ended(id);
       rampDown();
     };
     window.speechSynthesis.speak(u);
@@ -174,22 +207,26 @@
       audio.onended = () => {
         if (seq !== P.seq) return;
         cleanupNodes();
+        P.playback.ended(msg.id);
         rampDown();
       };
       await audio.play();
+      P.playback.started(msg.id);
       meter();
     } catch (err) {
       if (err && err.name === "AbortError") return;
       if (seq !== P.seq) return;
       cleanupNodes();
+      P.playback.ended(msg.id); // if it failed mid-play; no-op otherwise
       console.warn("[orb] TTS unavailable, falling back to speechSynthesis:", err && err.message);
-      speakFallback(msg.reply, seq);
+      speakFallback(msg.reply, seq, msg.id);
     }
   }
 
   function init(opts) {
     P.base = opts.base;
     P.token = opts.token;
+    if (opts.notify) P.playback = createPlaybackTracker(opts.notify);
     window.addEventListener("orb:message", (e) => {
       const m = e.detail || {};
       if (window.OrbMessages.isSpoken(m)) play(m); // text is shown by orb.js independently
@@ -198,5 +235,8 @@
     window.addEventListener("orb:mute", stop); // muting (or unmuting) stops playback
   }
 
-  return { rms, normalizeAmp, ema, stripCues, init, stop, play, FFT_SIZE, GAIN, NOISE_GATE, RAMP_DOWN_MS };
+  return {
+    rms, normalizeAmp, ema, stripCues, createPlaybackTracker, init, stop, play,
+    FFT_SIZE, GAIN, NOISE_GATE, RAMP_DOWN_MS,
+  };
 });
