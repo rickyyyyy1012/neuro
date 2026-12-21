@@ -22,12 +22,18 @@ use this to orient, then read only files relevant to the next phase.
   sender only; screenshots are never requested from the terminal link. On orb close the
   terminal reloads the active chat from disk (+ recent buffer). F1 / F4 / Ctrl+N are
   refused while the orb is open (single writer).
-- Phase 6 — LOCAL STT + VOICE ROUTING + ORB STATES — DONE (feat/companion-orb-stt):
+- Phase 6 — LOCAL STT + VOICE ROUTING + ORB STATES — DONE (merged, 7dc1601):
   - `stt/stt_service.py` sidecar in its own Python 3.12 venv (`stt/setup.ps1`); RealtimeSTT
     external-audio mode (`use_microphone=False`), sounddevice 16 kHz PCM16 → `feed_audio()`,
     faster-whisper base.en CPU int8. JSON lines on stdout (ready / speech_start / speech_end /
     transcript / error); stdin PAUSE / RESUME / QUIT; stdin EOF = quit. stdin is polled
     (PeekNamedPipe), never a blocking read — RealtimeSTT spawns worker processes.
+  - `[stt] device_name = "High Definition"` selects the real microphone by device-name
+    substring (the Windows default was a silent Oculus virtual device);
+    `silero_sensitivity = 0.4`. `logs/stt.log` is rewritten on each F6 and records the
+    chosen device, per-device RMS levels every 5s, `feed_audio` traces, and silence warnings.
+    To inspect live input levels, run
+    `stt\.venv\Scripts\python.exe stt\stt_service.py --list-devices`.
   - `core/stt_sidecar.py` (SttSidecar) spawns it from the orb server; missing venv / crash =
     warning on stderr, voice off, orb keeps working. Not started with `--fake`.
   - Every reply/proactive payload has `input_source` (terminal|voice|screenshot|proactive),
@@ -35,12 +41,18 @@ use this to orient, then read only files relevant to the next phase.
     display=terminal but still speaks. Voice: `voice_transcript` broadcast, terminal shows
     `[voice] ...` then the reply. Terminal link sends `{type:"active_chat"}` so voice turns go
     to the chat on screen.
+  - Voice state flow: idle → listening (cyan) → hearing (aqua, fast) → thinking (deep violet)
+    → speaking (emotion + amplitude) → listening. Terminal-typed messages route to the
+    terminal only (no orb bubble); voice, screenshot, and proactive messages route to both.
   - `orb_state` WS event: listening (cyan) / hearing (bright cyan) / thinking (violet) /
     speaking (emotion glow) / idle; renderer `<html data-orb-state>` + orb.css.
-  - Echo guard: server pauses STT when a spoken reply is broadcast (not when muted); renderer
-    sends playback_started/ended (audio.js tracker, also for the speechSynthesis fallback);
-    resume `resume_delay_ms` after ended, or after 2 s if playback never starts (clock held
-    while /tts is synthesizing that reply, since Fish can take >2 s).
+  - Echo guard: STT is paused during TTS and resumes 350 ms after `playback_ended`, or after
+    2 s if playback never starts. Renderer sends playback_started/ended (audio.js tracker,
+    also for the speechSynthesis fallback).
+  - Voice-turn Gemini errors: `max_output_tokens` is 1024; JSON parsing strips code fences
+    and slices the JSON object. Retry once for `invalid_json` / 5xx errors, but not 429s.
+    Error snippets (~120 chars) appear in the terminal and logs; inspect the `error` field in
+    `logs/requests.jsonl` for voice-turn failures. Terminal-typed error text is unchanged.
   - Unverified live: real mic + model (needs `stt/setup.ps1` and a manual F6 run).
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
