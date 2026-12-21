@@ -47,6 +47,7 @@ Read `logs/stt.log` (rewritten every time the orb opens). It shows the chosen mi
   muted. Pick the real mic with `[stt] device_name`. List devices with their live level:
   `stt\.venv\Scripts\python.exe stt\stt_service.py --list-devices`. MME names are cut at 31
   characters, so use a short substring (e.g. `"High Definition"`).
+- Each utterance logs `speech_start`, `speech_end`, `transcript: <n> chars` (never the text).
 - RMS moves when you talk but no `speech_start`: raise `silero_sensitivity` (e.g. 0.6).
 - `SileroVadError` / a torch.hub "trust this repository" line: `silero-vad` is missing from the
   venv. Re-run `stt\setup.ps1`.

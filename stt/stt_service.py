@@ -331,10 +331,12 @@ class Controller:
     def on_recording_start(self) -> None:
         self.recording = True
         self.drop_current = self.paused
+        log("speech_start")
         self.emit({"type": "speech_start"})
 
     def on_recording_stop(self) -> None:
         self.recording = False
+        log("speech_end")
         self.emit({"type": "speech_end"})
 
     def on_text(self, text: str) -> None:
