@@ -5,7 +5,7 @@ provider = "gemini"
 [model]
 default = "gemini-3.5-flash-lite"
 fallback = "gemini-3.1-flash-lite"
-thinking_level = "LOW"
+thinking_level = "MINIMAL"
 max_prompt_tokens = 15000
 
 [personality]
@@ -63,3 +63,12 @@ enabled = true
 [orb]
 theme = "midnight"
 muted = false
+
+[stt]
+enabled = true
+python = "stt/.venv/Scripts/python.exe"
+model = "base.en"
+language = "en"
+pause_while_speaking = true
+resume_delay_ms = 350
+silence_timeout_s = 0.6

@@ -269,7 +269,10 @@ class CompanionBrain:
         user_text: str,
         chat_id: str | None = None,
         image: tuple[bytes, str] | None = None,
+        input_source: str = "terminal",
     ) -> BrainResult:
+        """``input_source`` (terminal | voice | screenshot) only routes the reply's display in
+        the orb server; the prompt, schema and saved history are the same for every source."""
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")

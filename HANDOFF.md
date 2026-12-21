@@ -22,6 +22,26 @@ use this to orient, then read only files relevant to the next phase.
   sender only; screenshots are never requested from the terminal link. On orb close the
   terminal reloads the active chat from disk (+ recent buffer). F1 / F4 / Ctrl+N are
   refused while the orb is open (single writer).
+- Phase 6 — LOCAL STT + VOICE ROUTING + ORB STATES — DONE (feat/companion-orb-stt):
+  - `stt/stt_service.py` sidecar in its own Python 3.12 venv (`stt/setup.ps1`); RealtimeSTT
+    external-audio mode (`use_microphone=False`), sounddevice 16 kHz PCM16 → `feed_audio()`,
+    faster-whisper base.en CPU int8. JSON lines on stdout (ready / speech_start / speech_end /
+    transcript / error); stdin PAUSE / RESUME / QUIT; stdin EOF = quit. stdin is polled
+    (PeekNamedPipe), never a blocking read — RealtimeSTT spawns worker processes.
+  - `core/stt_sidecar.py` (SttSidecar) spawns it from the orb server; missing venv / crash =
+    warning on stderr, voice off, orb keeps working. Not started with `--fake`.
+  - Every reply/proactive payload has `input_source` (terminal|voice|screenshot|proactive),
+    `display` (terminal for terminal-typed, else both), `speak` (true). Orb shows no bubble for
+    display=terminal but still speaks. Voice: `voice_transcript` broadcast, terminal shows
+    `[voice] ...` then the reply. Terminal link sends `{type:"active_chat"}` so voice turns go
+    to the chat on screen.
+  - `orb_state` WS event: listening (cyan) / hearing (bright cyan) / thinking (violet) /
+    speaking (emotion glow) / idle; renderer `<html data-orb-state>` + orb.css.
+  - Echo guard: server pauses STT when a spoken reply is broadcast (not when muted); renderer
+    sends playback_started/ended (audio.js tracker, also for the speechSynthesis fallback);
+    resume `resume_delay_ms` after ended, or after 2 s if playback never starts (clock held
+    while /tts is synthesizing that reply, since Fish can take >2 s).
+  - Unverified live: real mic + model (needs `stt/setup.ps1` and a manual F6 run).
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ## Key decisions (do NOT re-litigate)
@@ -108,9 +128,8 @@ Manual visual verification: pending user check in live app.
 
 ## Deferred / future
 - Real vine_boom audio file (user supplies at assets/sfx/)
-- Future: click orb → listening pulse (colour A) → thinking (colour B) →
-  speaking (existing amplitude visuals). Phase 5 unlocks this naturally:
-  terminal send → orb shows "thinking" → reply → orb shows "speaking".
+- Voice states landed in Phase 6 (continuous listening, no click/wake word). Terminal-typed
+  messages still show no "thinking" state on the orb (by design: only voice does).
 
 ## Constraints (from AGENTS.md, still apply)
 - No real Gemini/Fish calls in tests; FakeProvider + mocked Fish in unit tests

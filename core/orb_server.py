@@ -18,13 +18,19 @@ WS messages, renderer -> server:
   ``last_interaction_ms`` is how long ago (ms) the user last moved the cursor or used the orb.
 - ``{"type": "screenshot", "id", "ok", "image_b64"?, "image_mime"?}`` answering ``request_screenshot``.
 - ``{"type": "settings_get"}`` / ``{"type": "settings_set", "theme"?, "muted"?}``.
+- ``{"type": "playback_started" | "playback_ended", "id"}`` around TTS playback (echo guard).
+- ``{"type": "active_chat", "chat_id"}`` from the terminal link: the chat voice turns go to.
 
 WS messages, server -> renderer:
 
 - ``{"type": "reply", "id", "reply", "emotion", "sfx", "mood", "source": "chat",
-  "request_id", "user_text", "has_image"}`` (broadcast to every client, so the terminal and
-  the orb both show every turn; ``request_id`` echoes the sender's, else null)
-- ``{"type": "proactive", "id", "reply", "emotion", "sfx", "mood", "source": "proactive"}`` (broadcast)
+  "request_id", "user_text", "has_image", "input_source", "display", "speak"}`` (broadcast to
+  every client, so the terminal and the orb both see every turn; ``request_id`` echoes the
+  sender's, else null)
+- ``{"type": "proactive", "id", "reply", "emotion", "sfx", "mood", "source": "proactive",
+  "input_source", "display", "speak"}`` (broadcast)
+- ``{"type": "voice_transcript", "text", "input_source": "voice"}`` (broadcast before a voice reply)
+- ``{"type": "orb_state", "state": "listening" | "hearing" | "thinking" | "speaking" | "idle"}``
 - ``{"type": "idle", "state": "awake" | "sleepy" | "asleep"}`` (broadcast on change)
 - ``{"type": "request_screenshot", "id"}`` (only when ``[idle] screen_checkin = true``)
 - ``{"type": "settings", "theme", "muted"}``
@@ -34,6 +40,18 @@ Proactive scheduler: every ``[idle] scheduler_interval_s`` the server ticks the 
 and, unless a chat is in flight, the orb is hovered/in use, or the last orb chat was less than
 ``[idle] quiet_after_s`` ago, asks ``IdleController.maybe_proactive(now, QuotaGuard)`` for a seed
 (that call enforces not-asleep, cooldown, the per-hour cap and the daily-quota reserve).
+
+Reply routing (every reply/proactive payload): ``input_source`` is ``terminal`` (typed in the
+terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button) or ``proactive``;
+``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble) and ``both``
+otherwise; ``speak`` is always true (the orb plays TTS unless muted).
+
+Voice (``[stt]``, sidecar in ``core/stt_sidecar.py``): ready -> listening, speech_start ->
+hearing, transcript -> thinking (a voice turn; ignored while a chat is in flight), reply ->
+speaking. Echo guard: STT is paused when a spoken reply is broadcast (unless muted), stays
+paused while the renderer reports playback, and resumes ``[stt] resume_delay_ms`` after
+``playback_ended``, or right away if playback has not started within
+``PLAYBACK_START_TIMEOUT_S`` (the clock is held while ``/tts`` is synthesizing that reply).
 
 Orphan watchdog: once a client has connected, the server sets ``orphaned`` when no client has
 been connected for ``[companion] orphan_timeout_s``. With ``--parent-pipe`` it also sets it when
@@ -86,6 +104,9 @@ CORS_PATHS = ("/tts/", "/status")
 ORB_THEMES = ("midnight", "mono", "amber")
 SCREENSHOT_TIMEOUT_S = 10.0
 WATCHDOG_POLL_S = 1.0
+PLAYBACK_START_TIMEOUT_S = 2.0
+ORB_STATES = ("listening", "hearing", "thinking", "speaking", "idle")
+INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive")
 
 
 def ready_line(port: int, token: str) -> str:
@@ -94,7 +115,9 @@ def ready_line(port: int, token: str) -> str:
 
 
 class Brain(Protocol):
-    async def companion_turn(self, user_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
+    async def companion_turn(
+        self, user_text: str, chat_id: str | None = None, image: Any = None, input_source: str = "terminal"
+    ) -> Any: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
 
 
@@ -104,6 +127,26 @@ class TTS(Protocol):
 
 class Quota(Protocol):
     def can_proactive(self, now: Any = None) -> bool: ...
+
+
+class Stt(Protocol):
+    """core.stt_sidecar.SttSidecar (or a test fake)."""
+
+    paused: bool
+
+    @property
+    def running(self) -> bool: ...
+
+    async def start(self, on_event: Callable[[dict[str, Any]], Any]) -> bool: ...
+    async def pause(self) -> bool: ...
+    async def resume(self) -> bool: ...
+    async def stop(self) -> None: ...
+
+
+def routing(input_source: str) -> dict[str, Any]:
+    """Reply visibility: terminal-typed turns stay in the terminal (the orb only speaks them)."""
+    source = input_source if input_source in INPUT_SOURCES else "terminal"
+    return {"input_source": source, "display": "terminal" if source == "terminal" else "both", "speak": True}
 
 
 def _short_error(exc: BaseException) -> str:
@@ -141,6 +184,8 @@ class OrbServer:
         clock: Callable[[], float] = time.time,
         config_path: Path | str | None = None,
         screenshot_timeout_s: float = SCREENSHOT_TIMEOUT_S,
+        stt: Stt | None = None,
+        playback_start_timeout_s: float = PLAYBACK_START_TIMEOUT_S,
     ) -> None:
         self.config = config
         self.brain = brain
@@ -172,6 +217,17 @@ class OrbServer:
         self.orphaned = asyncio.Event()
         self._ever_connected = False
         self._empty_since: float | None = None
+        # voice (STT sidecar) + orb state + echo guard
+        self.stt = stt
+        self.playback_start_timeout_s = playback_start_timeout_s
+        self._stt_ready = False
+        self.orb_state = "idle"
+        self._active_chat_id: str | None = None
+        self._speaking_id: str | None = None
+        self._playback_started = False
+        self._playback_timer: asyncio.Task[None] | None = None
+        self._resume_task: asyncio.Task[None] | None = None
+        self._voice_tasks: set[asyncio.Task[None]] = set()
 
     # ---------------------------------------------------------------- app
 
@@ -197,6 +253,8 @@ class OrbServer:
         await site.start()
         server = site._server  # noqa: SLF001
         self.port = server.sockets[0].getsockname()[1] if server and server.sockets else port
+        if self.stt is not None:
+            await self.stt.start(self.on_stt_event)
         if background:
             if self.idle is not None and self.quota is not None:
                 self._tasks.append(asyncio.create_task(self._scheduler_loop()))
@@ -205,6 +263,16 @@ class OrbServer:
         return int(self.port or 0)
 
     async def stop(self) -> None:
+        self._cancel_playback_timer()
+        for task in [self._resume_task, *self._voice_tasks]:
+            if task is not None:
+                task.cancel()
+        self._resume_task = None
+        if self.stt is not None:
+            try:
+                await self.stt.stop()
+            except Exception as exc:  # noqa: BLE001 - shutdown must finish
+                print(f"orb server: STT stop failed ({_short_error(exc)})", file=sys.stderr)
         tasks, self._tasks = self._tasks, []
         for task in tasks:
             task.cancel()
@@ -234,9 +302,9 @@ class OrbServer:
             self._audio.pop(old, None)
         return reply_id
 
-    def _event(self, result: Any, event_type: str = "reply") -> dict[str, Any]:
+    def _event(self, result: Any, event_type: str = "reply", input_source: str = "terminal") -> dict[str, Any]:
         reply_id = self._remember(result.reply)
-        return {
+        event = {
             "type": event_type,
             "id": reply_id,
             "reply": result.reply,
@@ -245,6 +313,8 @@ class OrbServer:
             "mood": result.mood,
             "source": result.source,
         }
+        event.update(routing(input_source))
+        return event
 
     async def _broadcast(self, event: dict[str, Any]) -> None:
         for ws in list(self._sockets):
@@ -296,6 +366,8 @@ class OrbServer:
         self._ever_connected = True
         self._empty_since = None
         tasks: set[asyncio.Task[None]] = set()
+        if self.orb_state != "idle":
+            await ws.send_json({"type": "orb_state", "state": self.orb_state})
         try:
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
@@ -317,6 +389,16 @@ class OrbServer:
                     continue
                 if kind == "settings_set":
                     await self._on_settings_set(ws, data)
+                    continue
+                if kind == "playback_started":
+                    await self.on_playback_started(data.get("id"))
+                    continue
+                if kind == "playback_ended":
+                    await self.on_playback_ended(data.get("id"))
+                    continue
+                if kind == "active_chat":
+                    chat_id = data.get("chat_id")
+                    self._active_chat_id = str(chat_id) if chat_id else None
                     continue
                 if kind != "chat":
                     await ws.send_json({"type": "error", "error": "unknown_type"})
@@ -346,22 +428,30 @@ class OrbServer:
                 await ws.send_json(_error_event(str(exc), data))
                 return
             text = str(data.get("text") or "")
+            from_terminal = ws in self._terminal_sockets
+            input_source = "terminal" if from_terminal else "screenshot"  # the orb only sends screenshots
+            chat_id = data.get("chat_id")
+            if from_terminal and chat_id:
+                self._active_chat_id = str(chat_id)
             try:
-                result = await self.brain.companion_turn(text, chat_id=data.get("chat_id"), image=image)
+                result = await self.brain.companion_turn(
+                    text, chat_id=chat_id, image=image, input_source=input_source
+                )
             except Exception as exc:  # noqa: BLE001
                 if not ws.closed:
                     await ws.send_json(_error_event(_short_error(exc), data))
                 return
             finally:
                 self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
-            event = self._event(result)
+            event = self._event(result, input_source=input_source)
             request_id = data.get("request_id")
             event["request_id"] = str(request_id) if request_id else None
             event["user_text"] = text
             event["has_image"] = image is not None
-            # Unified chat: every client sees every turn (the orb speaks a reply to a
-            # terminal message; the terminal shows a reply to an orb screenshot).
+            # Unified chat: every client gets every turn. ``display`` tells the orb whether
+            # to show a bubble (terminal-typed turns are only spoken there).
             await self._broadcast(event)
+        await self.after_reply(event)
 
     def _decode_image(self, data: dict[str, Any]) -> tuple[bytes, str] | None:
         b64 = data.get("image_b64")
@@ -385,6 +475,19 @@ class OrbServer:
         text = self._replies.get(reply_id)
         if text is None:
             return web.json_response({"error": "not_found"}, status=404)
+        audio = self._audio.get(reply_id)
+        if audio is None and reply_id == self._speaking_id and not self._playback_started:
+            # Synthesis can take longer than the playback-start timeout: hold the clock
+            # while it runs and restart it once the audio is handed over (or fails).
+            self._cancel_playback_timer()
+            try:
+                return await self._synthesize_response(request, reply_id, text)
+            finally:
+                if reply_id == self._speaking_id and not self._playback_started:
+                    self._arm_playback_timer()
+        return await self._synthesize_response(request, reply_id, text)
+
+    async def _synthesize_response(self, request: web.Request, reply_id: str, text: str) -> web.StreamResponse:
         audio = self._audio.get(reply_id)
         if audio is None:
             task = asyncio.create_task(self.tts.synthesize(text))
@@ -417,9 +520,164 @@ class OrbServer:
                 result = await self.brain.proactive_turn(seed)
             except Exception as exc:  # noqa: BLE001
                 return web.json_response({"type": "error", "error": _short_error(exc)}, status=502)
-        event = self._event(result, "proactive")
+        event = self._event(result, "proactive", input_source="proactive")
         await self._broadcast(event)
+        await self.after_reply(event)
         return web.json_response(event)
+
+    # ------------------------------------------------------ voice / orb state
+
+    def _mic_live(self) -> bool:
+        return self.stt is not None and self._stt_ready and self.stt.running
+
+    def _rest_state(self) -> str:
+        return "listening" if self._mic_live() else "idle"
+
+    async def set_orb_state(self, state: str) -> None:
+        if state not in ORB_STATES or state == self.orb_state:
+            return
+        self.orb_state = state
+        await self._broadcast({"type": "orb_state", "state": state})
+
+    def _renderer_connected(self) -> bool:
+        return any(not ws.closed for ws in self._sockets if ws not in self._terminal_sockets)
+
+    async def on_stt_event(self, event: dict[str, Any]) -> None:
+        """Called by the STT sidecar's reader for every stdout event (and ``exited``)."""
+        kind = event.get("type")
+        if kind == "ready":
+            self._stt_ready = True
+            if self._speaking_id is not None and self.config.stt.pause_while_speaking and not self.config.orb.muted:
+                await self.stt.pause()  # type: ignore[union-attr]  # came up mid-reply
+            elif self.orb_state == "idle":
+                await self.set_orb_state("listening")
+        elif kind == "speech_start":
+            if not self._busy.locked() and self.orb_state == "listening":
+                await self.set_orb_state("hearing")
+        elif kind == "transcript":
+            text = str(event.get("text") or "").strip()
+            if not text:
+                if self.orb_state == "hearing":
+                    await self.set_orb_state(self._rest_state())
+                return
+            task = asyncio.create_task(self.voice_turn(text))
+            self._voice_tasks.add(task)
+            task.add_done_callback(self._voice_tasks.discard)
+            await asyncio.sleep(0)  # let it take the busy lock before the next event
+        elif kind == "error":
+            print(f"orb server: STT error ({event.get('error')})", file=sys.stderr)
+        elif kind == "exited":
+            self._stt_ready = False
+            if self.orb_state in ("listening", "hearing"):
+                await self.set_orb_state("idle")
+
+    async def voice_turn(self, text: str) -> dict[str, Any] | None:
+        """One spoken turn into the active chat. Returns the broadcast reply, or None."""
+        if self._busy.locked():
+            print("orb server: ignoring a voice transcript while a chat is in flight", file=sys.stderr)
+            if self.orb_state == "hearing":
+                await self.set_orb_state(self._rest_state())
+            return None
+        async with self._busy:
+            now = self.clock()
+            self._last_chat_at = now
+            self._last_interaction = max(self._last_interaction, now)
+            await self.set_orb_state("thinking")
+            await self._broadcast({"type": "voice_transcript", "text": text, "input_source": "voice"})
+            try:
+                result = await self.brain.companion_turn(text, chat_id=self._active_chat_id, input_source="voice")
+            except Exception as exc:  # noqa: BLE001
+                # A spoken turn has no sender socket: everyone hears about the failure.
+                await self._broadcast({"type": "error", "error": _short_error(exc), "input_source": "voice"})
+                await self.set_orb_state(self._rest_state())
+                return None
+            finally:
+                self._last_chat_at = self.clock()
+            event = self._event(result, input_source="voice")
+            event.update({"request_id": None, "user_text": text, "has_image": False})
+            await self._broadcast(event)
+        await self.after_reply(event)
+        return event
+
+    async def after_reply(self, event: dict[str, Any]) -> None:
+        """A reply was broadcast: if the orb will speak it, go half-duplex (echo guard)."""
+        speaks = bool(event.get("speak")) and not self.config.orb.muted and self._renderer_connected()
+        if not speaks:
+            if self.orb_state in ("hearing", "thinking"):
+                await self.set_orb_state(self._rest_state())
+            return
+        if self._resume_task is not None:
+            self._resume_task.cancel()
+            self._resume_task = None
+        self._speaking_id = str(event.get("id") or "") or None
+        self._playback_started = False
+        if self._mic_live() and self.config.stt.pause_while_speaking and not self.stt.paused:  # type: ignore[union-attr]
+            await self.stt.pause()  # type: ignore[union-attr]
+        await self.set_orb_state("speaking")
+        self._arm_playback_timer()
+
+    def _cancel_playback_timer(self) -> None:
+        timer, self._playback_timer = self._playback_timer, None
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
+
+    def _arm_playback_timer(self) -> None:
+        self._cancel_playback_timer()
+        reply_id = self._speaking_id
+
+        async def expire() -> None:
+            await asyncio.sleep(self.playback_start_timeout_s)
+            if self._speaking_id == reply_id and not self._playback_started:
+                print("orb server: playback did not start, resuming the mic", file=sys.stderr)
+                await self._end_speaking()
+
+        self._playback_timer = asyncio.create_task(expire())
+
+    def _stale_playback(self, reply_id: Any) -> bool:
+        return bool(reply_id) and self._speaking_id is not None and str(reply_id) != self._speaking_id
+
+    async def on_playback_started(self, reply_id: Any = None) -> None:
+        if self._stale_playback(reply_id):
+            return
+        if self._speaking_id is None and reply_id:
+            self._speaking_id = str(reply_id)  # audio we did not expect (e.g. a replay)
+        self._playback_started = True
+        self._cancel_playback_timer()
+        if self._resume_task is not None:
+            self._resume_task.cancel()
+            self._resume_task = None
+        if (
+            self._mic_live()
+            and self.config.stt.pause_while_speaking
+            and not self.config.orb.muted
+            and not self.stt.paused  # type: ignore[union-attr]
+        ):
+            await self.stt.pause()  # type: ignore[union-attr]
+        await self.set_orb_state("speaking")
+
+    async def on_playback_ended(self, reply_id: Any = None) -> None:
+        if self._stale_playback(reply_id) or self._speaking_id is None:
+            return
+        self._cancel_playback_timer()
+        if self._resume_task is not None:
+            self._resume_task.cancel()
+        delay = max(0.0, self.config.stt.resume_delay_ms / 1000.0)
+        speaking_id = self._speaking_id
+
+        async def resume_later() -> None:
+            await asyncio.sleep(delay)
+            if self._speaking_id == speaking_id:
+                await self._end_speaking()
+
+        self._resume_task = asyncio.create_task(resume_later())
+
+    async def _end_speaking(self) -> None:
+        self._speaking_id = None
+        self._playback_started = False
+        self._cancel_playback_timer()
+        if self.stt is not None and self.stt.paused and self.stt.running:
+            await self.stt.resume()
+        await self.set_orb_state(self._rest_state())
 
     # ------------------------------------------------------- activity / idle
 
@@ -442,7 +700,7 @@ class OrbServer:
 
     def _proactive_blocked(self, now: float) -> bool:
         """The user is mid-conversation or about to interact: do not interrupt."""
-        if self._busy.locked() or self._hovered:
+        if self._busy.locked() or self._hovered or self.orb_state == "hearing":
             return True
         last_chat = self._last_chat_at
         return last_chat is not None and now - last_chat < self.config.idle.quiet_after_s
@@ -470,8 +728,9 @@ class OrbServer:
             except Exception as exc:  # noqa: BLE001
                 print(f"orb server: proactive turn failed ({_short_error(exc)})", file=sys.stderr)
                 return None
-        event = self._event(result, "proactive")
+        event = self._event(result, "proactive", input_source="proactive")
         await self._broadcast(event)
+        await self.after_reply(event)
         return event
 
     async def _scheduler_loop(self) -> None:
@@ -663,8 +922,13 @@ async def _serve(args: argparse.Namespace) -> None:  # pragma: no cover - exerci
         candidates = idle.available_seeds()
         return idle.rng.choice(candidates).text if candidates else DEFAULT_PROACTIVE_SEED
 
+    stt = None
+    if config.stt.enabled and not args.fake:
+        from core.stt_sidecar import SttSidecar
+
+        stt = SttSidecar(config)
     server = OrbServer(
-        config, brain, tts, seed_source=seed, idle=idle, quota=QuotaGuard(config), config_path=args.config
+        config, brain, tts, seed_source=seed, idle=idle, quota=QuotaGuard(config), config_path=args.config, stt=stt
     )
     port = await server.start(args.port)
     if args.parent_pipe:

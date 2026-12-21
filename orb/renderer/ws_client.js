@@ -7,8 +7,11 @@
 //         {type: "activity", last_interaction_ms, cursor_speed, orb_hovered}   (idle_feed.js)
 //         {type: "screenshot", id, ok, image_b64?, image_mime?}                (answers request_screenshot)
 //         {type: "settings_get"} | {type: "settings_set", theme?, muted?}
-//   recv  {type: "reply", id, reply, emotion, sfx, mood, source}
-//         {type: "proactive", id, reply, emotion, sfx, mood, source: "proactive"}
+//         {type: "playback_started" | "playback_ended", id}                    (audio.js, echo guard)
+//   recv  {type: "reply", id, reply, emotion, sfx, mood, source, input_source, display, speak}
+//         {type: "proactive", id, reply, emotion, sfx, mood, source: "proactive", input_source, display, speak}
+//         {type: "orb_state", state: "listening"|"hearing"|"thinking"|"speaking"|"idle"}
+//         {type: "voice_transcript", text, input_source: "voice"}  (the terminal shows it; the orb does not)
 //         {type: "idle", state} | {type: "request_screenshot", id} | {type: "settings", theme, muted}
 //         {type: "error", error}
 //
@@ -183,6 +186,11 @@
       case "idle":
         UI.setSleep(msg.state);
         return undefined;
+      case "orb_state":
+        if (UI.setOrbState) UI.setOrbState(msg.state);
+        return undefined;
+      case "voice_transcript":
+        return undefined; // shown in the terminal; the orb answers with its reply
       case "settings":
         UI.setTheme(msg.theme);
         UI.setMuted(Boolean(msg.muted), { persist: false });
@@ -287,7 +295,13 @@
     });
 
     // TTS player gets the same server + token.
-    if (window.OrbAudio) window.OrbAudio.init({ base, token: cfg.token });
+    if (window.OrbAudio) {
+      window.OrbAudio.init({
+        base,
+        token: cfg.token,
+        notify: (type, id) => client.send({ type, id }), // playback_started / playback_ended
+      });
+    }
 
     // D: dev overlay with live quota + mood from GET /status.
     let statusTimer = null;

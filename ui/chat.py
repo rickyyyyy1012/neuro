@@ -555,6 +555,7 @@ class ChatApp(App[None]):
                 else:
                     self._orb_link = link
                     reader = asyncio.create_task(self._read_orb_link(link))
+                    await self._announce_active_chat(link)
                 try:
                     await electron.wait()
                 finally:
@@ -594,6 +595,16 @@ class ChatApp(App[None]):
         self._set_streaming(True)  # "Thinking…" spinner until the reply arrives over the WS
         self._send_via_orb(link, text, request_id)
 
+    async def _announce_active_chat(self, link: Any) -> None:
+        """Spoken (STT) turns land in the chat the terminal is showing."""
+        announce = getattr(link, "set_active_chat", None)
+        if announce is None:
+            return
+        try:
+            await announce(self.chat_id)
+        except Exception:  # noqa: BLE001 - voice falls back to the Companion chat
+            pass
+
     @work(group="orb-send")
     async def _send_via_orb(self, link: Any, text: str, request_id: str) -> None:
         try:
@@ -630,9 +641,20 @@ class ChatApp(App[None]):
         kind = event.get("type")
         if kind == "error":
             request_id = event.get("request_id")
+            code = str(event.get("error") or "error")
             if request_id and request_id == self._orb_pending:
-                code = str(event.get("error") or "error")
                 self._orb_request_failed(request_id, ORB_ERROR_TEXT.get(code, f"Orb error: {code}"))
+            elif event.get("input_source") == "voice":
+                self._add_entry("error", f"Voice turn failed: {ORB_ERROR_TEXT.get(code, code)}")
+            return
+        if kind == "voice_transcript":
+            # A spoken turn: show what was heard; the reply follows as a normal "reply".
+            heard = str(event.get("text") or "").strip()
+            if heard:
+                user_text = f"[voice] {heard}"
+                self._add_entry("user", user_text)
+                self.messages.append({"role": "user", "content": user_text})
+                self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
             return
         if kind not in ("reply", "proactive"):
             return
@@ -641,6 +663,8 @@ class ChatApp(App[None]):
         if kind == "reply" and request_id and request_id == self._orb_pending:
             self._orb_pending = None
             self._set_streaming(False)
+        elif kind == "reply" and event.get("input_source") == "voice":
+            pass  # the transcript was already shown from "voice_transcript"
         elif kind == "reply":
             # A turn the orb started (the screenshot button): show what was sent too.
             user_text = str(event.get("user_text") or "")

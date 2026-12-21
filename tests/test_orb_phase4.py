@@ -114,8 +114,11 @@ async def test_scheduler_fires_proactive_with_distinct_event_shape(tmp_path: Pat
             clock.t += 10
             event = await server.scheduler_tick()
             assert event is not None
-            assert set(event) == {"type", "id", "reply", "emotion", "sfx", "mood", "source"}
+            assert set(event) == {
+                "type", "id", "reply", "emotion", "sfx", "mood", "source", "input_source", "display", "speak"
+            }
             assert event["type"] == "proactive" and event["source"] == "proactive"
+            assert (event["input_source"], event["display"], event["speak"]) == ("proactive", "both", True)
             assert (await _recv_type(ws, "idle"))["state"] == "awake"
             assert await _recv_type(ws, "proactive") == event
         assert brain.calls[0][0] == "proactive" and brain.calls[0][2] is None
