@@ -48,6 +48,15 @@ use this to orient, then read only files relevant to the next phase.
 - Telemetry log_request has optional source field ("chat" | "proactive")
 - Orb wake-up: F6 in terminal
 
+## Gotcha — thinking_level vs max_output_tokens
+At `[model] thinking_level = MINIMAL`, `max_output_tokens=512` is fine.
+At MEDIUM/HIGH, thinking tokens count against the same budget and the JSON
+truncates, causing `invalid_json` errors (symptom: "Orb error: GeminiError" on
+chat/proactive; about half of requests fail). If you raise `thinking_level`
+(especially in the orb, where there's no streaming retry), also raise
+`[companion] max_output_tokens` proportionally (e.g. 1024 at MEDIUM, 2048 at
+HIGH), or leave thinking at MINIMAL for the orb path.
+
 ## Phase 4 decisions (do NOT re-litigate)
 - Proactive event is its own WS type "proactive" (also from /proactive/test)
 - Proactive gate: chat in flight / orb hovered or in use / last orb chat < [idle]
