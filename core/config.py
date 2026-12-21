@@ -122,6 +122,8 @@ class SttSection:
     pause_while_speaking: bool = True
     resume_delay_ms: int = 350
     silence_timeout_s: float = 0.6
+    device_name: str = ""  # input device name substring; "" = the Windows default input
+    silero_sensitivity: float = 0.4  # RealtimeSTT VAD, 0..1, higher = triggers more easily
 
 
 @dataclass(slots=True)
@@ -217,6 +219,8 @@ class AppConfig:
                 "pause_while_speaking": self.stt.pause_while_speaking,
                 "resume_delay_ms": self.stt.resume_delay_ms,
                 "silence_timeout_s": self.stt.silence_timeout_s,
+                "device_name": self.stt.device_name,
+                "silero_sensitivity": self.stt.silero_sensitivity,
             },
         }
 
@@ -320,6 +324,8 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             pause_while_speaking=bool(stt_raw.get("pause_while_speaking", True)),
             resume_delay_ms=int(stt_raw.get("resume_delay_ms", 350)),
             silence_timeout_s=float(stt_raw.get("silence_timeout_s", 0.6)),
+            device_name=str(stt_raw.get("device_name", "")),
+            silero_sensitivity=float(stt_raw.get("silero_sensitivity", 0.4)),
         ),
     )
 

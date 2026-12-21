@@ -111,12 +111,18 @@ test("state styles: listening/hearing cyan pulse, thinking violet slow pulse", (
   for (const r of [listen, hear, think]) assert.match(r, /infinite/);
 });
 
-test("state colours come from the existing emotion palette", () => {
-  const rgb = (s) => /rgba\((\d+), (\d+), (\d+)/.exec(s).slice(1).join(",");
-  const varRgb = (name) => rgb(new RegExp(`--${name}: (rgba\\([^)]*\\))`).exec(css)[1]);
-  assert.equal(varRgb("state-listening"), rgb(Emotions.glowColor("surprised")));
-  assert.equal(varRgb("state-hearing"), rgb(Emotions.glowColor("surprised")));
-  assert.equal(varRgb("state-thinking"), rgb(Emotions.glowColor("smug")));
+test("listening/hearing use the palette cyan; thinking matches no emotion glow", () => {
+  const rgbOf = (s) => /rgba\((\d+), (\d+), (\d+)/.exec(s).slice(1).map(Number);
+  const varRgb = (name) => rgbOf(new RegExp(`--${name}: (rgba\\([^)]*\\))`).exec(css)[1]);
+  assert.deepEqual(varRgb("state-listening"), rgbOf(Emotions.glowColor("surprised")));
+  assert.deepEqual(varRgb("state-hearing"), rgbOf(Emotions.glowColor("surprised")));
+  // Regression: thinking equalled the smug glow, so a speaking orb read as "thinking".
+  const think = varRgb("state-thinking");
+  for (const name of Emotions.NAMES) {
+    const e = rgbOf(Emotions.glowColor(name));
+    const dist = Math.hypot(think[0] - e[0], think[1] - e[1], think[2] - e[2]);
+    assert.ok(dist >= 60, `thinking colour too close to the ${name} glow (${dist.toFixed(0)})`);
+  }
 });
 
 test("speaking and idle keep the emotion glow (no override); proactive pulse survives states", () => {

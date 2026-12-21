@@ -277,11 +277,13 @@ button:focus-visible {
 
 /* <html data-orb-state>: listening (cyan pulse), hearing (brighter cyan pulse), thinking
    (violet slow pulse), speaking (the emotion glow + audio amplitude, unchanged), idle.
-   Colours come from the existing emotion palette (surprised cyan, smug violet). */
+   Listening/hearing reuse the cyan of the palette. Thinking is a deep violet that no emotion
+   glow uses: it used to equal the "smug" glow, so a spoken reply with a smug/thinking emotion
+   (state "speaking") looked like "thinking". */
 :root {
   --state-listening: rgba(140, 245, 255, 0.7);
   --state-hearing: rgba(140, 245, 255, 0.95);
-  --state-thinking: rgba(205, 170, 255, 0.85);
+  --state-thinking: rgba(150, 95, 255, 0.9);
 }
 :root[data-orb-state="listening"] #glow {
   --glow-color: var(--state-listening);

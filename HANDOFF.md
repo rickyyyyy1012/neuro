@@ -41,7 +41,17 @@ use this to orient, then read only files relevant to the next phase.
     sends playback_started/ended (audio.js tracker, also for the speechSynthesis fallback);
     resume `resume_delay_ms` after ended, or after 2 s if playback never starts (clock held
     while /tts is synthesizing that reply, since Fish can take >2 s).
-  - Unverified live: real mic + model (needs `stt/setup.ps1` and a manual F6 run).
+  - Fix (STT silent): (1) venv lacked `silero-vad` -> RealtimeSTT fell back to torch.hub, whose
+    "trust repo? (y/N)" prompt read the sidecar's stdin pipe, ate the first PAUSE and crashed
+    (SileroVadError, never `ready`). Now in requirements.txt, and the sidecar swaps sys.stdin
+    for devnull (commands use the saved pipe). (2) Windows default input here is the Oculus
+    virtual mic (digital silence); `[stt] device_name` picks the mic (user: "High Definition").
+    Sidecar stderr -> logs/stt.log: mic device, first feed, RMS every 5 s, silence warning.
+    Verified: real recorder fed SAPI speech -> speech_start/end + correct transcript.
+  - Fix (violet on typed chats): the server never sent `thinking` for terminal chats; the
+    `--state-thinking` colour equalled the smug emotion glow shown while `speaking`. Thinking
+    is now a deep violet (150,95,255) no emotion uses.
+  - Unverified live: talking into the real mic with the orb open (F6).
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ## Key decisions (do NOT re-litigate)

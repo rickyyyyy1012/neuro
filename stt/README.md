@@ -32,7 +32,22 @@ language = "en"
 pause_while_speaking = true               # half-duplex: mic off while the orb talks
 resume_delay_ms = 350                     # mic back on this long after playback ends
 silence_timeout_s = 0.6                   # silence that ends an utterance
+device_name = ""                          # input device name substring; "" = Windows default
+silero_sensitivity = 0.4                  # VAD 0..1, higher triggers more easily
 ```
+
+## Troubleshooting: nothing is transcribed
+
+Read `logs/stt.log` (rewritten every time the orb opens). It shows the chosen mic, a
+`feed_audio called` line, and `RMS=... peak=...` every 5 s.
+
+- `WARNING mic delivers digital silence`: the device is virtual (Oculus, VB-Cable, Steam) or
+  muted. Pick the real mic with `[stt] device_name`. List devices with their live level:
+  `stt\.venv\Scripts\python.exe stt\stt_service.py --list-devices`. MME names are cut at 31
+  characters, so use a short substring (e.g. `"High Definition"`).
+- RMS moves when you talk but no `speech_start`: raise `silero_sensitivity` (e.g. 0.6).
+- `SileroVadError` / a torch.hub "trust this repository" line: `silero-vad` is missing from the
+  venv. Re-run `stt\setup.ps1`.
 
 ## Protocol
 

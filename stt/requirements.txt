@@ -2,5 +2,8 @@
 # Install with stt/setup.ps1. Everything runs offline after the first model download.
 RealtimeSTT>=0.3
 faster-whisper>=1.0
+# Bundles the Silero VAD ONNX model. Without it RealtimeSTT falls back to torch.hub, which
+# prompts "trust this repository? (y/N)" on stdin (our command pipe) and crashes.
+silero-vad>=6.0
 sounddevice>=0.4.6
 numpy

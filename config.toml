@@ -72,3 +72,5 @@ language = "en"
 pause_while_speaking = true
 resume_delay_ms = 350
 silence_timeout_s = 0.6
+device_name = "High Definition"
+silero_sensitivity = 0.4
