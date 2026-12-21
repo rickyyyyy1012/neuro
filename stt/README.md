@@ -41,6 +41,8 @@ silero_sensitivity = 0.4                  # VAD 0..1, higher triggers more easil
 Read `logs/stt.log` (rewritten every time the orb opens). It shows the chosen mic, a
 `feed_audio called` line, and `RMS=... peak=...` every 5 s.
 
+- `warming up model...` then `ready in <n> ms (imports, model, warm-up, mic)`: the mic is closed
+  until `ready`, so anything said before that line is not heard.
 - `WARNING mic delivers digital silence`: the device is virtual (Oculus, VB-Cable, Steam) or
   muted. Pick the real mic with `[stt] device_name`. List devices with their live level:
   `stt\.venv\Scripts\python.exe stt\stt_service.py --list-devices`. MME names are cut at 31
@@ -55,11 +57,11 @@ stdout, one JSON object per line (logs go to stderr only):
 
 | event | meaning |
 | --- | --- |
-| `{"type":"ready"}` | model loaded, mic open |
+| `{"type":"ready"}` | model loaded, recorder armed, mic open |
 | `{"type":"speech_start"}` | voice activity began |
 | `{"type":"speech_end"}` | utterance ended (silence) |
 | `{"type":"transcript","text":"..."}` | final text; `""` = nothing usable (or cut by PAUSE) |
-| `{"type":"error","error":"..."}` | e.g. `mic_unavailable:...`, `missing_dependency:...` |
+| `{"type":"error","error":"..."}` | e.g. `mic_unavailable:...`, `missing_dependency:...`, `warmup_failed` |
 
 stdin commands, one per line: `PAUSE`, `RESUME`, `QUIT`. stdin EOF = `QUIT`, so the sidecar
 exits when the orb server dies. While paused, no mic audio reaches the recorder.

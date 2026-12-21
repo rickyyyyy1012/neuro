@@ -279,7 +279,7 @@ button:focus-visible {
    --state-rgb   state colour       --state-tint  body tint alpha
    --state-halo  big halo opacity   --state-ring  rim ring alpha
    --state-scale pulse scale        --state-dim   emotion-glow multiplier (idle dims it)
-   idle = dim neutral, listening = cyan, hearing = hotter cyan, thinking = deep violet,
+   idle = listening = very dim neutral, hearing = soft cyan, thinking = soft deep violet,
    speaking = the emotion glow + amplitude, unchanged. */
 :root {
   --state-rgb: 225, 228, 236;
@@ -287,7 +287,7 @@ button:focus-visible {
   --state-halo: 0;
   --state-ring: 0;
   --state-scale: 1;
-  --state-dim: 0.45;
+  --state-dim: 0.35;
 }
 
 /* Big halo behind the orb: ~2.5x the emotion glow's visible radius (the 320 px window
@@ -309,9 +309,16 @@ button:focus-visible {
   pointer-events: none;
 }
 
-/* The emotion glow is dimmed at idle and replaced by the state halo while listening /
+/* The emotion glow is dimmed at rest (idle / listening) and replaced by the state halo while
    hearing / thinking; speaking leaves it at full strength. */
 #glow { scale: 1; }
+/* At rest the glow is neutral, so the last reply's emotion colour does not linger. */
+:root[data-orb-state="idle"] #glow,
+:root[data-orb-state="listening"] #glow {
+  --glow-color: rgba(225, 228, 236, 0.85);
+  background: radial-gradient(circle, var(--glow-color) 0%, rgba(225, 228, 236, 0.28) 34%, transparent 64%);
+  transition: --glow-color 300ms ease;
+}
 :root[data-orb-state] #glow {
   opacity: calc(var(--state-dim) * var(--glow-mult) * (0.42 + var(--breath) * 2 + var(--amp) * 0.55));
 }

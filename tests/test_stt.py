@@ -6,12 +6,18 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import math
 import os
 from pathlib import Path
+import queue
+import re
+import struct
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
+import wave
 
 import aiohttp
 import pytest
@@ -141,6 +147,161 @@ def test_fake_sidecar_exits_on_stdin_eof() -> None:
     proc = _run_fake(b"")  # stdin closed immediately, like a dead orb server
     assert proc.returncode == 0
     assert proc.stdout.decode().splitlines() == ['{"type": "ready"}']
+
+
+# ================================================================ sidecar warm-up (fake recorder)
+
+
+class FakeRecorder:
+    """RealtimeSTT stand-in with its start-up traps: the constructor blocks while the model
+    loads, and speech is only noticed once ``text()`` (on another thread) has armed the VAD.
+    Loud chunks are speech; the first quiet chunk after speech ends the utterance."""
+
+    def __init__(self, order: list[str], controller: Any, *, arm_delay_s: float = 0.1, drains: bool = True) -> None:
+        time.sleep(0.02)
+        order.append("model loaded")
+        self.order = order
+        self.controller = controller
+        self.arm_delay_s = arm_delay_s
+        self.drains = drains
+        self.start_recording_on_voice_activity = False
+        self.recording = False
+        self.chunks: list[bytes] = []
+        self.done: queue.Queue[str] = queue.Queue()
+        self.closed = threading.Event()
+
+    def text(self) -> str:
+        if not self.start_recording_on_voice_activity:
+            time.sleep(self.arm_delay_s)
+            self.order.append("armed")
+            self.start_recording_on_voice_activity = True
+        while not self.closed.is_set():
+            try:
+                return self.done.get(timeout=0.01)
+            except queue.Empty:
+                pass
+        return ""
+
+    def feed_audio(self, chunk: bytes, original_sample_rate: int) -> None:
+        assert original_sample_rate == svc.SAMPLE_RATE
+        self.chunks.append(chunk)
+        loud = svc.pcm16_level(chunk)[1] > 1000
+        if loud and not self.recording and self.start_recording_on_voice_activity:
+            self.recording = True
+            self.controller.on_recording_start()
+        elif self.recording and not loud:
+            self.recording = False
+            self.controller.on_recording_stop()
+            self.done.put("hello there")
+
+    def drain_audio_input(self, timeout: float) -> bool:
+        self.order.append("drained")
+        return self.drains
+
+    def shutdown(self) -> None:
+        self.closed.set()
+
+
+class FakeMic:
+    def stop(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+def _speech_wav(path: Path) -> list[bytes]:
+    """0.5 s of a loud tone + 0.2 s of silence, written and read back as 16 kHz mono blocks."""
+    tone = [int(12000 * math.sin(2 * math.pi * 220 * i / 16000)) for i in range(8000)] + [0] * 3200
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(struct.pack(f"<{len(tone)}h", *tone))
+    with wave.open(str(path), "rb") as w:
+        pcm = w.readframes(w.getnframes())
+    size = svc.BLOCK_FRAMES * 2
+    return [pcm[i:i + size] for i in range(0, len(pcm), size)]
+
+
+def test_first_utterance_right_after_ready_is_transcribed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order: list[str] = []
+    events: list[dict[str, Any]] = []
+    speech = _speech_wav(tmp_path / "speech.wav")
+    recorders: list[FakeRecorder] = []
+
+    def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+        order.append(event["type"])
+        if event["type"] == "ready":  # speak at once, with no grace period
+            for chunk in speech:
+                assert controller.on_audio(chunk) is True
+        elif event["type"] == "transcript":
+            controller.command("QUIT")
+
+    controller = svc.Controller(emit)
+
+    def make() -> FakeRecorder:
+        recorders.append(FakeRecorder(order, controller))
+        return recorders[0]
+
+    def open_mic() -> FakeMic:
+        order.append("mic open")
+        return FakeMic()
+
+    guard = threading.Timer(10, controller.stopping.set)  # a dropped utterance fails, not hangs
+    guard.start()
+    try:
+        assert svc.run_recorder(controller, make, open_mic) == 0
+    finally:
+        guard.cancel()
+
+    assert events == [
+        {"type": "ready"},
+        {"type": "speech_start"},
+        {"type": "speech_end"},
+        {"type": "transcript", "text": "hello there"},
+    ]
+    assert order[:5] == ["model loaded", "armed", "drained", "mic open", "ready"]
+    # ~2 s of silence went through the live feed path, in live-sized blocks, before the speech
+    warm = recorders[0].chunks[: -len(speech)]
+    assert set(warm) == {bytes(svc.BLOCK_FRAMES * 2)}
+    assert 2.0 <= len(warm) * svc.BLOCK_FRAMES / svc.SAMPLE_RATE < 2.1
+    err = capsys.readouterr().err
+    assert re.search(r"stt: ready in \d+ ms \(imports \d+, model \d+, warm-up \d+, mic \d+\)", err)
+    assert "hello there" not in err  # transcripts are never logged
+
+
+@pytest.mark.parametrize("kwargs", [{"arm_delay_s": 1.0}, {"drains": False}])
+def test_no_ready_when_the_recorder_never_warms_up(kwargs: dict[str, Any]) -> None:
+    order: list[str] = []
+    events: list[dict[str, Any]] = []
+    controller = svc.Controller(events.append)
+
+    def open_mic() -> FakeMic:
+        raise AssertionError("the mic must stay closed")
+
+    code = svc.run_recorder(
+        controller, lambda: FakeRecorder(order, controller, **kwargs), open_mic, warmup_timeout_s=0.3
+    )
+    assert code == 5
+    assert events == [{"type": "error", "error": "warmup_failed"}]
+
+
+def test_quit_during_warm_up_never_opens_the_mic() -> None:
+    order: list[str] = []
+    events: list[dict[str, Any]] = []
+    controller = svc.Controller(events.append)
+
+    def make() -> FakeRecorder:
+        controller.command("QUIT")
+        return FakeRecorder(order, controller)
+
+    def open_mic() -> FakeMic:
+        raise AssertionError("the mic must stay closed")
+
+    assert svc.run_recorder(controller, make, open_mic) == 0
+    assert events == []
 
 
 # ================================================================ SttSidecar (mocked subprocess)

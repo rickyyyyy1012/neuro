@@ -1,10 +1,10 @@
 // Voice-state visuals (STT): palette, pulse shape and per-frame values. Pure (UMD) so the
 // numbers are unit-tested in node; orb.js applies them as CSS variables + the eye-glow colour.
 //
-//   idle       dim neutral off-white, no pulse (the baseline; also the sidecar-down fallback)
-//   listening  bright cyan: tinted body, big halo, rim ring, gentle pulse 1.00 -> 1.10 / 1.2 s
-//   hearing    hotter cyan: stronger tint/halo/ring, fast pulse 1.00 -> 1.16 / 0.7 s
-//   thinking   deep violet: tinted body, big halo, slow strong pulse 1.00 -> 1.08 / 1.6 s
+//   idle       very dim neutral off-white, no pulse (the baseline; also the sidecar-down fallback)
+//   listening  the same record as idle: the orb stays quiet until you actually speak
+//   hearing    soft cyan: tinted body, halo, rim ring, gentle pulse 1.00 -> 1.06 / 1.0 s
+//   thinking   soft deep violet: tinted body, halo, slow gentle pulse 1.00 -> 1.05 / 2.2 s
 //   speaking   no state visuals: the emotion glow + audio amplitude apply unchanged
 (function (root, factory) {
   const api = factory();
@@ -18,11 +18,12 @@
   // rgb: state colour. tint: body overlay alpha. halo: big halo opacity. ring: rim alpha.
   // eye: how far the eye glow moves toward the state colour (0..1). dim: multiplier on the
   // emotion glow (#glow). pulse: [peak scale, period ms] or null.
+  const REST = { rgb: [225, 228, 236], tint: 0, halo: 0, ring: 0, eye: 0, dim: 0.35, pulse: null };
   const VISUALS = {
-    idle: { rgb: [225, 228, 236], tint: 0, halo: 0, ring: 0, eye: 0, dim: 0.45, pulse: null },
-    listening: { rgb: [0, 200, 255], tint: 0.5, halo: 0.82, ring: 0.7, eye: 0.85, dim: 0, pulse: [1.1, 1200] },
-    hearing: { rgb: [30, 255, 245], tint: 0.9, halo: 1, ring: 1, eye: 1, dim: 0, pulse: [1.16, 700] },
-    thinking: { rgb: [130, 40, 255], tint: 0.62, halo: 0.88, ring: 0, eye: 0.9, dim: 0, pulse: [1.08, 1600] },
+    idle: REST,
+    listening: REST,
+    hearing: { rgb: [58, 176, 200], tint: 0.62, halo: 0.72, ring: 0.6, eye: 0.7, dim: 0, pulse: [1.06, 1000] },
+    thinking: { rgb: [112, 62, 196], tint: 0.6, halo: 0.68, ring: 0, eye: 0.7, dim: 0, pulse: [1.05, 2200] },
     speaking: { rgb: [225, 228, 236], tint: 0, halo: 0, ring: 0, eye: 0, dim: 1, pulse: null },
   };
 

@@ -1,6 +1,7 @@
 // Offscreen capture of the voice-state visuals (manual visual check, not run by `npm test`).
-// Renders the real renderer in a hidden window, sets each orb state with the pulse frozen at
-// its peak and at mid-pulse, and stitches everything into one comparison sheet on a dark and a
+// Renders the real renderer in a hidden window, walks one voice turn (idle / listening, dim ->
+// hearing, cyan -> thinking, violet -> speaking, emotion -> listening, dim again) with the pulse
+// frozen at its peak and at mid-pulse, and stitches everything into one comparison sheet on a dark and a
 // light background. Usage (cwd = orb/): electron e2e/state_capture.js <OUT_DIR>
 "use strict";
 
@@ -19,14 +20,14 @@ for (const ch of ["set-over", "drag-start", "move", "drag-end", "resize", "reset
 // [label, state, pulse level, emotion, amp]
 const CASES = [
   ["idle", "idle", 0, "neutral", 0],
-  ["listening (peak)", "listening", 1, "neutral", 0],
-  ["listening (mid)", "listening", 0.5, "neutral", 0],
+  ["listening (= idle)", "listening", 1, "neutral", 0],
   ["hearing (peak)", "hearing", 1, "neutral", 0],
   ["hearing (mid)", "hearing", 0.5, "neutral", 0],
   ["thinking (peak)", "thinking", 1, "neutral", 0],
   ["thinking (mid)", "thinking", 0.5, "neutral", 0],
   ["speaking (happy, amp .6)", "speaking", 0, "happy", 0.6],
   ["speaking (smug, amp .3)", "speaking", 0, "smug", 0.3],
+  ["listening (after smug)", "listening", 1, "smug", 0],
 ];
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -69,7 +70,7 @@ app.whenReady().then(async () => {
   }
 
   // Stitch: one row on a dark desktop, one on a light one.
-  const cell = 220;
+  const cell = 200;
   const cols = shots.length;
   const sheet = new BrowserWindow({
     width: cols * cell, height: 2 * (cell + 26) + 10, show: false, frame: false,

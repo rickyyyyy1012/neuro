@@ -99,14 +99,14 @@ const emotionRgb = (name) => /rgba\((\d+), (\d+), (\d+)/.exec(Emotions.glowColor
 
 test("states: pulse scale and rhythm per state", () => {
   assert.deepEqual(States.NAMES, Messages.ORB_STATES);
-  assert.deepEqual(States.get("listening").pulse, [1.1, 1200]);
-  assert.deepEqual(States.get("hearing").pulse, [1.16, 700]);
-  assert.deepEqual(States.get("thinking").pulse, [1.08, 1600]);
+  assert.deepEqual(States.get("hearing").pulse, [1.06, 1000]);
+  assert.deepEqual(States.get("thinking").pulse, [1.05, 2200]);
   assert.equal(States.get("idle").pulse, null);
+  assert.equal(States.get("listening").pulse, null);
   assert.equal(States.get("speaking").pulse, null);
   assert.equal(States.get("bogus"), States.get("idle"));
   // cosine pulse: rest at 0 and at the period, peak at half the period
-  for (const s of ["listening", "hearing", "thinking"]) {
+  for (const s of ["hearing", "thinking"]) {
     const [peak, period] = States.get(s).pulse;
     assert.ok(States.pulseLevel(s, 0) < 1e-9);
     assert.ok(Math.abs(States.pulseLevel(s, period / 2) - 1) < 1e-9);
@@ -118,29 +118,47 @@ test("states: pulse scale and rhythm per state", () => {
   assert.equal(States.pulseScale("idle", 1), 1);
 });
 
-test("states: strong, unmistakable visuals; idle and speaking add none", () => {
-  for (const s of ["listening", "hearing", "thinking"]) {
+test("states: idle and listening look identical, in every frame value and in the css", () => {
+  assert.deepEqual(States.get("listening"), States.get("idle"));
+  for (const t of [0, 250, 500, 600, 1000, 1234]) {
+    const frame = (s) => {
+      const level = States.pulseLevel(s, t);
+      return States.frameValues(States.get(s), level, States.pulseScale(s, level));
+    };
+    assert.deepEqual(frame("listening"), frame("idle"));
+    assert.deepEqual(frame("listening"), States.frameValues(States.get("idle"), 0, 1), "no pulse at rest");
+  }
+  const rgb = States.get("idle").rgb;
+  assert.ok(Math.max(...rgb) - Math.min(...rgb) < 20, "neutral");
+  // Any css rule keyed on one resting state must name the other too.
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]+(?=\{)/g);
+  const suffixes = (state) => rules.flatMap((r) => r.split(",")).map((r) => r.trim())
+    .filter((r) => r.includes(`[data-orb-state="${state}"]`)).map((r) => r.replace(state, "*"));
+  assert.ok(suffixes("idle").length > 0);
+  assert.deepEqual(suffixes("listening"), suffixes("idle"));
+});
+
+test("states: hearing and thinking are visible but soft; rest and speaking add none", () => {
+  for (const s of ["hearing", "thinking"]) {
     const v = States.get(s);
-    assert.ok(v.halo >= 0.8, `${s} halo opacity >= 0.8`);
-    assert.ok(v.tint >= 0.45, `${s} tints the orb body`);
-    assert.ok(v.eye >= 0.8, `${s} tints the eye glow`);
+    assert.ok(v.halo >= 0.5 && v.halo <= 0.75, `${s} halo is soft`);
+    assert.ok(v.tint >= 0.45 && v.tint <= 0.7, `${s} tints the orb body`);
+    assert.ok(v.eye >= 0.5, `${s} tints the eye glow`);
+    assert.ok(Math.max(...v.rgb) <= 205, `${s} is not a full-brightness colour`);
     assert.equal(v.dim, 0, `${s} replaces the emotion glow`);
   }
-  const hear = States.get("hearing");
-  const listen = States.get("listening");
-  assert.ok(hear.tint > listen.tint && hear.halo >= listen.halo && hear.ring > listen.ring, "hearing is hotter");
-  for (const s of ["idle", "speaking"]) {
+  for (const s of ["idle", "listening", "speaking"]) {
     const v = States.get(s);
     assert.equal(v.tint + v.halo + v.ring + v.eye, 0);
   }
-  assert.ok(States.get("idle").dim < 0.6, "idle dims the glow: it is the baseline");
+  assert.ok(States.get("idle").dim < 0.4, "idle dims the glow: it is the baseline");
   assert.equal(States.get("speaking").dim, 1, "speaking keeps the emotion glow untouched");
 });
 
-test("states: colours are saturated and far from each other and from every emotion glow", () => {
-  const colored = ["listening", "hearing", "thinking"].map((s) => [s, States.get(s).rgb]);
+test("states: colours are distinct and far from each other and from every emotion glow", () => {
+  const colored = ["hearing", "thinking"].map((s) => [s, States.get(s).rgb]);
   for (const [s, rgb] of colored) {
-    assert.ok(Math.max(...rgb) - Math.min(...rgb) >= 200, `${s} is saturated`);
+    assert.ok(Math.max(...rgb) - Math.min(...rgb) >= 120, `${s} reads as a colour`);
     for (const name of Emotions.NAMES) {
       assert.ok(dist(rgb, emotionRgb(name)) >= 60, `${s} too close to the ${name} glow`);
     }
@@ -155,15 +173,15 @@ test("states: colours are saturated and far from each other and from every emoti
 test("states: frame values tint the eye glow and breathe with the pulse", () => {
   const v = States.mix(States.get("thinking"), States.get("thinking"), 0);
   const rest = States.frameValues(v, 0, 1);
-  const peak = States.frameValues(v, 1, 1.08);
+  const peak = States.frameValues(v, 1, 1.05);
   assert.ok(peak.halo > rest.halo && peak.ring >= rest.ring && peak.tint > rest.tint);
-  assert.equal(peak.scale, 1.08);
-  assert.deepEqual(peak.rgb, [130, 40, 255]);
-  assert.ok(dist(peak.eyeRgb, [130, 40, 255]) < dist(States.EYE_BASE, [130, 40, 255]) * 0.2);
+  assert.equal(peak.scale, 1.05);
+  assert.deepEqual(peak.rgb, v.rgb);
+  assert.ok(dist(peak.eyeRgb, v.rgb) < dist(States.EYE_BASE, v.rgb) * 0.4);
   const speaking = States.frameValues(States.get("speaking"), 0, 1);
   assert.deepEqual(speaking.eyeRgb, States.EYE_BASE); // emotion-era eye glow unchanged
-  const half = States.mix(States.get("idle"), States.get("listening"), 0.5);
-  assert.ok(half.halo > 0 && half.halo < States.get("listening").halo);
+  const half = States.mix(States.get("idle"), States.get("hearing"), 0.5);
+  assert.ok(half.halo > 0 && half.halo < States.get("hearing").halo);
 });
 
 test("css/html: state halo, body tint and rim ring live inside the orb", () => {
