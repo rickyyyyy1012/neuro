@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+import re
 from typing import Any, Protocol
 
 from core.config import AppConfig
@@ -21,6 +22,7 @@ from providers.gemini import attach_image
 HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
 MOOD_DELTA_LIMIT = 0.2
 COMPANION_CHAT_TITLE = "Companion"
+_CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -87,21 +89,33 @@ def build_schema() -> Any:
 # ----------------------------------------------------------------- prompting
 
 
+def _strip_cues(text: str) -> str:
+    """Drop vocal cue tags so the model does not imitate its own past cues."""
+    return _CUE_TAG.sub("", text).strip()
+
+
 def build_contents(
     history_messages: Sequence[dict[str, str]],
     retrieved_facts: Sequence[str],
     user_text: str,
     image: tuple[bytes, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Gemini contents in order: [Memory] turn, last chat messages, current user message (+image)."""
+    """Gemini contents in order: [Memory] turn, last chat messages, current user message (+image).
+
+    Vocal cues are stripped from past text only (stored history keeps them); a message
+    that was nothing but a cue is skipped rather than sent as an empty part.
+    """
     contents: list[dict[str, Any]] = []
-    facts = [f.strip() for f in retrieved_facts if f and f.strip()]
+    facts = [text for f in retrieved_facts if f and (text := _strip_cues(f))]
     if facts:
         memory_block = "[Memory]\n" + "\n".join(f"- {f}" for f in facts)
         contents.append({"role": "user", "parts": [{"text": memory_block}]})
     for msg in list(history_messages)[-HISTORY_TURNS:]:
+        text = _strip_cues(str(msg.get("content", "")))
+        if not text:
+            continue
         role = "model" if msg.get("role") == "assistant" else "user"
-        contents.append({"role": role, "parts": [{"text": str(msg.get("content", ""))}]})
+        contents.append({"role": role, "parts": [{"text": text}]})
     contents.append({"role": "user", "parts": [{"text": user_text}]})
     if image is not None:
         contents = attach_image(contents, image)

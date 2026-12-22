@@ -160,6 +160,35 @@ def test_build_contents_image_part_on_last_user_turn() -> None:
     types.Content.model_validate(contents[-1])
 
 
+def test_build_contents_strips_cues_from_past_text_only() -> None:
+    history = [
+        {"role": "assistant", "content": "[laugh] hello"},
+        {"role": "assistant", "content": "you said [whispers] later [sigh]"},
+        {"role": "assistant", "content": "[gasp]"},  # cue only: skipped, never an empty part
+    ]
+    contents = build_contents(history, ["[sigh] an old turn"], "say [laugh] please")
+    assert [c["parts"][0]["text"] for c in contents] == [
+        "[Memory]\n- an old turn",
+        "hello",
+        "you said later",
+        "say [laugh] please",
+    ]
+
+
+async def test_history_cues_hidden_from_model_but_fresh_reply_keeps_them(tmp_path: Path) -> None:
+    model = _FakeModel({**GOOD, "reply": "[sigh] fine.", "new_memory": None})
+    brain = _brain(tmp_path, model)
+    chat_id = brain.companion_chat_id()
+    brain.history.append(chat_id, "assistant", "[laugh] hello")
+
+    result = await brain.companion_turn("hi")
+
+    assert [c["parts"][0]["text"] for c in model.calls[0]["contents"]] == ["hello", "hi"]
+    assert result.reply == "[sigh] fine."
+    # Storage keeps every cue as written.
+    assert [m["content"] for m in brain.history.load_messages(chat_id)] == ["[laugh] hello", "hi", "[sigh] fine."]
+
+
 def test_system_instruction_includes_mood_time_summary() -> None:
     text = build_system_instruction(MoodState(energy=0.9, mischief=0.1), NOW, "User is Ric.", max_reply_chars=123)
     assert "123 characters" in text and "energy high" in text
@@ -328,6 +357,10 @@ def test_persona_keeps_vocal_cues_off_by_default() -> None:
     """Guard: softer wording ("sparingly") had the model laughing in almost every reply."""
     assert "DEFAULT OFF" in COMPANION_SYSTEM_PROMPT
     assert "NEVER use [laugh] in two consecutive replies" in COMPANION_SYSTEM_PROMPT
+
+
+def test_persona_allows_at_most_one_cue_per_reply() -> None:
+    assert "AT MOST ONE" in COMPANION_SYSTEM_PROMPT
 
 
 def _inline_parts(contents: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
