@@ -59,6 +59,12 @@ async def test_voice_transcript_and_reply_render_in_terminal(tmp_path: Path) -> 
             await _until(lambda: app.transcript[-1].kind == "error")
             assert "Voice turn failed" in app.transcript[-1].text
 
+            # a GeminiError carries a snippet of what the model sent back
+            await link.queue.put({"type": "error", "error": "GeminiError", "input_source": "voice",
+                                  "detail": "Gemini returned a response that is not a JSON object: {\"reply\": \"cut"})
+            await _until(lambda: "cut" in app.transcript[-1].text)
+            assert app.transcript[-1].text.startswith("Voice turn failed: Gemini returned a response")
+
             session.electron.closed.set()
             await app.workers.wait_for_complete()
 

@@ -1,0 +1,163 @@
+"""generate_json resilience (mocked SDK, no network): lenient parsing, one retry on invalid
+JSON and on 5xx (same model), never on 429, and a response snippet in the final error."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from core.config import AppConfig, CompanionSection, ModelSection
+from providers.gemini import GeminiError, GeminiProvider, GeminiRateLimitError, parse_json_object
+
+GOOD = {"reply": "hey", "emotion": "smug", "sfx": "pop", "mood_delta": {"energy": 0.1, "mischief": 0.0},
+        "new_memory": None}
+CONTENTS = [{"role": "user", "parts": [{"text": "a long voice transcript"}]}]
+
+
+def _text(text: str | None) -> SimpleNamespace:
+    return SimpleNamespace(parsed=None, text=text)
+
+
+class _ServerError(Exception):
+    code = 503
+
+
+class _RL(Exception):
+    code = 429
+
+
+def _provider(tmp_path: Path, side_effect: Any) -> tuple[GeminiProvider, MagicMock, Path]:
+    client = MagicMock()
+    client.models.generate_content.side_effect = side_effect
+    cfg = AppConfig(
+        model=ModelSection(default="gemini-3.5-flash-lite", fallback="gemini-3.1-flash-lite", thinking_level="MINIMAL"),
+        companion=CompanionSection(),
+    )
+    log = tmp_path / "requests.jsonl"
+    return GeminiProvider(cfg, client=client, log_path=log), client, log
+
+
+def _log(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def _models(client: MagicMock) -> list[str]:
+    return [c.kwargs["model"] for c in client.models.generate_content.call_args_list]
+
+
+def test_default_max_output_tokens_is_1024() -> None:
+    assert CompanionSection().max_output_tokens == 1024
+    from core.config import load_config
+
+    assert load_config(Path(__file__).resolve().parent.parent / "config.toml").companion.max_output_tokens == 1024
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        json.dumps(GOOD),
+        "```json\n" + json.dumps(GOOD) + "\n```",
+        "```\n" + json.dumps(GOOD) + "```",
+        "Sure! Here you go:\n" + json.dumps(GOOD) + "\nHope that helps.",
+    ],
+)
+def test_parse_json_object_lenient(text: str) -> None:
+    assert parse_json_object(text) == GOOD
+
+
+@pytest.mark.parametrize("text", [None, "", "just words", '{"reply": "cut off', "[1, 2]", "```json\n```"])
+def test_parse_json_object_rejects(text: str | None) -> None:
+    assert parse_json_object(text) is None
+
+
+async def test_truncated_json_retries_once_and_succeeds(tmp_path: Path) -> None:
+    truncated = json.dumps(GOOD)[:40]
+    provider, client, log = _provider(tmp_path, [_text(truncated), _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None, source="chat") == GOOD
+    assert _models(client) == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]  # same model
+    entries = _log(log)
+    assert [e["ok"] for e in entries] == [False, True]
+    assert entries[0]["error"].startswith("invalid_json (retrying): {")
+
+
+async def test_fenced_and_prose_wrapped_json_parse_without_retry(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, [_text("```json\n" + json.dumps(GOOD) + "\n```")])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    provider, client2, _ = _provider(tmp_path, [_text("Okay: " + json.dumps(GOOD) + " -- done")])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert client.models.generate_content.call_count == 1 and client2.models.generate_content.call_count == 1
+
+
+async def test_plain_text_twice_raises_with_snippet(tmp_path: Path) -> None:
+    words = "I am not JSON at all, " * 20
+    provider, client, log = _provider(tmp_path, [_text(words), _text(words)])
+    with pytest.raises(GeminiError) as info:
+        await provider.generate_json("S", CONTENTS, None, source="chat")
+    message = str(info.value)
+    assert "not a JSON object: I am not JSON at all," in message
+    snippet = message.split("not a JSON object: ", 1)[1]
+    assert len(snippet) <= 121 and snippet.endswith("…")
+    assert client.models.generate_content.call_count == 2
+    last = _log(log)[-1]
+    assert last["ok"] is False and last["error"].startswith("invalid_json: I am not JSON")
+
+
+@pytest.mark.parametrize("resp", [_text(""), _text(None), SimpleNamespace(parsed=None)])
+async def test_empty_or_missing_text_is_invalid_json(tmp_path: Path, resp: Any) -> None:
+    provider, client, log = _provider(tmp_path, [resp, resp])
+    with pytest.raises(GeminiError, match=r"not a JSON object: \(empty\)"):
+        await provider.generate_json("S", CONTENTS, None)
+    assert client.models.generate_content.call_count == 2
+
+
+async def test_parsed_dict_wins_over_text(tmp_path: Path) -> None:
+    provider, _client, _ = _provider(tmp_path, [SimpleNamespace(parsed=GOOD, text="garbage")])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+
+
+async def test_429_never_retried(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, _RL("429 RESOURCE_EXHAUSTED"))
+    with pytest.raises(GeminiRateLimitError):
+        await provider.generate_json("S", CONTENTS, None)
+    assert client.models.generate_content.call_count == 1
+
+
+async def test_5xx_retries_once_same_model(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, [_ServerError("503 UNAVAILABLE"), _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+    assert [e["ok"] for e in _log(log)] == [False, True]
+
+
+async def test_5xx_twice_raises(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, [_ServerError("503"), _ServerError("503")])
+    with pytest.raises(GeminiError, match="request failed"):
+        await provider.generate_json("S", CONTENTS, None)
+    assert client.models.generate_content.call_count == 2
+
+
+async def test_orb_voice_error_carries_snippet_detail() -> None:
+    """The terminal shows the snippet: the server forwards our GeminiError message as detail."""
+    from core.orb_fakes import FakeBrain, FakeTTS
+    from core.orb_server import OrbServer
+
+    class Failing(FakeBrain):
+        async def companion_turn(self, *a: Any, **k: Any) -> Any:
+            raise GeminiError("Gemini returned a response that is not a JSON object: {\"reply\": \"cut")
+
+    server = OrbServer(AppConfig(), Failing(), FakeTTS())
+    sent: list[dict[str, Any]] = []
+
+    async def capture(event: dict[str, Any]) -> None:
+        sent.append(event)
+
+    server._broadcast = capture  # type: ignore[method-assign]  # noqa: SLF001
+    assert await server.voice_turn("hello") is None
+    error = [e for e in sent if e["type"] == "error"][0]
+    assert error["error"] == "GeminiError" and error["input_source"] == "voice"
+    assert error["detail"].endswith('not a JSON object: {"reply": "cut')

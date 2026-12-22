@@ -642,10 +642,11 @@ class ChatApp(App[None]):
         if kind == "error":
             request_id = event.get("request_id")
             code = str(event.get("error") or "error")
+            detail = str(event.get("detail") or "")
             if request_id and request_id == self._orb_pending:
                 self._orb_request_failed(request_id, ORB_ERROR_TEXT.get(code, f"Orb error: {code}"))
             elif event.get("input_source") == "voice":
-                self._add_entry("error", f"Voice turn failed: {ORB_ERROR_TEXT.get(code, code)}")
+                self._add_entry("error", f"Voice turn failed: {ORB_ERROR_TEXT.get(code) or detail or code}")
             return
         if kind == "voice_transcript":
             # A spoken turn: show what was heard; the reply follows as a normal "reply".

@@ -2,7 +2,8 @@
 
 The sidecar runs in its own Python 3.12 venv (``[stt] python``); this module only spawns it,
 reads its JSON-lines stdout, and writes ``PAUSE`` / ``RESUME`` / ``QUIT`` to its stdin. Its
-stderr is inherited (it ends up in the orb server's log). If the venv or the script is missing,
+stderr (mic device, ``RMS=`` levels, model/VAD errors) goes to ``logs/stt.log``, rewritten each
+orb session, so a silent mic is diagnosable without the orb server's own (in-memory) stderr. If the venv or the script is missing,
 or the sidecar dies, voice is disabled with a warning and the orb keeps working.
 
 The sidecar exits on its own when its stdin closes, so it never outlives the orb server.
@@ -22,6 +23,7 @@ from core.config import AppConfig
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "stt" / "stt_service.py"
 STOP_TIMEOUT_S = 4.0
+LOG_NAME = "stt.log"
 EVENT_TYPES = ("ready", "speech_start", "speech_end", "transcript", "error")
 
 OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
@@ -49,6 +51,10 @@ def sidecar_command(config: AppConfig, *, root: Path = REPO_ROOT, script: Path =
         stt.language,
         "--silence",
         str(stt.silence_timeout_s),
+        "--device",
+        stt.device_name,
+        "--silero-sensitivity",
+        str(stt.silero_sensitivity),
     ]
 
 
@@ -84,8 +90,14 @@ class SttSidecar:
         script: Path = SCRIPT,
         spawn: Spawn | None = None,
         stop_timeout_s: float = STOP_TIMEOUT_S,
+        log_path: Path | None = None,
     ) -> None:
         self.config = config
+        if log_path is None:
+            logs = Path(config.paths.logs_dir)
+            log_path = (logs if logs.is_absolute() else root / logs) / LOG_NAME
+        self.log_path = log_path
+        self._log_file: Any | None = None
         self.root = root
         self.script = script
         self._spawn = spawn or asyncio.create_subprocess_exec
@@ -96,6 +108,35 @@ class SttSidecar:
         self._reader: asyncio.Task[None] | None = None
         self._on_event: OnEvent | None = None
         self._stopping = False
+
+    def _note(self, message: str) -> None:
+        """Warn on the server's stderr and in logs/stt.log."""
+        _warn(message)
+        try:
+            if self._log_file is not None and not self._log_file.closed:
+                self._log_file.write(f"orb server: {message}\n")
+                self._log_file.flush()
+            else:
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.log_path.open("a", encoding="utf-8") as f:
+                    f.write(f"orb server: {message}\n")
+        except OSError:
+            pass
+
+    def _open_log(self) -> Any | None:
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            return self.log_path.open("w", encoding="utf-8")
+        except OSError:
+            return None
+
+    def _close_log(self) -> None:
+        log_file, self._log_file = self._log_file, None
+        if log_file is not None:
+            try:
+                log_file.close()
+            except OSError:
+                pass
 
     @property
     def running(self) -> bool:
@@ -117,19 +158,21 @@ class SttSidecar:
         reason = self.unavailable_reason()
         if reason is not None:
             self.disabled_reason = reason
-            _warn(f"STT disabled: {reason}; the orb works without voice")
+            self._note(f"STT disabled: {reason}; the orb works without voice")
             return False
+        self._log_file = self._open_log()
         try:
             self.proc = await self._spawn(
                 *sidecar_command(self.config, root=self.root, script=self.script),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=None,  # inherited: lands in the orb server's stderr log
+                stderr=self._log_file,  # logs/stt.log (None if it cannot be opened: inherited)
                 cwd=str(self.root),
             )
         except (OSError, ValueError) as exc:
             self.disabled_reason = f"spawn failed ({type(exc).__name__})"
-            _warn(f"STT disabled: {self.disabled_reason}; the orb works without voice")
+            self._note(f"STT disabled: {self.disabled_reason}; the orb works without voice")
+            self._close_log()
             self.proc = None
             return False
         self._stopping = False
@@ -147,14 +190,15 @@ class SttSidecar:
                     try:
                         await self._on_event(event)
                     except Exception as exc:  # noqa: BLE001 - a handler bug must not kill voice
-                        _warn(f"STT event handler failed ({type(exc).__name__})")
+                        self._note(f"STT event handler failed ({type(exc).__name__})")
         except (OSError, ValueError, asyncio.IncompleteReadError):
             pass
         code = await proc.wait()
         if self._stopping:
             return
         self.disabled_reason = f"sidecar exited (code {code})"
-        _warn(f"STT sidecar exited unexpectedly (code {code}); continuing without voice")
+        self._note(f"STT sidecar exited unexpectedly (code {code}); continuing without voice (see {self.log_path})")
+        self._close_log()
         if self._on_event is not None:
             try:
                 await self._on_event({"type": "exited", "code": code})
@@ -205,3 +249,4 @@ class SttSidecar:
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 reader.cancel()
         self.proc = None
+        self._close_log()

@@ -6,12 +6,18 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import math
 import os
 from pathlib import Path
+import queue
+import re
+import struct
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
+import wave
 
 import aiohttp
 import pytest
@@ -143,6 +149,161 @@ def test_fake_sidecar_exits_on_stdin_eof() -> None:
     assert proc.stdout.decode().splitlines() == ['{"type": "ready"}']
 
 
+# ================================================================ sidecar warm-up (fake recorder)
+
+
+class FakeRecorder:
+    """RealtimeSTT stand-in with its start-up traps: the constructor blocks while the model
+    loads, and speech is only noticed once ``text()`` (on another thread) has armed the VAD.
+    Loud chunks are speech; the first quiet chunk after speech ends the utterance."""
+
+    def __init__(self, order: list[str], controller: Any, *, arm_delay_s: float = 0.1, drains: bool = True) -> None:
+        time.sleep(0.02)
+        order.append("model loaded")
+        self.order = order
+        self.controller = controller
+        self.arm_delay_s = arm_delay_s
+        self.drains = drains
+        self.start_recording_on_voice_activity = False
+        self.recording = False
+        self.chunks: list[bytes] = []
+        self.done: queue.Queue[str] = queue.Queue()
+        self.closed = threading.Event()
+
+    def text(self) -> str:
+        if not self.start_recording_on_voice_activity:
+            time.sleep(self.arm_delay_s)
+            self.order.append("armed")
+            self.start_recording_on_voice_activity = True
+        while not self.closed.is_set():
+            try:
+                return self.done.get(timeout=0.01)
+            except queue.Empty:
+                pass
+        return ""
+
+    def feed_audio(self, chunk: bytes, original_sample_rate: int) -> None:
+        assert original_sample_rate == svc.SAMPLE_RATE
+        self.chunks.append(chunk)
+        loud = svc.pcm16_level(chunk)[1] > 1000
+        if loud and not self.recording and self.start_recording_on_voice_activity:
+            self.recording = True
+            self.controller.on_recording_start()
+        elif self.recording and not loud:
+            self.recording = False
+            self.controller.on_recording_stop()
+            self.done.put("hello there")
+
+    def drain_audio_input(self, timeout: float) -> bool:
+        self.order.append("drained")
+        return self.drains
+
+    def shutdown(self) -> None:
+        self.closed.set()
+
+
+class FakeMic:
+    def stop(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+def _speech_wav(path: Path) -> list[bytes]:
+    """0.5 s of a loud tone + 0.2 s of silence, written and read back as 16 kHz mono blocks."""
+    tone = [int(12000 * math.sin(2 * math.pi * 220 * i / 16000)) for i in range(8000)] + [0] * 3200
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(struct.pack(f"<{len(tone)}h", *tone))
+    with wave.open(str(path), "rb") as w:
+        pcm = w.readframes(w.getnframes())
+    size = svc.BLOCK_FRAMES * 2
+    return [pcm[i:i + size] for i in range(0, len(pcm), size)]
+
+
+def test_first_utterance_right_after_ready_is_transcribed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order: list[str] = []
+    events: list[dict[str, Any]] = []
+    speech = _speech_wav(tmp_path / "speech.wav")
+    recorders: list[FakeRecorder] = []
+
+    def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+        order.append(event["type"])
+        if event["type"] == "ready":  # speak at once, with no grace period
+            for chunk in speech:
+                assert controller.on_audio(chunk) is True
+        elif event["type"] == "transcript":
+            controller.command("QUIT")
+
+    controller = svc.Controller(emit)
+
+    def make() -> FakeRecorder:
+        recorders.append(FakeRecorder(order, controller))
+        return recorders[0]
+
+    def open_mic() -> FakeMic:
+        order.append("mic open")
+        return FakeMic()
+
+    guard = threading.Timer(10, controller.stopping.set)  # a dropped utterance fails, not hangs
+    guard.start()
+    try:
+        assert svc.run_recorder(controller, make, open_mic) == 0
+    finally:
+        guard.cancel()
+
+    assert events == [
+        {"type": "ready"},
+        {"type": "speech_start"},
+        {"type": "speech_end"},
+        {"type": "transcript", "text": "hello there"},
+    ]
+    assert order[:5] == ["model loaded", "armed", "drained", "mic open", "ready"]
+    # ~2 s of silence went through the live feed path, in live-sized blocks, before the speech
+    warm = recorders[0].chunks[: -len(speech)]
+    assert set(warm) == {bytes(svc.BLOCK_FRAMES * 2)}
+    assert 2.0 <= len(warm) * svc.BLOCK_FRAMES / svc.SAMPLE_RATE < 2.1
+    err = capsys.readouterr().err
+    assert re.search(r"stt: ready in \d+ ms \(imports \d+, model \d+, warm-up \d+, mic \d+\)", err)
+    assert "hello there" not in err  # transcripts are never logged
+
+
+@pytest.mark.parametrize("kwargs", [{"arm_delay_s": 1.0}, {"drains": False}])
+def test_no_ready_when_the_recorder_never_warms_up(kwargs: dict[str, Any]) -> None:
+    order: list[str] = []
+    events: list[dict[str, Any]] = []
+    controller = svc.Controller(events.append)
+
+    def open_mic() -> FakeMic:
+        raise AssertionError("the mic must stay closed")
+
+    code = svc.run_recorder(
+        controller, lambda: FakeRecorder(order, controller, **kwargs), open_mic, warmup_timeout_s=0.3
+    )
+    assert code == 5
+    assert events == [{"type": "error", "error": "warmup_failed"}]
+
+
+def test_quit_during_warm_up_never_opens_the_mic() -> None:
+    order: list[str] = []
+    events: list[dict[str, Any]] = []
+    controller = svc.Controller(events.append)
+
+    def make() -> FakeRecorder:
+        controller.command("QUIT")
+        return FakeRecorder(order, controller)
+
+    def open_mic() -> FakeMic:
+        raise AssertionError("the mic must stay closed")
+
+    assert svc.run_recorder(controller, make, open_mic) == 0
+    assert events == []
+
+
 # ================================================================ SttSidecar (mocked subprocess)
 
 
@@ -231,7 +392,14 @@ def test_sidecar_command_uses_config(tmp_path: Path) -> None:
     cfg = AppConfig(stt=SttSection(model="small.en", language="en", silence_timeout_s=0.8))
     cmd = sidecar_command(cfg, root=tmp_path, script=tmp_path / "s.py")
     assert cmd[0] == str(tmp_path / "stt/.venv/Scripts/python.exe")
-    assert cmd[2:] == [str(tmp_path / "s.py"), "--model", "small.en", "--language", "en", "--silence", "0.8"]
+    assert cmd[2:] == [
+        str(tmp_path / "s.py"), "--model", "small.en", "--language", "en", "--silence", "0.8",
+        "--device", "", "--silero-sensitivity", "0.4",
+    ]
+    cfg.stt.device_name = "High Definition"
+    cfg.stt.silero_sensitivity = 0.6
+    cmd = sidecar_command(cfg, root=tmp_path, script=tmp_path / "s.py")
+    assert cmd[-4:] == ["--device", "High Definition", "--silero-sensitivity", "0.6"]
 
 
 async def test_missing_venv_disables_voice_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -658,3 +826,228 @@ async def test_real_subprocess_roundtrip_and_stdin_eof(tmp_path: Path) -> None:
         mod.sidecar_command = original
     assert stt.proc is None
     assert log.read_text().split() == ["PAUSE", "RESUME", "QUIT"]
+
+
+
+# ================================================================ Bug 1: silent mic / VAD diagnostics
+
+
+def test_stt_config_device_and_sensitivity(tmp_path: Path) -> None:
+    assert (AppConfig().stt.device_name, AppConfig().stt.silero_sensitivity) == ("", 0.4)
+    path = tmp_path / "config.toml"
+    path.write_text('[stt]\ndevice_name = "High Definition"\nsilero_sensitivity = 0.6\n', encoding="utf-8")
+    loaded = load_config(path).stt
+    assert loaded.device_name == "High Definition" and loaded.silero_sensitivity == 0.6
+
+
+def test_pcm16_level() -> None:
+    import struct
+
+    assert svc.pcm16_level(b"") == (0.0, 0)
+    assert svc.pcm16_level(b"\0\0" * 512) == (0.0, 0)
+    rms, peak = svc.pcm16_level(struct.pack("<4h", 16384, -16384, 16384, -16384))
+    assert peak == 16384 and abs(rms - 0.5) < 1e-6
+
+
+# The user's machine: MME truncates names to 31 chars; WASAPI refuses 16 kHz.
+DEVICES = [
+    {"name": "Microsoft Sound Mapper - Input", "max_input_channels": 2, "hostapi": 0, "default_samplerate": 44100},
+    {"name": "Headset Microphone (Oculus Virt", "max_input_channels": 1, "hostapi": 0, "default_samplerate": 44100},
+    {"name": "Microphone (High Definition Aud", "max_input_channels": 2, "hostapi": 0, "default_samplerate": 44100},
+    {"name": "Speakers (Realtek)", "max_input_channels": 0, "hostapi": 0, "default_samplerate": 48000},
+    {"name": "Microphone (High Definition Audio Device)", "max_input_channels": 2, "hostapi": 1,
+     "default_samplerate": 48000},
+]
+HOSTAPIS = [{"name": "MME"}, {"name": "Windows WASAPI"}]
+
+
+def test_select_input_device_default_and_by_name() -> None:
+    usable = lambda i: DEVICES[i]["hostapi"] == 0  # noqa: E731 - WASAPI cannot open 16 kHz
+    index, desc = svc.select_input_device(DEVICES, HOSTAPIS, "", usable, 1)
+    assert index == 1 and "Oculus" in desc and "system default" in desc
+    index, desc = svc.select_input_device(DEVICES, HOSTAPIS, "high definition", usable, 1)
+    assert index == 2 and "MME" in desc
+    # the full name only matches the WASAPI entry, which is unusable at 16 kHz -> no match
+    assert svc.select_input_device(DEVICES, HOSTAPIS, "High Definition Audio Device", usable, 1) == (None, "")
+    assert svc.select_input_device(DEVICES, HOSTAPIS, "speakers", lambda i: True, 1) == (None, "")  # output only
+    assert "Speakers (Realtek)" not in svc.input_device_names(DEVICES)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_audio_meter_logs_first_feed_rms_and_digital_silence() -> None:
+    lines: list[str] = []
+    clock = FakeClock()
+    meter = svc.AudioMeter(lines.append, every_s=5.0, silent_after_s=8.0, clock=clock, silent_hint=" Inputs: [x]")
+    silence = b"\0\0" * 512
+    for _ in range(int(12 / 0.032)):
+        meter.observe(silence, fed=True)
+        clock.t += 0.032
+    assert lines[0] == "feed_audio called: 1024 bytes"
+    assert any(line.startswith("RMS=0.00000 peak=0 fed_chunks=") for line in lines)
+    warnings = [line for line in lines if line.startswith("WARNING mic delivers digital silence")]
+    assert len(warnings) == 1 and "device_name" in warnings[0] and "Inputs: [x]" in warnings[0]
+
+
+def test_audio_meter_no_silence_warning_for_a_live_mic() -> None:
+    import struct
+
+    lines: list[str] = []
+    clock = FakeClock()
+    meter = svc.AudioMeter(lines.append, every_s=5.0, silent_after_s=8.0, clock=clock)
+    noise = struct.pack("<512h", *([80, -80] * 256))  # a real mic's noise floor (peak ~80)
+    for _ in range(400):
+        meter.observe(noise, fed=False)  # paused: metered, not fed
+        clock.t += 0.032
+    assert not any("WARNING" in line for line in lines)
+    assert not any(line.startswith("feed_audio called") for line in lines)
+    assert any(line.startswith("RMS=0.00244 peak=80 fed_chunks=0") for line in lines)
+
+
+class EnergyVadRecorder:
+    """Stands in for AudioToTextRecorder(use_microphone=False): a simple energy VAD over the
+    chunks fed with feed_audio, firing the same callbacks RealtimeSTT fires."""
+
+    def __init__(self, on_recording_start: Any, on_recording_stop: Any, threshold: float = 0.02,
+                 silence_chunks: int = 19) -> None:
+        self.on_start, self.on_stop = on_recording_start, on_recording_stop
+        self.threshold, self.silence_chunks = threshold, silence_chunks
+        self.recording = False
+        self.quiet = 0
+        self.fed_bytes = 0
+
+    def feed_audio(self, chunk: bytes, original_sample_rate: int = 16000) -> None:
+        assert original_sample_rate == 16000 and len(chunk) == 1024  # 512 samples, PCM16 mono
+        self.fed_bytes += len(chunk)
+        rms, _peak = svc.pcm16_level(chunk)
+        if rms >= self.threshold:
+            self.quiet = 0
+            if not self.recording:
+                self.recording = True
+                self.on_start()
+        elif self.recording:
+            self.quiet += 1
+            if self.quiet >= self.silence_chunks:  # ~0.6 s of 32 ms blocks
+                self.recording = False
+                self.on_stop()
+
+
+def test_mock_mic_feed_reaches_vad_and_fires_speech_events() -> None:
+    import math
+    import struct
+
+    events: list[dict[str, Any]] = []
+    lines: list[str] = []
+    c = svc.Controller(events.append, svc.AudioMeter(lines.append))
+    rec = EnergyVadRecorder(c.on_recording_start, c.on_recording_stop)
+    c.attach(lambda chunk: rec.feed_audio(chunk, original_sample_rate=svc.SAMPLE_RATE))
+    silence = b"\0\0" * svc.BLOCK_FRAMES
+    voice = struct.pack(
+        f"<{svc.BLOCK_FRAMES}h", *(int(8000 * math.sin(2 * math.pi * 220 * n / 16000)) for n in range(512))
+    )
+    for chunk in [silence] * 10 + [voice] * 30 + [silence] * 25:
+        c.on_audio(chunk)
+    assert [e["type"] for e in events] == ["speech_start", "speech_end"]
+    assert lines[0] == "feed_audio called: 1024 bytes"
+
+    # paused: the same voice never reaches the VAD (half-duplex)
+    c.command("PAUSE")
+    before = rec.fed_bytes
+    for chunk in [voice] * 30:
+        c.on_audio(chunk)
+    assert rec.fed_bytes == before and [e["type"] for e in events] == ["speech_start", "speech_end"]
+
+
+CLAIM_STDIN = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("svc", sys.argv[1])
+svc = importlib.util.module_from_spec(spec); spec.loader.exec_module(svc)
+commands = svc.claim_stdin()
+try:
+    input("Do you trust this repository? (y/N)")
+    print("LIBRARY READ THE PIPE")
+except EOFError:
+    print("library input: EOF")
+print("command:", commands.readline().strip())
+"""
+
+
+def test_library_input_cannot_eat_sidecar_commands(tmp_path: Path) -> None:
+    """Regression: torch.hub's trust prompt read PAUSE from the command pipe and crashed VAD init."""
+    script = tmp_path / "claim.py"
+    script.write_text(CLAIM_STDIN, encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(SCRIPT)], input=b"PAUSE\n", capture_output=True, timeout=20, check=True
+    ).stdout.decode()
+    assert "library input: EOF" in out and "command: PAUSE" in out and "LIBRARY READ" not in out
+
+
+def test_requirements_bundle_silero_vad_model() -> None:
+    reqs = (ROOT / "stt" / "requirements.txt").read_text(encoding="utf-8")
+    assert any(line.startswith("silero-vad") for line in reqs.splitlines())
+
+
+async def test_sidecar_stderr_goes_to_stt_log(tmp_path: Path) -> None:
+    spawner = Spawner(FakeProc())
+    cfg = _venv(tmp_path)
+    cfg.paths.logs_dir = "logs"
+    stt = SttSidecar(cfg, root=tmp_path, script=SCRIPT, spawn=spawner)
+    assert await stt.start(lambda e: asyncio.sleep(0))
+    stderr = spawner.calls[0][1]["stderr"]
+    assert Path(stderr.name) == tmp_path / "logs" / "stt.log" and not stderr.closed
+    await stt.stop()
+    assert stderr.closed
+
+
+async def test_missing_venv_is_noted_in_stt_log(tmp_path: Path) -> None:
+    stt = SttSidecar(AppConfig(), root=tmp_path, spawn=Spawner(FakeProc()))
+    assert await stt.start(lambda e: asyncio.sleep(0)) is False
+    assert "STT disabled: no STT venv" in (tmp_path / "logs" / "stt.log").read_text(encoding="utf-8")
+
+
+# ================================================================ Bug 2: thinking only for voice
+
+
+async def test_terminal_chat_never_emits_thinking_but_voice_does() -> None:
+    server, base, _stt, _brain = await _server()
+    try:
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"{base}/ws", params={"token": server.token}) as orb, \
+                s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "terminal"}) as term:
+            await server.on_stt_event({"type": "ready"})
+            await term.send_json({"type": "chat", "text": "typed", "request_id": "r1"})
+            await _recv(orb, "reply")
+            typed_states = [e["state"] for e in await _drain(orb, 0.3) if e.get("type") == "orb_state"]
+            assert "thinking" not in typed_states and "hearing" not in typed_states
+            await server._end_speaking()  # noqa: SLF001 - playback finished
+
+            await server.on_stt_event({"type": "transcript", "text": "spoken"})
+            await _recv(orb, "reply")
+            assert server.orb_state == "speaking"
+    finally:
+        await server.stop()
+
+    # replay with a recorder on the broadcast to see the voice turn's full sequence
+    server, base, _stt, _brain = await _server()
+    seen: list[str] = []
+    original = server._broadcast  # noqa: SLF001
+
+    async def record(event: dict[str, Any]) -> None:
+        if event.get("type") == "orb_state":
+            seen.append(event["state"])
+        await original(event)
+
+    server._broadcast = record  # type: ignore[method-assign]  # noqa: SLF001
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}):
+            await server.on_stt_event({"type": "ready"})
+            await server.voice_turn("spoken")
+            assert seen == ["listening", "thinking", "speaking"]
+    finally:
+        await server.stop()
