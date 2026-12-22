@@ -33,9 +33,9 @@ def main() -> None:
     config = load_config()
     provider = build_provider(config)
     # Always construct the store (cheap when disabled) so [memory] enabled can be
-    # toggled live from the settings modal; preload() is a no-op when disabled.
+    # toggled live from the settings modal. ChatApp loads its embedding model, and only if
+    # there is no service to attach to: the service has a model of its own.
     memory = MemoryStore(config)
-    memory.preload()
     try:
         app = ChatApp(
             provider=provider,

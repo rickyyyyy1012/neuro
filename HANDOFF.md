@@ -10,7 +10,7 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 11 (daily backups) came after that, see "Phases".
 - Phase 14 (hosted mode, fastembed) is on master, see "Phases".
 - Phase 15 (the service in its own Python 3.12 venv) is on the branch `feat/service-venv`, see "Phases".
-- Tests: 548 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
+- Tests: 552 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -222,7 +222,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - **Embedder:** `fastembed` instead of sentence-transformers. Same model: on the 80 entries of the real `vectors.db` every
     vector is identical (cosine > 0.9999999), so nothing is re-embedded. onnxruntime has no Python 3.15 wheel (1.32.0,
     December 2026), so on 3.15 `_default_load_embedder` falls back to the installed sentence-transformers and torch. Since
-    Phase 15 only the terminal still does that; remove `_load_sentence_transformer` when 3.15 can use fastembed.
+    Phase 15 only a terminal without a service still does that; remove `_load_sentence_transformer` when 3.15 can use fastembed.
   - RAM of the service with the model loaded: 575 MB (3.15, torch) -> 228 MB (3.12, fastembed). Measured on Windows.
   - **Whisper:** `[discord] whisper_model` (`base.en` | `tiny.en`), loaded by `/join` and freed by `/leave`. One CPU thread when
     hosted (since Phase 15; on the PC it doubled the time).
@@ -239,8 +239,9 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - `logs/service.log` says which one is active, once the model is loaded (the first message that searches memory):
     `embedder: fastembed (384d)` or `embedder: sentence-transformers/torch (384d)`.
   - RAM of the service after a real turn: 579 MB -> 233 MB. The first reply after a start: 19 s -> 4 s.
-  - **The terminal still loads torch** (57 MB -> 550 MB): `app.py` calls `memory.preload()` even when it attaches to the
-    service and never uses it. So `neuro.cmd` saves less than the tray. Not changed; it was not in the spec.
+  - **The terminal** loads its own model (with torch) only when there is no service to attach to: 79 MB instead of about 550 MB
+    with `neuro.cmd`. Without a service it loads in the background after the window opens, and a message sent meanwhile waits
+    ("Thinking…"). If the service stops later, the model is loaded by the first local message, which then takes about 15 s.
   - Whisper gets `cpu_threads=1` only when hosted: a 6 s sentence takes 0.7 s on the PC again, not 1.5 s.
   - `[memory] model_cache_dir = ".cache/fastembed"`: the default is the Temp folder, which Windows cleans up.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.

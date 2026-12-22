@@ -20,6 +20,7 @@ from pathlib import Path
 import sqlite3
 import struct
 import sys
+import threading
 from typing import Any
 
 from core.config import AppConfig
@@ -165,6 +166,7 @@ class MemoryStore:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
         self._embedder: Embedder | None = embedder
+        self._embedder_lock = threading.Lock()  # the terminal loads the model in a thread
         self._embedding_dim = embedding_dim
         self._conn: sqlite3.Connection | None = None
         self._last_summarized_turn_count: int = 0
@@ -173,12 +175,15 @@ class MemoryStore:
             self._init_db()
 
     def _ensure_embedder(self) -> Embedder:
-        if self._embedder is None:
-            self._embedder, self._embedding_dim = _default_load_embedder(self.embedding_model, self.model_cache_dir)
-        return self._embedder
+        with self._embedder_lock:
+            if self._embedder is None:
+                self._embedder, self._embedding_dim = _default_load_embedder(
+                    self.embedding_model, self.model_cache_dir
+                )
+            return self._embedder
 
     def preload(self) -> None:
-        """Load the embedding model eagerly at app startup."""
+        """Load the embedding model now, if it is not loaded yet. Blocking, and safe to call in a thread."""
         if self.enabled and self._embedder is None:
             self._ensure_embedder()
 

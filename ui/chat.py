@@ -436,6 +436,10 @@ class ChatApp(App[None]):
     async def _stream_response(self, user_text: str) -> None:
         log = self.query_one("#chat-pane", TranscriptLog)
         try:
+            if self._memory_enabled() and self._scenario() is None:
+                assert self.memory is not None
+                # Still loading, or not loaded at all if the service was there until now.
+                await asyncio.to_thread(self.memory.preload)
             outgoing, system = self._build_request(user_text)
             async for chunk in self.provider.stream_chat(outgoing, system):
                 if not chunk:
@@ -544,13 +548,14 @@ class ChatApp(App[None]):
 
     async def _attach_service(self) -> None:
         """Join the always-on companion service if one is running; otherwise stay local."""
-        if self._service_connector is None:
-            return
-        try:
-            service = await self._service_connector()
-        except Exception:  # noqa: BLE001 - no service is the normal case
-            service = None
+        service = None
+        if self._service_connector is not None:
+            try:
+                service = await self._service_connector()
+            except Exception:  # noqa: BLE001 - no service is the normal case
+                pass
         if service is None:
+            self._preload_memory()  # only now: the model takes a lot of RAM, and while attached nothing here uses it
             return
         self._service = service
         self._refresh_service_status()
@@ -845,11 +850,12 @@ class ChatApp(App[None]):
         memory.max_prompt_tokens = updated.model.max_prompt_tokens
         if memory.enabled and memory._conn is None:  # noqa: SLF001
             memory._init_db()  # noqa: SLF001
-            self._preload_memory()
+            if self._service is None:
+                self._preload_memory()
 
     @work(thread=True, exclusive=True, group="memory-preload")
     def _preload_memory(self) -> None:
-        """Load the embedding model off the event loop after enabling memory live."""
+        """Load the embedding model off the event loop."""
         if self.memory is not None:
             try:
                 self.memory.preload()

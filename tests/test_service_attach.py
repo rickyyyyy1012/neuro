@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import threading
+import time
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from textual.widgets import Static
 
+from core import memory as memory_module
 from core.companion_service import CompanionService
 from core.config import AppConfig, PathsSection
 from core.history import ChatHistory
 from core.fakes import FakeBrain, FakeTTS
+from core.memory import MemoryStore
 from core.service_link import attach_terminal, service_file, write_service_file
 from providers.fake import FakeProvider
 from ui.chat import ChatApp, PasteInput, _reaction_line
@@ -99,6 +103,70 @@ async def test_unreachable_service_means_local_mode(rig: Rig) -> None:
         await pilot.press("h", "i", "enter")
         await _until(lambda: len(rig.history.load_messages(rig.app.chat_id)) == 2)
         assert rig.brain.calls == []
+
+
+@pytest.fixture
+def loads(rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Gives the terminal a memory, and records in which thread the (slow) embedding model is loaded."""
+    threads: list[Any] = []
+
+    def load(_name: str, _cache_dir: str) -> Any:
+        threads.append(threading.current_thread())
+        time.sleep(0.2)
+        return (lambda _text: [1.0] + [0.0] * 383), 384
+
+    monkeypatch.setattr(memory_module, "_default_load_embedder", load)
+    rig.app.memory = MemoryStore(rig.config, base_dir=tmp_path)
+    yield threads
+    rig.app.memory.close()
+
+
+async def test_the_model_is_not_loaded_while_attached(rig: Rig, loads: list[Any]) -> None:
+    await rig.start_service()
+    async with rig.app.run_test(size=(120, 30)) as pilot:
+        await _until(lambda: rig.attached)
+        await pilot.press("h", "i", "enter")
+        await _until(lambda: rig.last(1) == [("assistant", "you said: hi")])
+        rig.app._reload_memory(rig.config)  # noqa: SLF001 - settings saved
+        await rig.server.stop()
+        await _until(lambda: not rig.attached)
+        await pilot.pause()
+        assert loads == []
+
+        rig.app.query_one("#chat-input", PasteInput).focus()
+        await pilot.press("y", "o", "enter")  # now it is needed
+        await _until(lambda: len(rig.history.load_messages(rig.app.chat_id)) == 2)
+        await _until(lambda: rig.app.memory.turn_count() == 2)
+    assert len(loads) == 1 and loads[0] is not threading.main_thread()
+
+
+@pytest.mark.parametrize("connector", [True, False])
+async def test_local_mode_loads_the_model_at_the_start(rig: Rig, loads: list[Any], connector: bool) -> None:
+    if not connector:
+        rig.app._service_connector = None  # noqa: SLF001
+    async with rig.app.run_test(size=(120, 30)) as pilot:
+        await _until(lambda: loads)
+        await pilot.press("h", "i", "enter")  # while it is loading: waits for it, does not load it again
+        await _until(lambda: rig.app.memory.turn_count() == 2)
+        assert rig.last(1)[0][0] == "assistant"
+    assert len(loads) == 1 and loads[0] is not threading.main_thread()
+
+
+def test_starting_the_app_does_not_load_the_model(rig: Rig, loads: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    import app
+
+    started: list[dict[str, Any]] = []
+
+    class FakeApp:
+        def __init__(self, **options: Any) -> None:
+            started.append(options)
+
+        def run(self) -> None: ...
+
+    monkeypatch.setattr(app, "load_config", lambda: rig.config)
+    monkeypatch.setattr(app, "ChatApp", FakeApp)
+    app.main()
+    assert loads == [] and started[0]["memory"].enabled
 
 
 async def test_discord_messages_show_in_the_terminal(rig: Rig) -> None:
