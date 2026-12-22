@@ -5,6 +5,7 @@ from __future__ import annotations
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from core.history import ChatHistory
 from core.memory import MemoryStore
+from core.service_link import attach_terminal
 from providers.base import LLMProvider
 from providers.fake import FakeProvider
 from ui.chat import ChatApp
@@ -45,6 +46,7 @@ def main() -> None:
             config=config,
             config_path=DEFAULT_CONFIG_PATH,
             history=ChatHistory(),
+            service_connector=lambda: attach_terminal(config),
         )
         app.run()
     finally:

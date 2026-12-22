@@ -68,8 +68,17 @@ class CompanionSection:
     enabled: bool = True
     max_reply_chars: int = 300
     max_output_tokens: int = 512
+    orphan_timeout_s: float = 30.0  # shutdown_on_last_client: exit this long after the last one left
+
+
+@dataclass(slots=True)
+class ServiceSection:
+    """Always-on companion service (``python -m core.companion_service``)."""
+
+    host: str = "127.0.0.1"  # loopback only
     port: int = 8765
-    orphan_timeout_s: float = 30.0  # server exits this long after its last WS client left
+    persistent: bool = True  # runs until Ctrl+C
+    shutdown_on_last_client: bool = False
 
 
 @dataclass(slots=True)
@@ -134,6 +143,7 @@ class AppConfig:
     ui: UISection = field(default_factory=UISection)
     paths: PathsSection = field(default_factory=PathsSection)
     companion: CompanionSection = field(default_factory=CompanionSection)
+    service: ServiceSection = field(default_factory=ServiceSection)
     tts: TTSSection = field(default_factory=TTSSection)
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
@@ -179,8 +189,13 @@ class AppConfig:
                 "enabled": self.companion.enabled,
                 "max_reply_chars": self.companion.max_reply_chars,
                 "max_output_tokens": self.companion.max_output_tokens,
-                "port": self.companion.port,
                 "orphan_timeout_s": self.companion.orphan_timeout_s,
+            },
+            "service": {
+                "host": self.service.host,
+                "port": self.service.port,
+                "persistent": self.service.persistent,
+                "shutdown_on_last_client": self.service.shutdown_on_last_client,
             },
             "tts": {
                 "model": self.tts.model,
@@ -238,6 +253,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     ui_raw = raw.get("ui", {})
     paths_raw = raw.get("paths", {})
     companion_raw = raw.get("companion", {})
+    service_raw = raw.get("service", {})
     tts_raw = raw.get("tts", {})
     quota_raw = raw.get("quota", {})
     idle_raw = raw.get("idle", {})
@@ -282,8 +298,13 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             enabled=bool(companion_raw.get("enabled", True)),
             max_reply_chars=int(companion_raw.get("max_reply_chars", 300)),
             max_output_tokens=int(companion_raw.get("max_output_tokens", 512)),
-            port=int(companion_raw.get("port", 8765)),
             orphan_timeout_s=float(companion_raw.get("orphan_timeout_s", 30)),
+        ),
+        service=ServiceSection(
+            host=str(service_raw.get("host", "127.0.0.1")),
+            port=int(service_raw.get("port", 8765)),
+            persistent=bool(service_raw.get("persistent", True)),
+            shutdown_on_last_client=bool(service_raw.get("shutdown_on_last_client", False)),
         ),
         tts=TTSSection(
             model=str(tts_raw.get("model", "s3-pro-free")),

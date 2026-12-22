@@ -406,3 +406,19 @@ once a second and never leaves a read pending. Regression tests: `tests/test_orb
 ### Future (not implemented)
 Click on the orb → listening pulse (colour A) → thinking (colour B) → speaking (the existing amplitude
 visuals). This belongs with TTS/voice-driven interaction, later.
+
+## Phase 7a: always-on companion service + Discord text bot (2026-12-22)
+
+- `core/orb_server.py` is now `core/companion_service.py` (`OrbServer` -> `CompanionService`). It runs until
+  Ctrl+C. The parent-pipe watchdog is gone. The last-client watchdog only runs with
+  `--shutdown-on-last-client` (F6 passes it when it has to start the service itself), or with
+  `[service] shutdown_on_last_client = true` / `persistent = false`.
+- **Discovery:** the token is new at every start, so the service publishes port + token in
+  `memory/service.json` (gitignored). `core/service_link.py` reads it and checks `GET /health`.
+- **Mic:** in always-on mode the STT sidecar runs only while an orb is connected (3 s grace for reconnects).
+- **Routing:** voice -> `both`; screenshot, proactive, discord -> `all`; terminal -> `terminal`. Terminal turns
+  are still mirrored to Discord (user decision): the service sends `user_message` to Discord clients, and the
+  bot posts it and the reply unless `[discord] mirror_terminal = false`.
+- **Terminal:** attached at startup or at F6 if a service is found. F1 / F4 / Ctrl+N work while attached and are
+  refused only while the orb is open. If the service stops, the terminal goes back to local mode.
+- **Bot:** `discord_bot/` (`Bridge` = logic, `NeuroBot` = discord.py wiring, `ServiceClient` = WS + reconnect).

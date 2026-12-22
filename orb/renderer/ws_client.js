@@ -1,8 +1,8 @@
-// Real feed: WebSocket client to core/orb_server.py (127.0.0.1 only).
+// Real feed: WebSocket client to core/companion_service.py (127.0.0.1 only).
 // Pure parts (backoff, URL building, the reconnecting client) load in node for tests;
 // the browser part boots only when the orb is not running with --fake.
 //
-// Wire format (see core/orb_server.py):
+// Wire format (see core/companion_service.py):
 //   send  {type: "chat", text, image_b64?, image_mime?}
 //         {type: "activity", last_interaction_ms, cursor_speed, orb_hovered}   (idle_feed.js)
 //         {type: "screenshot", id, ok, image_b64?, image_mime?}                (answers request_screenshot)
@@ -15,8 +15,8 @@
 //         {type: "idle", state} | {type: "request_screenshot", id} | {type: "settings", theme, muted}
 //         {type: "error", error}
 //
-// Watchdog: if the server stays unreachable for GIVE_UP_MS (it exits when the terminal
-// dies), the client stops retrying and the orb quits instead of lingering as an orphan.
+// Watchdog: if the server stays unreachable for GIVE_UP_MS (it was
+// stopped), the client stops retrying and the orb quits instead of lingering as an orphan.
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;

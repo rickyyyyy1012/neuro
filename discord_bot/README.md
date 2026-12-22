@@ -1,0 +1,127 @@
+# Discord text bot
+
+Connects one Discord text channel to the companion. The bot is only a client: the brain, history
+and voice live in the companion service, which must be running first.
+
+## Set up
+
+1. **Install the library** into the main Python environment (not the STT one):
+
+   ```powershell
+   python -m pip install -r discord_bot/requirements.txt
+   ```
+
+2. **Create the bot.** Open <https://discord.com/developers/applications>, choose
+   **New Application**, name it, then open the **Bot** page.
+   - **Reset Token**, then copy the token. Discord shows it once.
+   - Under **Privileged Gateway Intents**, turn on **Message Content Intent**.
+
+3. **Store the token** in the Windows credential store. Replace `PASTE` with it:
+
+   ```powershell
+   python -c "import keyring; keyring.set_password('discord','token','PASTE')"
+   ```
+
+   The command stays in your PowerShell history. To avoid that, run this and paste at the prompt:
+
+   ```powershell
+   python -c "import getpass, keyring; keyring.set_password('discord','token',getpass.getpass('Token: '))"
+   ```
+
+   A `DISCORD_TOKEN` environment variable works too and wins over the stored token. Never put the
+   token in `config.toml`.
+
+4. **Invite the bot.** On the **OAuth2** page, open **URL Generator**.
+   - Scopes: `bot` and `applications.commands`.
+   - Bot permissions: **View Channels**, **Send Messages**, **Send Messages in Threads**,
+     **Create Public Threads**, **Read Message History**, **Attach Files**.
+   - Open the generated URL and add the bot to your server.
+
+5. **Copy the ids.** In Discord, turn on **Settings > Advanced > Developer Mode**. Right-click your
+   server and choose **Copy Server ID**, then right-click the channel and choose **Copy Channel ID**.
+   Put them in `config.toml`:
+
+   ```toml
+   [discord]
+   enabled = true
+   guild_id = 123456789012345678
+   chat_channel_id = 234567890123456789
+   active_chat_id = "Companion"
+   mirror_terminal = true
+   ```
+
+**Use a private channel.** Everyone who can write in it talks to your companion, which uses your
+memory and Gemini quota. Everyone who can read it can use `/import` on any of your saved chats.
+
+## Run
+
+From the repo root, in two windows:
+
+```powershell
+python -m core.companion_service
+```
+
+```powershell
+python -m discord_bot.bot
+```
+
+If the service is not running, the bot says so and exits with code 1. If the service stops later,
+the bot stays up and reconnects by itself (after 1 s, 2 s, 4 s, 8 s, then every 10 s).
+
+### Start with Windows
+
+This puts a minimized shortcut for each in your Startup folder. Run it from the repo root:
+
+```powershell
+$shell = New-Object -ComObject WScript.Shell
+foreach ($module in 'core.companion_service', 'discord_bot.bot') {
+    $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) "neuro $module.lnk"))
+    $link.TargetPath = (Get-Command python).Source
+    $link.Arguments = "-m $module"
+    $link.WorkingDirectory = (Get-Location).Path
+    $link.WindowStyle = 7
+    $link.Save()
+}
+```
+
+At sign-in the bot can start before the service is ready and exit. If that happens, start the bot by
+hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
+
+## What appears where
+
+| Message comes from | In Discord | In the terminal | Orb |
+|---|---|---|---|
+| Discord | reply | `[discord] text`, reply | bubble, spoken |
+| Terminal | `[terminal] text`, reply | reply | spoken only |
+| Orb screenshot | reply | `[screenshot] text`, reply | bubble, spoken |
+| Proactive | message | message | bubble, spoken |
+| Voice | nothing | `[voice] text`, reply | bubble, spoken |
+
+- `mirror_terminal = false` keeps everything typed in the terminal out of Discord. While it is on,
+  terminal messages are posted from **every** chat, not only the Companion one.
+- The orb plays the audio, so replies are only spoken while the orb is open.
+- `active_chat_id` is the saved chat that Discord messages go to: a chat id from `/chats`, or
+  `"Companion"`.
+- One image per message is sent to the model (png, jpg or webp, up to 5 MB). Other files become
+  `[attachment: name]`.
+
+## Commands
+
+They work only in the companion channel.
+
+- `/chats` lists recent chats with their ids.
+- `/import <chat_id>` replays a chat into a new public thread, oldest first. It takes an id or a
+  title. Discord limits how fast bots post, so long chats take a while. Messages you write in the
+  thread are not sent to the companion.
+- `/status` shows requests today, the model and the mood.
+
+## Problems
+
+| Log message | Fix |
+|---|---|
+| `no Discord bot token` | step 3 |
+| `Discord rejected the bot token` | reset the token (step 2) and store the new one |
+| `turn on Message Content Intent` | step 2 |
+| `cannot open chat_channel_id` | check the id, and that the bot can see the channel |
+| `slash commands not registered` | check `guild_id`, and invite again with `applications.commands` |
+| `companion service not reachable` | start `python -m core.companion_service` first |

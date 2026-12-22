@@ -4,10 +4,9 @@ Read this first in a fresh Claude Code session. Do NOT re-read every file —
 use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
-- master: includes Phases 1–5 + eye-clipping fix (verify with `git log --oneline -5`)
-- Latest commit: 0b327ea fix: orb eyes clipped during emotion + gaze shifts
-- Python tests: 195 passed (`python -m pytest -q`)
-- Node tests: 57 passed (`cd orb && npm test`)
+- master: includes Phases 1–6.5; Phase 7a is on `feat/discord-bot-phase7a`
+- Python tests: 293 passed (`python -m pytest -q`)
+- Node tests: 72 passed (`cd orb && npm test`)
 
 ## Phases
 - Phase 1 — backend (brain, mood, Fish TTS client, quota, idle, orb_server) — DONE
@@ -54,6 +53,25 @@ use this to orient, then read only files relevant to the next phase.
     Error snippets (~120 chars) appear in the terminal and logs; inspect the `error` field in
     `logs/requests.jsonl` for voice-turn failures. Terminal-typed error text is unchanged.
   - Unverified live: real mic + model (needs `stt/setup.ps1` and a manual F6 run).
+- Phase 6.5 — PERSONA + CUE ENFORCEMENT — DONE (merged):
+  - Persona uses dry wit; cues are off by default, with at most one cue per reply.
+  - `[laugh]` is limited to at most one in four replies and is never consecutive.
+  - `build_contents` strips cue tags from history context so the model cannot see past cues.
+  - `brain.py` enforces the `[laugh]` limits and one-cue maximum after
+    `parse_and_validate`, checking the last three replies. The enforced reply is what gets stored.
+- Phase 7a — ALWAYS-ON SERVICE + DISCORD TEXT BOT — DONE (feat/discord-bot-phase7a):
+  - `core/orb_server.py` became `core/companion_service.py`; start it with
+    `python -m core.companion_service`. It runs until Ctrl+C. F6 uses it if it is running, else starts
+    its own with `--shutdown-on-last-client`. No parent-pipe watchdog any more.
+  - Port + token are published in `memory/service.json`; `core/service_link.py` finds the service.
+  - The terminal attaches at startup ("Service: attached"). Ctrl+Q never stops the service.
+  - `python -m discord_bot.bot`: one channel <-> the Companion chat, `/import`, `/chats`, `/status`.
+    Setup in `discord_bot/README.md`. Terminal messages are mirrored to Discord unless
+    `[discord] mirror_terminal = false`.
+  - In always-on mode the mic is open only while an orb is connected.
+  - Unverified live: real Discord (needs a token, `guild_id` and `chat_channel_id`), and F6 with a real
+    Electron window against the always-on service.
+  - Next: 7b/7c = Discord voice.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ## Key decisions (do NOT re-litigate)
@@ -96,11 +114,10 @@ HIGH), or leave thinking at MINIMAL for the orb path.
   QuotaGuard.can_proactive()
 - Activity time in IdleController only moves forward; last_interaction_ms = "ms ago"
 - Orb settings live in [orb] (theme, muted), written with save_section; never [ui] theme
-- Parent-death watchdog = stdin pipe EOF (--parent-pipe); server orphan timeout 30s;
+- Parent-pipe watchdog removed in Phase 7a. An F6-started server exits 30 s after its last client;
   Electron gives up 60s
 - NEVER block a thread in stdin.read() in the server: on Windows it hangs every
-  subprocess spawn (that was the Phase 4 "no reply" regression). Poll with
-  parent_pipe_closed() instead.
+  subprocess spawn (that was the Phase 4 "no reply" regression).
 
 ## Phase 4.5 decisions (do NOT re-litigate)
 - The terminal is the only text chat surface; the orb has no text box. Its only

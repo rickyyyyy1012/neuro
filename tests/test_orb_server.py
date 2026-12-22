@@ -1,4 +1,4 @@
-"""Offline tests for core.orb_server (127.0.0.1 ephemeral port, fake brain + fake TTS)."""
+"""Offline tests for core.companion_service (127.0.0.1 ephemeral port, fake brain + fake TTS)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ import pytest
 
 from core.config import AppConfig
 from core.orb_fakes import FakeBrain, FakeTTS
-from core.orb_server import OrbServer
+from core.companion_service import CompanionService
 
 
-async def _start(brain=None, tts=None) -> tuple[OrbServer, str]:
-    server = OrbServer(AppConfig(), brain or FakeBrain(), tts or FakeTTS())
+async def _start(brain=None, tts=None) -> tuple[CompanionService, str]:
+    server = CompanionService(AppConfig(), brain or FakeBrain(), tts or FakeTTS())
     port = await server.start(port=0)
     return server, f"http://127.0.0.1:{port}"
 
@@ -61,7 +61,7 @@ async def test_chat_round_trip_and_tts() -> None:
                 "type", "id", "reply", "emotion", "sfx", "mood", "source", "request_id", "user_text", "has_image",
                 "input_source", "display", "speak",
             }
-            assert (ev["input_source"], ev["display"], ev["speak"]) == ("screenshot", "both", True)
+            assert (ev["input_source"], ev["display"], ev["speak"]) == ("screenshot", "all", True)
             assert ev["request_id"] is None and ev["user_text"] == "hi orb" and ev["has_image"] is True
             assert ev["source"] == "chat" and ev["emotion"] == "happy"
             assert brain.calls[0][2] == (b"\x89PNGdata", "image/png")
@@ -147,7 +147,7 @@ async def test_proactive_test_broadcasts() -> None:
 
 
 async def test_ready_line_from_real_subprocess() -> None:
-    """`python -m core.orb_server --fake --port 0` prints the exact ORB_READY line (no model calls)."""
+    """`python -m core.companion_service --fake --port 0` prints the exact ORB_READY line (no model calls)."""
     import re
     import subprocess
     import sys
@@ -155,7 +155,7 @@ async def test_ready_line_from_real_subprocess() -> None:
 
     root = Path(__file__).resolve().parents[1]
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "core.orb_server", "--fake", "--port", "0",
+        sys.executable, "-m", "core.companion_service", "--fake", "--port", "0",
         cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     try:
@@ -176,13 +176,13 @@ async def test_ready_line_from_real_subprocess() -> None:
 
 
 def test_ready_line_format() -> None:
-    from core.orb_server import ready_line
+    from core.companion_service import ready_line
 
     assert ready_line(8765, "abc") == "ORB_READY port=8765 token=abc"
 
 
 async def test_status_endpoint_and_cors() -> None:
-    server = OrbServer(
+    server = CompanionService(
         AppConfig(), FakeBrain(), FakeTTS(),
         status_source=lambda: {"ok_count": 7, "daily_limit": 500, "remaining": 493, "mood": {"energy": 0.5}},
     )
@@ -218,7 +218,7 @@ async def test_default_status_reads_telemetry_and_mood(tmp_path) -> None:
         json.dumps({"energy": 0.9, "mischief": 0.1, "updated_at": "2026-12-20T00:00:00+00:00"})
     )
     cfg = AppConfig(paths=PathsSection(memory_dir=str(tmp_path / "memory"), requests_log=str(log)))
-    status = OrbServer(cfg, FakeBrain(), FakeTTS())._default_status()
+    status = CompanionService(cfg, FakeBrain(), FakeTTS())._default_status()
     assert status["ok_count"] == 1 and status["daily_limit"] == 500 and status["remaining"] == 499
     assert status["mood"]["energy"] == 0.9
 
@@ -256,7 +256,7 @@ async def test_chat_reply_broadcast_to_terminal_and_renderer() -> None:
                 seen = await _recv_reply(term)
                 assert seen["request_id"] is None and seen["has_image"] is True
                 assert seen["user_text"] == "Look at my screen."
-                assert seen["display"] == "both"
+                assert seen["display"] == "all"
                 assert (await _recv_reply(orb))["id"] == seen["id"]
         assert brain.calls[0][:2] == ("chat", "from terminal")
     finally:
@@ -284,7 +284,7 @@ async def test_screenshot_never_requested_from_terminal_link() -> None:
     from core.config import IdleSection
 
     cfg = AppConfig(idle=IdleSection(screen_checkin=True))
-    server = OrbServer(cfg, FakeBrain(), FakeTTS(), screenshot_timeout_s=0.3)
+    server = CompanionService(cfg, FakeBrain(), FakeTTS(), screenshot_timeout_s=0.3)
     port = await server.start(port=0, background=False)
     base = f"http://127.0.0.1:{port}"
     try:

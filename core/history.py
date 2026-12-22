@@ -164,6 +164,14 @@ class ChatHistory:
             if item.get("type") != "meta" and item.get("role") in ("user", "assistant")
         ]
 
+    def load_entries(self, chat_id: str) -> list[dict[str, str]]:
+        """Like ``load_messages`` but with each message's stored ``ts``."""
+        return [
+            {"ts": str(item.get("ts", "")), "role": str(item["role"]), "content": str(item.get("content", ""))}
+            for item in self._read_lines(chat_id)
+            if item.get("type") != "meta" and item.get("role") in ("user", "assistant")
+        ]
+
     def set_title(self, chat_id: str, title: str) -> None:
         title = " ".join(title.split()) or DEFAULT_TITLE
         items = self._read_lines(chat_id)

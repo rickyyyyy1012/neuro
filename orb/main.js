@@ -1,5 +1,5 @@
 // Electron main process for the companion orb.
-// Live mode (default): the renderer talks to core/orb_server.py on ORB_PORT with ORB_TOKEN,
+// Live mode (default): the renderer talks to core/companion_service.py on ORB_PORT with ORB_TOKEN,
 // both set by core/orb_launcher.py (F6 in neuro-chat). `--fake` runs the offline fake feed.
 "use strict";
 

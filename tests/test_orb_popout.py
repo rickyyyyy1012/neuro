@@ -274,14 +274,14 @@ async def test_pending_request_cleared_when_orb_closes(tmp_path: Path) -> None:
 
 
 class ServerOrbSession:
-    """OrbSession stand-in that runs a real in-process OrbServer (FakeBrain, no model/TTS
+    """OrbSession stand-in that runs a real in-process CompanionService (FakeBrain, no model/TTS
     calls, no Electron) and opens the terminal link with the real open_orb_link."""
 
     def __init__(self, brain: Any) -> None:
         from core.orb_fakes import FakeTTS
-        from core.orb_server import OrbServer
+        from core.companion_service import CompanionService
 
-        self.server = OrbServer(AppConfig(), brain, FakeTTS())
+        self.server = CompanionService(AppConfig(), brain, FakeTTS())
         self.electron = FakeElectron()
         self.entered = asyncio.Event()
         self.link: Any | None = None

@@ -24,6 +24,9 @@ gemini = [
     "google-genai>=1.0.0",
     "keyring>=25.0.0",
 ]
+discord = [
+    "discord.py>=2.4",
+]
 memory = [
     "sqlite-vec>=0.1.6",
     "sentence-transformers>=3.0.0",

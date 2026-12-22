@@ -1,17 +1,17 @@
 # orb: desktop companion window
 
-An Electron window for neuro-chat's companion. In live mode it talks to `core/orb_server.py`
+An Electron window for neuro-chat's companion. In live mode it talks to `core/companion_service.py`
 over a local WebSocket. In `--fake` mode it runs offline with canned replies.
 
 ## Run
 
-The normal way is from neuro-chat: press **F6**. The terminal pauses and `core/orb_launcher.py`
-does the rest:
-1. Starts `python -m core.orb_server`.
-2. Waits for its `ORB_READY port=… token=…` line.
-3. Starts Electron with `ORB_PORT` / `ORB_TOKEN` set.
+The normal way is from neuro-chat: press **F6**. `core/orb_launcher.py` does the rest:
+1. If the always-on companion service is running, uses it. Otherwise starts
+   `python -m core.companion_service --shutdown-on-last-client` and waits for its
+   `ORB_READY port=… token=…` line.
+2. Starts Electron with `ORB_PORT` / `ORB_TOKEN` set.
 
-Pop-back or Ctrl+Q in the orb closes it and the terminal resumes.
+Pop-back or Ctrl+Q in the orb closes it. An always-on service keeps running.
 
 ```powershell
 cd orb
@@ -39,7 +39,7 @@ npm start        # live mode; needs ORB_PORT/ORB_TOKEN (use F6 instead)
   - `Ctrl+Q` pops back. `Esc` never quits.
   - `D` toggles the dev overlay. In live mode it also shows requests today / limit and the mood, from `GET /status`.
   - `S` / `A` (fake mode): sleep-cycle and amplitude previews.
-- **Connection:** a red dot on the orb's rim means the WebSocket is down. The orb retries after 1 s, 2 s, 4 s, 8 s, then every 10 s, with the same token. A screenshot sent while disconnected shows an error. If the server stays unreachable for 60 s (it exits when the terminal dies), the orb quits by itself.
+- **Connection:** a red dot on the orb's rim means the WebSocket is down. The orb retries after 1 s, 2 s, 4 s, 8 s, then every 10 s, with the same token. A screenshot sent while disconnected shows an error. If the server stays unreachable for 60 s, the orb quits by itself.
 - **Proactive messages:** the server sometimes speaks first while you are around but not using the orb. These show with a soft double glow pulse and a dashed, italic bubble. The orb sleeps (and stays quiet) after `[idle] asleep_after_s` of no cursor movement.
 
 ## Files

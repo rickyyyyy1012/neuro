@@ -1,6 +1,6 @@
 """Offline smoke check for the orb service: FakeBrain + mocked TTS, no external calls.
 
-Starts OrbServer on 127.0.0.1 (ephemeral port), sends one chat over the WebSocket,
+Starts CompanionService on 127.0.0.1 (ephemeral port), sends one chat over the WebSocket,
 fetches /tts/<id>, and checks /health and a bad-token 401.
 
     python scripts/orb_server_check.py
@@ -18,11 +18,11 @@ import aiohttp  # noqa: E402
 
 from core.config import AppConfig  # noqa: E402
 from core.orb_fakes import FakeBrain, FakeTTS  # noqa: E402
-from core.orb_server import OrbServer  # noqa: E402
+from core.companion_service import CompanionService  # noqa: E402
 
 
 async def main() -> int:
-    server = OrbServer(AppConfig(), FakeBrain(), FakeTTS())
+    server = CompanionService(AppConfig(), FakeBrain(), FakeTTS())
     port = await server.start(port=0)
     base = f"http://127.0.0.1:{port}"
     try:

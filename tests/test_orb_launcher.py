@@ -99,8 +99,8 @@ async def test_spawns_server_then_electron_and_stops_both(tmp_path: Path) -> Non
         session_port = spawner.calls  # inspected below
 
     (s_args, s_kw), (e_args, e_kw) = session_port
-    assert s_args == (sys.executable, "-m", "core.orb_server", "--parent-pipe")
-    assert s_kw["stdin"] == subprocess.PIPE  # parent-death watchdog pipe
+    assert s_args == (sys.executable, "-m", "core.companion_service", "--shutdown-on-last-client")
+    assert s_kw["stdin"] == subprocess.DEVNULL  # never the terminal's own console input
     assert s_kw["stdout"] == subprocess.PIPE and s_kw["stderr"] == subprocess.PIPE
     assert s_kw["cwd"] == str(tmp_path)
 
@@ -207,6 +207,23 @@ def test_real_orb_install_resolves_to_exe_on_windows() -> None:
     assert electron_binary(root).name == "electron.exe"
 
 
+async def test_attach_starts_only_electron_and_leaves_the_service_alone(tmp_path: Path) -> None:
+    """F6 while the always-on service runs: no second server, no second terminal link."""
+    electron = FakeProc()
+    spawner = Spawner(electron)
+
+    async def factory(port: int, token: str) -> Any:
+        raise AssertionError("the terminal is already linked")
+
+    session = _session(tmp_path, spawner, attach=(9001, TOKEN), link_factory=factory)
+    async with session as handle:
+        assert handle is electron and session.server is None and session.link is None
+    (args, kw), = spawner.calls
+    assert args == (str(tmp_path / "electron.exe"), ".")
+    assert kw["env"]["ORB_PORT"] == "9001" and kw["env"]["ORB_TOKEN"] == TOKEN
+    assert electron.terminate_calls == 1
+
+
 # ------------------------------------------------- Phase 5: terminal WS link
 
 
@@ -257,9 +274,9 @@ async def test_real_link_against_orb_server() -> None:
     from core.config import AppConfig
     from core.orb_fakes import FakeBrain, FakeTTS
     from core.orb_launcher import open_orb_link
-    from core.orb_server import OrbServer
+    from core.companion_service import CompanionService
 
-    srv = OrbServer(AppConfig(), FakeBrain(), FakeTTS())
+    srv = CompanionService(AppConfig(), FakeBrain(), FakeTTS())
     port = await srv.start(port=0, background=False)
     try:
         link = await open_orb_link(port, srv.token)
