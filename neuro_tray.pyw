@@ -1,7 +1,7 @@
 """Neuro in the notification area: the companion service and the Discord bot, without a window.
 
 Double-click it, or ``neuro-tray.cmd``. A service or bot that is already running is used as it is, and only
-what the tray started is stopped by "Quit Neuro". There is no terminal chat and no orb; ``neuro.cmd`` can be
+what the tray started is stopped by "Quit Neuro". There is no terminal chat; ``neuro.cmd`` can be
 opened next to it and uses the same service. Log: ``logs/tray.log``.
 """
 

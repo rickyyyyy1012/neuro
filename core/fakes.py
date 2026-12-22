@@ -1,4 +1,4 @@
-"""Offline stand-ins for the orb service: a canned brain and a fake TTS (no network)."""
+"""Offline stand-ins for the companion service: a canned brain and a fake TTS (no network)."""
 
 from __future__ import annotations
 
@@ -21,8 +21,6 @@ class FakeBrain:
     def _result(self, reply: str, source: str) -> BrainResult:
         return BrainResult(
             reply=reply,
-            emotion="happy",
-            sfx="pop",
             mood_delta={"energy": 0.0, "mischief": 0.0},
             new_memory=None,
             source=source,

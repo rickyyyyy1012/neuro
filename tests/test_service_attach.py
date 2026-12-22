@@ -13,42 +13,11 @@ from textual.widgets import Static
 from core.companion_service import CompanionService
 from core.config import AppConfig, PathsSection
 from core.history import ChatHistory
-from core.orb_fakes import FakeBrain, FakeTTS
+from core.fakes import FakeBrain, FakeTTS
 from core.service_link import attach_terminal, service_file, write_service_file
 from providers.fake import FakeProvider
 from ui.chat import ChatApp, PasteInput, _reaction_line
 from ui.history import HistoryScreen
-
-
-class FakeElectron:
-    def __init__(self) -> None:
-        self.closed = asyncio.Event()
-
-    async def wait(self) -> int:
-        await self.closed.wait()
-        return 0
-
-
-class FakeOrbSession:
-    link = None
-    link_error = None
-
-    def __init__(self) -> None:
-        self.electron = FakeElectron()
-        self.entered = asyncio.Event()
-        self.exited = False
-        self.attach: Any = "never called"
-
-    def __call__(self, attach: Any = None) -> FakeOrbSession:
-        self.attach = attach
-        return self
-
-    async def __aenter__(self) -> FakeElectron:
-        self.entered.set()
-        return self.electron
-
-    async def __aexit__(self, *exc: object) -> None:
-        self.exited = True
 
 
 async def _until(predicate: Any, timeout: float = 5.0) -> None:
@@ -70,10 +39,9 @@ class Rig:
         self.server = CompanionService(self.config, self.brain, FakeTTS())
         self.provider = FakeProvider(chunk_delay_seconds=0.0)
         self.history = ChatHistory(tmp_path / "history")
-        self.orb = FakeOrbSession()
         self.app = ChatApp(
             provider=self.provider, config=self.config, config_path=tmp_path / "config.toml", history=self.history,
-            orb_session_factory=self.orb, service_connector=lambda: attach_terminal(self.config),
+            service_connector=lambda: attach_terminal(self.config),
         )
 
     async def start_service(self) -> None:
@@ -105,9 +73,8 @@ async def test_reachable_service_gets_the_chat(rig: Rig) -> None:
         async with rig.app.run_test(size=(120, 30)) as pilot:
             await _until(lambda: rig.attached)
             await pilot.pause()
-            assert rig.hint_shown() and not rig.app.orb_open
+            assert rig.hint_shown()
             assert str(rig.app.query_one("#service-status", Static).render()) == "Service: attached"
-            await _until(lambda: rig.server._active_chat_id == rig.app.chat_id)  # noqa: SLF001
 
             await pilot.press("h", "i", "enter")
             await _until(lambda: rig.last(1) == [("assistant", "you said: hi")])
@@ -203,7 +170,7 @@ async def test_reactions_show_in_the_terminal(rig: Rig) -> None:
             assert rig.last(2)[0] == ("user", '[discord reaction] ricky reacted \U0001f44d to "hm"')
 
 
-async def test_switching_chats_works_and_moves_the_voice_chat(rig: Rig) -> None:
+async def test_switching_chats_while_attached(rig: Rig) -> None:
     await rig.start_service()
     async with rig.app.run_test(size=(120, 30)) as pilot:
         await _until(lambda: rig.attached)
@@ -211,38 +178,49 @@ async def test_switching_chats_works_and_moves_the_voice_chat(rig: Rig) -> None:
         before = rig.app.chat_id
         await pilot.press("ctrl+n")
         await _until(lambda: rig.app.chat_id != before)
-        await _until(lambda: rig.server._active_chat_id == rig.app.chat_id)  # noqa: SLF001
+        await pilot.press("h", "i", "enter")
+        await _until(lambda: rig.last(1) == [("assistant", "you said: hi")])
+        assert rig.brain.chat_kwargs[-1]["chat_id"] == rig.app.chat_id
 
 
-async def test_f6_reuses_the_service_and_closing_the_orb_keeps_it(rig: Rig) -> None:
+async def test_proactive_watch_and_screenshot_turns_show_in_the_terminal(rig: Rig) -> None:
+    import aiohttp
+
+    await rig.start_service()
+    async with rig.app.run_test(size=(120, 30)):
+        await _until(lambda: rig.attached)
+        base, token = f"http://127.0.0.1:{rig.server.port}", rig.server.token
+        picture = {"type": "chat", "text": "Look at my screen.", "image_b64": "aGk=", "image_mime": "image/png"}
+        async with aiohttp.ClientSession() as s:
+            async with s.post(f"{base}/proactive/test", params={"token": token}) as r:
+                assert r.status == 200
+            await _until(lambda: rig.last(1) == [("assistant", "psst, still there?")])
+            for client, source, label in (("discord", "watch", "watch"), ("other", "screenshot", "screenshot")):
+                async with s.ws_connect(f"{base}/ws", params={"token": token, "client": client}) as ws:
+                    await ws.send_json({**picture, "source": source})
+                    await _until(lambda label=label: rig.last(2) == [
+                        ("user", f"[{label}] Look at my screen."), ("assistant", "you said: Look at my screen.")])
+
+
+async def test_an_error_for_our_message_ends_the_spinner(rig: Rig) -> None:
+    async def fail(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("secret detail")
+
+    rig.brain.companion_turn = fail  # type: ignore[method-assign]
     await rig.start_service()
     async with rig.app.run_test(size=(120, 30)) as pilot:
         await _until(lambda: rig.attached)
-        await pilot.press("f6")
-        await asyncio.wait_for(rig.orb.entered.wait(), 5)
-        assert rig.orb.attach == (rig.server.port, rig.server.token)
         await pilot.press("h", "i", "enter")
-        await _until(lambda: rig.last(1) == [("assistant", "you said: hi")])
-        assert len(rig.server._sockets) == 1  # noqa: SLF001 - no second terminal link
-
-        rig.orb.electron.closed.set()
-        await _until(lambda: not rig.app.orb_open)
-        assert rig.orb.exited and rig.attached and rig.hint_shown()
-        assert rig.last(1) == [("assistant", "you said: hi")]  # transcript kept
-        await pilot.press("y", "o", "enter")
-        await _until(lambda: rig.last(1) == [("assistant", "you said: yo")])
+        await _until(lambda: rig.last(1) == [("error", "Companion error: RuntimeError")])
+        assert not rig.app.is_streaming and rig.app.messages == []  # the unanswered message is dropped
 
 
-async def test_f6_finds_a_service_started_after_the_terminal(rig: Rig) -> None:
+async def test_f6_does_nothing(rig: Rig) -> None:
     async with rig.app.run_test(size=(120, 30)) as pilot:
-        await rig.app.workers.wait_for_complete()
-        assert not rig.attached
-        await rig.start_service()
+        before = list(rig.app.transcript)
         await pilot.press("f6")
-        await asyncio.wait_for(rig.orb.entered.wait(), 5)
-        assert rig.attached and rig.orb.attach == (rig.server.port, rig.server.token)
-        rig.orb.electron.closed.set()
-        await _until(lambda: not rig.app.orb_open)
+        await pilot.pause()
+        assert rig.app.transcript == before and "F6" not in str(rig.app.query_one("#key-hints", Static).render())
 
 
 async def test_losing_the_service_falls_back_to_local_mode(rig: Rig) -> None:

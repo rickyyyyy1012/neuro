@@ -55,7 +55,6 @@ and voice live in the companion service, which must be running first.
    mirror_terminal = true
    owner_name = "ricky"
    voice_enabled = true
-   voice_mute_orb = true
    owner_user_id = 345678901234567890
    channels = { "234567890123456789" = "Companion", "456789012345678901" = "Friends" }
    screen_trigger_phrases = ["look at my screen", "what's on my screen"]
@@ -142,14 +141,13 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 
 ## What appears where
 
-| Message comes from | In Discord | In the terminal | Orb |
+| Message comes from | In Discord | In the terminal | Spoken in the call |
 |---|---|---|---|
-| Discord | reply | `[discord] Alice: text`, reply (see replies below) | bubble, spoken |
-| Terminal | `**ricky (terminal)** — text`, reply | reply | spoken only |
-| Orb screenshot | reply | `[screenshot] text`, reply | bubble, spoken |
-| Proactive | message | message | bubble, spoken |
-| Voice (orb microphone) | nothing | `[voice] text`, reply | bubble, spoken |
-| Voice (Discord call) | `**ricky (voice):** text`, reply | `[discord voice] ricky: text`, reply | bubble; spoken in the call |
+| Discord | reply | `[discord] Alice: text`, reply (see replies below) | yes |
+| Terminal | `**ricky (terminal)** — text`, reply | reply | no |
+| Proactive | message | message | yes |
+| Voice (Discord call) | `**ricky (voice):** text`, reply | `[discord voice] ricky: text`, reply | yes |
+| `/watch` | reply | `[watch] text`, reply | yes |
 
 - `owner_name` is the name on mirrored terminal messages. The bot account posts them.
 - Discord's **Reply** feature works: the companion is told which message you answered (up to 300
@@ -162,7 +160,7 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 - Emoji in replies are shown but not spoken.
 - `mirror_terminal = false` keeps everything typed in the terminal out of Discord. While it is on,
   terminal messages are posted from **every** chat, not only the Companion one.
-- Replies are spoken by the orb while it is open, or by the bot while it is in a voice call (see Voice).
+- Replies are only spoken while the bot is in a voice call and not muted (see Voice).
 - `active_chat_id` only matters without `channels`: the chat that `chat_channel_id` talks to.
 - One image per message is sent to the model (png, jpg or webp, up to 5 MB). Other files become
   `[attachment: name]`.
@@ -190,19 +188,17 @@ The bot can join a voice channel, speak Neuro's replies there, and listen to you
 3. In the companion channel:
    - `/join <channel>` joins a voice channel.
    - `/leave` leaves it and clears the mute.
-   - `/vmute` turns the bot's voice off or on. It stays in the call, and while muted the orb speaks instead.
+   - `/vmute` turns the bot's voice off or on. It stays in the call.
    - `/vcstatus` shows which channel it is in.
 
 Settings under `[discord]`; restart the service and the bot after a change:
 
 - `voice_enabled = false` refuses `/join`.
-- `voice_mute_orb = true` keeps the orb silent while the bot speaks. With `false` both speak.
 
 Good to know:
 
-- Messages typed in the terminal are spoken by the orb only, never in the call.
+- Answers to messages typed in the terminal are not spoken.
 - A new reply cuts off the one that is still playing.
-- While the bot is in a call, the orb's microphone is paused: talk to Neuro in the call. `/leave` turns it back on.
 
 ### Talking to Neuro in a call
 

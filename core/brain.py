@@ -20,7 +20,7 @@ from core.emoji import is_emoji
 from core.history import ChatHistory
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
-from core.persona import EMOTIONS, SFX, build_system_instruction
+from core.persona import build_system_instruction
 from providers.gemini import attach_image
 
 HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
@@ -53,8 +53,6 @@ class JSONModel(Protocol):
 @dataclass(slots=True)
 class BrainResult:
     reply: str
-    emotion: str
-    sfx: str
     mood_delta: dict[str, float]
     new_memory: str | None
     source: str = "chat"
@@ -77,8 +75,6 @@ def build_schema() -> Any:
         type=T.OBJECT,
         properties={
             "reply": types.Schema(type=T.STRING, description="What you say aloud. Short."),
-            "emotion": types.Schema(type=T.STRING, enum=list(EMOTIONS)),
-            "sfx": types.Schema(type=T.STRING, enum=list(SFX)),
             "mood_delta": types.Schema(
                 type=T.OBJECT,
                 properties={
@@ -93,8 +89,8 @@ def build_schema() -> Any:
                 type=T.STRING, nullable=True, description="One emoji to react with. Usually null."
             ),
         },
-        required=["reply", "emotion", "sfx", "mood_delta", "new_memory", "react"],
-        property_ordering=["reply", "emotion", "sfx", "mood_delta", "new_memory", "react"],
+        required=["reply", "mood_delta", "new_memory", "react"],
+        property_ordering=["reply", "mood_delta", "new_memory", "react"],
     )
 
 
@@ -179,8 +175,6 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     """Coerce the model's JSON into a safe ``BrainResult``.
 
     - ``reply``: whitespace-collapsed, must be non-empty, truncated to ``max_reply_chars``.
-    - ``emotion``: one of ``EMOTIONS`` else ``"neutral"``.
-    - ``sfx``: one of ``SFX`` else ``"none"``.
     - ``mood_delta``: ``energy``/``mischief`` each clamped to +/-0.2 (missing/invalid -> 0).
     - ``new_memory``: trimmed string, or None if absent/empty.
     - ``react``: an emoji of at most ``MAX_REACT_CHARS``; anything else (text, a shortcode, too long) -> None.
@@ -191,13 +185,6 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     if not reply:
         raise BrainValidationError("model returned an empty reply")
     reply = _truncate(reply, max_reply_chars)
-
-    emotion = str(raw.get("emotion") or "").strip().lower()
-    if emotion not in EMOTIONS:
-        emotion = "neutral"
-    sfx = str(raw.get("sfx") or "").strip().lower()
-    if sfx not in SFX:
-        sfx = "none"
 
     delta_raw = raw.get("mood_delta")
     delta_raw = delta_raw if isinstance(delta_raw, dict) else {}
@@ -217,8 +204,7 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
         react = None
 
     return BrainResult(
-        reply=reply, emotion=emotion, sfx=sfx, mood_delta=mood_delta, new_memory=new_memory, source=source,
-        react=react,
+        reply=reply, mood_delta=mood_delta, new_memory=new_memory, source=source, react=react,
     )
 
 
@@ -370,7 +356,7 @@ class CompanionBrain:
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
     ) -> BrainResult:
-        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction | discord-voice
+        """``input_source`` (terminal | screenshot | discord | discord-reaction | discord-voice
         | watch) routes the reply's display in the companion service; the schema and saved history are the same for
         every source.
         For the Discord sources and ``watch`` ``chat_id`` may also be a chat title (``[discord] channels``).
@@ -403,10 +389,7 @@ class CompanionBrain:
         chat_id: str | None = None,
         image: tuple[bytes, str] | None = None,
     ) -> BrainResult:
-        """Unprompted turn: the seed is sent to the model but only the reply is saved.
-
-        ``image`` is only set for an opted-in screen check-in (``[idle] screen_checkin``).
-        """
+        """Unprompted turn: the seed is sent to the model but only the reply is saved."""
         return await self._turn(
             prompt_text=f"{PROACTIVE_PREFIX}\n{seed_text}",
             query=seed_text,

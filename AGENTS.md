@@ -5,7 +5,8 @@ Instructions and conventions for any coding agent working in this repository.
 ## Project Overview
 
 `neuro-chat` is a personal, zero-budget, terminal-based AI chatbot with a
-coding-agent-style TUI (inspired by Claude Code):
+coding-agent-style TUI (inspired by Claude Code), and a Discord bot (text and voice), which is the main way to
+talk to it. The TUI:
 
 - Bordered input box at the bottom
 - Scrolling output pane with streaming text
@@ -74,13 +75,11 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── persona.py         # companion system prompt
 │   ├── brain.py           # companion single-call JSON turns
 │   ├── idle.py            # idle/sleep + proactive scheduler
-│   ├── tts.py             # Fish Audio TTS client
+│   ├── tts.py             # Fish Audio TTS client (Neuro's voice in Discord calls)
 │   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
-│   ├── service_link.py    # finds/joins the running service (memory/service.json)
+│   ├── service_link.py    # finds/joins the running service (memory/service.json); the terminal's TerminalLink
 │   ├── process_control.py # Ctrl+Break = clean stop; single-instance claim; pid file (memory/bot.lock)
-│   ├── orb_launcher.py    # OrbSession: Electron (+ server if none runs) (F6)
-│   ├── stt_sidecar.py     # spawns/reads the local STT sidecar (voice)
-│   └── orb_fakes.py       # FakeBrain / FakeTTS for offline checks
+│   └── fakes.py           # FakeBrain / FakeTTS for tests and `--fake`
 ├── ui/
 │   ├── chat.py            # ChatApp, TranscriptLog, PasteInput
 │   ├── settings.py        # keyboard-only SettingsScreen modal
@@ -88,10 +87,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── theme.py           # themes + icon sets
 │   ├── widgets.py         # transcript entries + Rich renderers
 │   └── neuro.tcss         # the single stylesheet
-├── discord_bot/           # Discord text bot, a client of the service (see its README.md)
-├── orb/                   # Electron companion window (Node; `npm test` in orb/)
-├── assets/sfx/            # orb sound effects (Phase 2)
-├── stt/                   # STT sidecar: own Python 3.12 venv (stt/setup.ps1), never the main env
+├── discord_bot/           # Discord bot (text + voice), a client of the service, own Python 3.12 venv (see its README.md)
+├── scripts/               # manual checks: live_check.py (1 real request), service_check.py (offline)
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
 ├── history/               # gitignored chat transcripts
@@ -122,7 +119,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   calls). The main environment only needs discord.py for the tests.
 - **Run tests**: `python -m pytest`
 - **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
-- **Keybindings**: `F6` pop out to the desktop orb (the terminal stays usable and chats through the orb server until the orb closes; F1/F4/new chat wait until then), `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
+- **Keybindings**: `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
 - **UI themes**: Three Textual themes in `ui/theme.py` — `midnight` (default), `mono`, `amber`; selected by `[ui] theme`, switchable with `F3` or the settings modal. Do not add more without approval. All styles live in `ui/neuro.tcss`.
 - **Clipboard**: Always use `core/clipboard.py` (`pyperclip` with Textual OSC 52 / `App.clipboard` fallback). Never log clipboard contents.
 - **Chat history**: `core/history.py` stores one `history/<chat_id>.jsonl` per chat (first line is a
@@ -131,21 +128,18 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `vectors.db` stay global. Titles are never LLM-generated.
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
   reset), which needs the `tzdata` package on Windows.
-- **Companion orb**: see PLAN.md "Companion Orb" (Phases 1–4) and HANDOFF.md. Fish Audio key: `FISH_API_KEY`
-  or keyring `("fish-audio", "api_key")`. TTS telemetry goes to `logs/tts_requests.jsonl` so it does not
-  count against the Gemini quota. The orb server writes only the `[orb]` config section (`save_section`).
-- **Service clients**: `/ws?client=terminal|orb|discord|other`; no tag = the orb renderer. Reply `display` is
-  `terminal`, `both` (voice) or `all`; `speak_to` says who plays the audio (`orb`, `discord`). While attached, the service is the only writer of chat history.
+- **Fish Audio**: key in `FISH_API_KEY` or keyring `("fish-audio", "api_key")`. TTS telemetry goes to
+  `logs/tts_requests.jsonl` so it does not count against the Gemini quota.
+- **Service clients**: `/ws?client=terminal|discord|other`; no tag = `other`. Reply `display` is `terminal` or `all`;
+  `speak` (bool) means the Discord bot says it in its call. While attached, the service is the only writer of chat history.
   Tests must never write `memory/service.json`: `--fake` does not, unless `--service-file` is given.
-- **Speakers**: every entry in `vectors.db` has a `speaker_id`: `owner` (terminal, voice, `/watch`, the owner on
+- **Speakers**: every entry in `vectors.db` has a `speaker_id`: `owner` (terminal, `/watch`, the owner on
   Discord) or a guest's Discord user id. Pass it to `retrieve` / `add_fact` / `has_fact`; never mix speakers.
 - **Discord channels**: `[discord] channels` maps channel id -> chat title. Real ids stay out of commits. Tests never
   capture the real screen (mock `capture_primary_png` or `mss`).
 - **Discord voice receive**: only in `discord_bot/.venv` (discord-ext-voice-recv, faster-whisper). It reads discord.py's
   private DAVE session: keep the exact pins, never patch the libraries. Tests fake voice_recv, davey and Whisper.
 - **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
-- **Voice (STT)**: `stt/stt_service.py` runs in `stt/.venv` (Python 3.12, RealtimeSTT + faster-whisper,
-  CPU int8). Never install RealtimeSTT into the main environment. The service spawns it while the orb is
-  open (`[stt]` config); missing venv = voice disabled, orb unaffected. Tests never open a mic.
+- **Proactive turns**: the only activity signal is the user's last message on any client (`/watch` does not count).
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached
   option-list styles); use `ui.widgets.fade_in_backdrop`.

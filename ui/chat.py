@@ -24,7 +24,7 @@ from textual.widgets import Input, RichLog, Static
 from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 from core.clipboard import get_clipboard, set_clipboard
-from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
+from core.config import DEFAULT_CONFIG_PATH, AppConfig
 from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
 from core.telemetry import today_ok_count
@@ -41,25 +41,15 @@ SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
 REPLY_QUOTE_CHARS = 60  # how much of a replied-to Discord message is shown
 _REACTION = re.compile(r'\[(.+? reacted \S+) to your message: "(.*)"\]')  # built by discord_bot.bot
-KEY_HINTS = "F6 orb  ·  F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
-ORB_BANNER = "Orb open — chat here goes through the orb  ·  close the orb to return"
-ORB_ERROR_TEXT = {
+KEY_HINTS = "F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
+SERVICE_ERROR_TEXT = {
     "busy": "neuro is still answering the last message — try again in a moment.",
     "GeminiRateLimitError": "Rate limited by Gemini — try again in a bit.",
     "MissingAPIKeyError": "No Gemini key set up yet.",
 }
 
-# Returns an async context manager yielding the Electron process. Called with
-# ``attach=(port, token)`` when a companion service is already running, else without arguments.
-OrbSessionFactory = Callable[..., Any]
 # Joins a running companion service: core.service_link.AttachedService (``info``, ``link``) or None.
 ServiceConnector = Callable[[], Awaitable[Any]]
-
-
-def _default_orb_session(attach: tuple[int, str] | None = None) -> Any:
-    from core.orb_launcher import OrbSession
-
-    return OrbSession(attach=attach)
 
 
 def _reply_context(reply_to: Any) -> str:
@@ -155,7 +145,6 @@ class ChatApp(App[None]):
         Binding("f2", "copy_last_response", "Copy reply"),
         Binding("f3", "cycle_theme", "Theme"),
         Binding("f4", "open_history", "History"),
-        Binding("f6", "pop_out", "Orb"),
         Binding("ctrl+n", "new_chat", "New chat"),
         Binding("ctrl+l", "new_chat", "New chat"),  # "clear chat" == start a fresh chat
     ]
@@ -170,23 +159,15 @@ class ChatApp(App[None]):
         config: AppConfig | None = None,
         config_path: Path | str | None = None,
         history: ChatHistory | None = None,
-        orb_session_factory: OrbSessionFactory | None = None,
         service_connector: ServiceConnector | None = None,
     ) -> None:
         super().__init__()
-        self._orb_session_factory = orb_session_factory or _default_orb_session
-        self._orb_worker: Worker[None] | None = None
-        self.orb_open: bool = False
-        # Phase 5 unified chat: while the orb is open, sends go over this link (an
-        # core.orb_launcher.OrbLink) and the orb server is the only writer of history/memory.
-        self._orb_link: Any | None = None
-        self._orb_link_failed = False
-        # Service mode (Phase 7a): attached to an always-on companion service, orb open or not.
-        # None = local mode, and always None without a connector.
+        # Service mode: attached to an always-on companion service, which runs the turns and is then the
+        # only writer of history and memory. None = local mode, and always None without a connector.
         self._service_connector = service_connector
         self._service: Any | None = None
         self._service_worker: Worker[None] | None = None
-        self._orb_pending: str | None = None  # request_id of the terminal message in flight
+        self._pending_request: str | None = None  # request_id of the terminal message in flight
         self.provider = provider
         self.config = config if config is not None else AppConfig()
         self.config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
@@ -230,7 +211,6 @@ class ChatApp(App[None]):
         yield TranscriptLog(id="chat-pane", wrap=True, markup=False, highlight=False, min_width=20)
         yield Static(id="stream-view")
         yield Static(id="activity")
-        yield Static(ORB_BANNER, id="orb-banner")
         with Horizontal(id="input-box"):
             yield Static(self.icons.user_marker, id="prompt-marker")
             yield PasteInput(placeholder="Message neuro-chat…", id="chat-input")
@@ -250,7 +230,6 @@ class ChatApp(App[None]):
         self._cursor_timer = self.set_interval(CURSOR_INTERVAL, self._tick_cursor, pause=True)
         self.theme_changed_signal.subscribe(self, self._on_theme_changed)
         self.query_one("#stream-view", Static).display = False
-        self.query_one("#orb-banner", Static).display = False
         self._refresh_header()
         self._refresh_model_status()
         self._refresh_counter(initial=True)
@@ -409,8 +388,8 @@ class ChatApp(App[None]):
         if self.is_streaming:
             self.notify("Still responding…", timeout=2)
             return
-        if self.orb_open or self._service is not None:
-            self._submit_via_orb(event.input, text)
+        if self._service is not None:
+            self._submit_via_service(self._service.link, event.input, text)
             return
         event.input.value = ""
         self._add_entry("user", text)
@@ -519,7 +498,7 @@ class ChatApp(App[None]):
         self.notify(f"Theme: {name}", timeout=1.5)
 
     def action_open_history(self) -> None:
-        if isinstance(self.screen, (SettingsScreen, HistoryScreen)) or self._orb_blocks("switch chats"):
+        if isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
         if self.history is None:
             self.notify("Chat history is not enabled", timeout=2)
@@ -534,15 +513,8 @@ class ChatApp(App[None]):
             self._apply_history_result,
         )
 
-    def _orb_blocks(self, what: str) -> bool:
-        """While the orb is open the server owns history and [orb] config: no local writes."""
-        if self.orb_open:
-            self.notify(f"Close the orb first to {what}", timeout=2)
-            return True
-        return False
-
     def action_new_chat(self) -> None:
-        if isinstance(self.screen, (SettingsScreen, HistoryScreen)) or self._orb_blocks("start a new chat"):
+        if isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
         if self.is_streaming:
             self.notify("Streaming in progress", severity="warning", timeout=2)
@@ -552,167 +524,65 @@ class ChatApp(App[None]):
     def action_open_settings(self) -> None:
         if self.is_streaming or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
-        if self._orb_blocks("open settings"):
-            return
         self.push_screen(
             SettingsScreen(config=self.config, config_path=self.config_path),
             self._apply_settings,
         )
 
-    # ---------------------------------------------------------------- orb (F6)
+    # ----------------------------------------------------------- service mode
 
-    def action_pop_out(self) -> None:
-        """F6: open the desktop orb. The terminal stays usable; its chats go through the orb."""
-        if self.orb_open or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
-            return
-        if self.is_streaming:
-            self.notify("Still responding…", timeout=2)
-            return
-        self._set_orb_open(True)
-        self._orb_worker = self._run_orb()
-
-    def _set_orb_open(self, active: bool) -> None:
-        self.orb_open = active
-        self.query_one("#orb-banner", Static).display = active
-        self.query_one("#input-box").set_class(active, "-orb")
-        if not active:
-            self.query_one("#chat-input", PasteInput).focus()
-
-    @work(exclusive=True, group="orb")
-    async def _run_orb(self) -> None:
-        from core.orb_launcher import OrbLaunchError
-
-        reader: asyncio.Task[None] | None = None
-        self._orb_link_failed = False
-        try:
-            # Also covers a service that was started after this terminal.
-            await self._attach_service()
-            service = self._service
-            if service is not None:
-                session = self._orb_session_factory(attach=(service.info.port, service.info.token))
-            else:
-                session = self._orb_session_factory()
-            async with session as electron:
-                link = service.link if service is not None else getattr(session, "link", None)
-                if service is not None:
-                    self._orb_link = link  # already read by _read_service
-                elif link is None:
-                    self._orb_link_failed = True
-                    reason = getattr(session, "link_error", None)
-                    detail = f" ({reason})" if reason else ""
-                    self._add_entry(
-                        "error", f"Orb chat link unavailable{detail} — close the orb to chat here."
-                    )
-                else:
-                    self._orb_link = link
-                    reader = asyncio.create_task(self._read_orb_link(link))
-                    await self._announce_active_chat(link)
-                try:
-                    await electron.wait()
-                finally:
-                    self._orb_link = None
-                    if reader is not None:
-                        reader.cancel()
-                        await asyncio.gather(reader, return_exceptions=True)
-        except OrbLaunchError as exc:
-            self._add_entry("error", f"Orb failed to start: {exc}")
-        except Exception as exc:  # noqa: BLE001
-            self._add_entry("error", f"Orb error: {exc or exc.__class__.__name__}")
-        finally:
-            self._orb_link = None
-            attached = self._service is not None  # the service outlives the orb: chats go on over it
-            if self._orb_pending is not None and not attached:
-                self._orb_request_failed(self._orb_pending, "The orb closed before replying.")
-            self._set_orb_open(False)
-            self._refresh_counter()  # the orb's turns are logged to the same telemetry file
-            self._reload_orb_settings()
-            if not attached:
-                self._reload_chat_after_orb()
-
-    # ------------------------------------------------- service mode (Phase 7a)
-
-    async def _attach_service(self) -> bool:
+    async def _attach_service(self) -> None:
         """Join the always-on companion service if one is running; otherwise stay local."""
-        if self._service is not None:
-            return True
         if self._service_connector is None:
-            return False
+            return
         try:
             service = await self._service_connector()
         except Exception:  # noqa: BLE001 - no service is the normal case
             service = None
         if service is None:
-            return False
-        if self._service is not None:  # startup and F6 attached at the same time
-            await service.link.close()
-            return True
+            return
         self._service = service
         self._refresh_service_status()
         self._service_worker = self._read_service(service)
-        await self._announce_active_chat(service.link)
-        return True
 
     @work(group="service")
     async def _read_service(self, service: Any) -> None:
         """Render the service's events until its socket closes, then fall back to local mode."""
         try:
-            await self._read_orb_link(service.link, "Lost the connection to the companion service.")
+            await self._read_link(service.link)
         finally:
             self._service = None
             await service.link.close()
         self._refresh_service_status()
         self.notify("Companion service stopped — chatting locally", severity="warning", timeout=4)
-        if not self.orb_open:
-            self._reload_chat_after_orb()
+        self._reload_chat()
 
-    def _announce_chat_switch(self) -> None:
-        if self._service is not None:
-            self.run_worker(self._announce_active_chat(self._service.link), group="service-announce")
-
-    # ------------------------------------------------- unified chat (Phase 5)
-
-    def _submit_via_orb(self, chat_input: Input, text: str) -> None:
-        """Enter while the orb is open: the orb server runs the turn (single writer)."""
-        link = self._orb_link
-        if link is None and self._service is not None:
-            link = self._service.link
-        if link is None or getattr(link, "closed", False):
-            if self._orb_link_failed or link is not None:
-                self.notify("Orb chat link is down — close the orb to chat here", severity="warning", timeout=3)
-            else:
-                self.notify("The orb is still starting…", timeout=2)
+    def _submit_via_service(self, link: Any, chat_input: Input, text: str) -> None:
+        """Enter while attached: the service runs the turn (single writer)."""
+        if link.closed:  # _read_service is about to fall back to local mode
+            self.notify("Lost the companion service — press Enter again in a moment", severity="warning", timeout=3)
             return
         chat_input.value = ""
         self._add_entry("user", text)
         self.messages.append({"role": "user", "content": text})
         request_id = uuid.uuid4().hex
-        self._orb_pending = request_id
+        self._pending_request = request_id
         self._set_streaming(True)  # "Thinking…" spinner until the reply arrives over the WS
-        self._send_via_orb(link, text, request_id)
+        self._send_via_service(link, text, request_id)
 
-    async def _announce_active_chat(self, link: Any) -> None:
-        """Spoken (STT) turns land in the chat the terminal is showing."""
-        announce = getattr(link, "set_active_chat", None)
-        if announce is None:
-            return
-        try:
-            await announce(self.chat_id)
-        except Exception:  # noqa: BLE001 - voice falls back to the Companion chat
-            pass
-
-    @work(group="orb-send")
-    async def _send_via_orb(self, link: Any, text: str, request_id: str) -> None:
+    @work(group="service-send")
+    async def _send_via_service(self, link: Any, text: str, request_id: str) -> None:
         try:
             sent = await link.send_chat(text, chat_id=self.chat_id, request_id=request_id)
         except Exception:  # noqa: BLE001
             sent = False
         if not sent:
-            self._orb_request_failed(request_id, "Could not reach the orb.")
+            self._request_failed(request_id, "Could not reach the companion service.")
 
-    def _orb_request_failed(self, request_id: str, message: str) -> None:
-        if self._orb_pending != request_id:
+    def _request_failed(self, request_id: str, message: str) -> None:
+        if self._pending_request != request_id:
             return
-        self._orb_pending = None
+        self._pending_request = None
         if self.is_streaming:
             self._set_streaming(False)
         if self.messages and self.messages[-1]["role"] == "user":
@@ -720,37 +590,25 @@ class ChatApp(App[None]):
         self._add_entry("error", message)
         self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
 
-    async def _read_orb_link(self, link: Any, lost: str = "Lost the connection to the orb.") -> None:
+    async def _read_link(self, link: Any) -> None:
         try:
             async for event in link.events():
-                self._on_orb_event(event)
+                self._on_service_event(event)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a dropped socket ends the reader
             pass
-        if self._orb_pending is not None:
-            self._orb_request_failed(self._orb_pending, lost)
+        if self._pending_request is not None:
+            self._request_failed(self._pending_request, "Lost the connection to the companion service.")
 
-    def _on_orb_event(self, event: dict[str, Any]) -> None:
+    def _on_service_event(self, event: dict[str, Any]) -> None:
         """Render a server event: replies to any client, proactive turns, errors for us."""
         kind = event.get("type")
         if kind == "error":
             request_id = event.get("request_id")
             code = str(event.get("error") or "error")
-            detail = str(event.get("detail") or "")
-            if request_id and request_id == self._orb_pending:
-                self._orb_request_failed(request_id, ORB_ERROR_TEXT.get(code, f"Orb error: {code}"))
-            elif event.get("input_source") == "voice":
-                self._add_entry("error", f"Voice turn failed: {ORB_ERROR_TEXT.get(code) or detail or code}")
-            return
-        if kind == "voice_transcript":
-            # A spoken turn: show what was heard; the reply follows as a normal "reply".
-            heard = str(event.get("text") or "").strip()
-            if heard:
-                user_text = f"[voice] {heard}"
-                self._add_entry("user", user_text)
-                self.messages.append({"role": "user", "content": user_text})
-                self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
+            if request_id and request_id == self._pending_request:
+                self._request_failed(request_id, SERVICE_ERROR_TEXT.get(code, f"Companion error: {code}"))
             return
         if kind == "user_message":
             # Typed on another client (Discord); its reply follows as a normal "reply".
@@ -773,16 +631,14 @@ class ChatApp(App[None]):
             return
         reply = str(event.get("reply") or "")
         request_id = event.get("request_id")
-        if kind == "reply" and request_id and request_id == self._orb_pending:
-            self._orb_pending = None
+        if kind == "reply" and request_id and request_id == self._pending_request:
+            self._pending_request = None
             self._set_streaming(False)
             self._refresh_chat_title()  # the server titles a new chat from its first message
-        elif kind == "reply" and event.get("input_source") in (
-            "voice", "discord", "discord-reaction", "discord-voice"
-        ):
-            pass  # already shown from "voice_transcript" / "user_message"
+        elif kind == "reply" and event.get("input_source") in ("discord", "discord-reaction", "discord-voice"):
+            pass  # already shown from "user_message"
         elif kind == "reply":
-            # The orb's screenshot button, or the Discord bot's /watch: show what was sent too.
+            # A screenshot, or the Discord bot's /watch: show what was sent too.
             user_text = str(event.get("user_text") or "")
             if event.get("has_image"):
                 label = "watch" if event.get("input_source") == "watch" else "screenshot"
@@ -797,8 +653,8 @@ class ChatApp(App[None]):
         self._refresh_counter()
         self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
 
-    def _reload_chat_after_orb(self) -> None:
-        """Back to the local path: re-read the active chat (the orb server wrote to it) and
+    def _reload_chat(self) -> None:
+        """Back to the local path: re-read the active chat (the service wrote to it) and
         rescope memory's recent buffer to it."""
         if self.history is None or self.chat_id is None:
             return
@@ -808,29 +664,15 @@ class ChatApp(App[None]):
         except (OSError, ValueError) as exc:
             self.notify(f"Could not reload chat: {exc}", severity="warning", timeout=3)
 
-    def _reload_orb_settings(self) -> None:
-        """The orb's settings panel writes [orb] to config.toml while the orb is open.
-
-        Pick that up so a later F1 save (which writes the whole config) does not revert it.
-        """
-        try:
-            if self.config_path.exists():
-                self.config.orb = load_config(self.config_path).orb
-        except (OSError, ValueError):
-            pass
-
     async def action_quit(self) -> None:
-        """Ctrl+Q: close the orb (Electron, and the server F6 started), leave the service, quit.
-
-        An always-on companion service is only disconnected from, never stopped.
-        """
-        for worker in (self._orb_worker, self._service_worker):
-            if worker is not None and worker.is_running:
-                worker.cancel()
-                try:
-                    await worker.wait()
-                except (WorkerCancelled, WorkerFailed):
-                    pass
+        """Ctrl+Q: leave the companion service (it is only disconnected from, never stopped) and quit."""
+        worker = self._service_worker
+        if worker is not None and worker.is_running:
+            worker.cancel()
+            try:
+                await worker.wait()
+            except (WorkerCancelled, WorkerFailed):
+                pass
         self.exit()
 
     # ------------------------------------------------------------ chat history
@@ -895,7 +737,6 @@ class ChatApp(App[None]):
         self.chat_id = chat_id
         self.history.set_last_chat_id(chat_id)
         self._show_chat(self.history.load_messages(chat_id))
-        self._announce_chat_switch()
 
     def _new_chat(self) -> None:
         if self.history is None:
@@ -905,7 +746,6 @@ class ChatApp(App[None]):
         self.chat_id = self.history.create_chat()
         self.history.set_last_chat_id(self.chat_id)
         self._show_chat([])
-        self._announce_chat_switch()
 
     def _apply_history_result(self, result: HistoryResult | None) -> None:
         assert self.history is not None

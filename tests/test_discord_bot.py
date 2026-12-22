@@ -15,7 +15,7 @@ discord = pytest.importorskip("discord")
 
 from core.companion_service import CompanionService  # noqa: E402
 from core.config import AppConfig  # noqa: E402
-from core.orb_fakes import FakeBrain, FakeTTS  # noqa: E402
+from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
 from discord_bot import bot as bot_module  # noqa: E402
 from discord_bot import screen as screen_module  # noqa: E402
@@ -322,12 +322,11 @@ async def test_messages_that_are_not_replies_carry_no_reply_to() -> None:
 
 async def test_replies_are_posted_by_display() -> None:
     bridge, channel, _ = _bridge()
-    for source, display in (("discord", "all"), ("screenshot", "all"), ("proactive", "all"), ("terminal", "terminal"),
-                            ("voice", "both")):
+    for source, display in (("discord", "all"), ("screenshot", "all"), ("proactive", "all"), ("terminal", "terminal")):
         kind = "proactive" if source == "proactive" else "reply"
-        await bridge.on_event({"type": kind, "id": "x", "reply": f"r-{source}", "emotion": "smug",
+        await bridge.on_event({"type": kind, "id": "x", "reply": f"r-{source}",
                                "input_source": source, "display": display})
-    assert channel.sent == ["r-discord", "r-screenshot", "r-proactive", "r-terminal"]  # voice stays at the PC
+    assert channel.sent == ["r-discord", "r-screenshot", "r-proactive", "r-terminal"]
 
 
 async def test_user_messages_are_mirrored_except_our_own() -> None:
@@ -401,7 +400,7 @@ async def test_errors_for_our_turns_only() -> None:
     await bridge.on_message(_message("hi", channel=channel))
     await bridge.on_event({"type": "error", "error": "busy", "request_id": service.sent[0]["request_id"]})
     await bridge.on_event({"type": "error", "error": "busy", "request_id": "someone else"})
-    await bridge.on_event({"type": "orb_state", "state": "idle"})
+    await bridge.on_event({"type": "something_new"})
     assert len(channel.sent) == 1 and channel.sent[0].startswith("Still answering")
 
 

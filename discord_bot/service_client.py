@@ -1,6 +1,6 @@
 """The bot's connection to the companion service: ``/ws?client=discord`` plus a few GETs.
 
-Mirrors ``core.orb_launcher.OrbLink``, with image attachments and automatic reconnect. The
+Mirrors ``core.service_link.TerminalLink``, with image attachments and automatic reconnect. The
 service file is read again on every attempt because a restarted service has a new token.
 Only exception type names are logged: aiohttp's messages can contain request URLs.
 """

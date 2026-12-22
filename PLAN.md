@@ -116,8 +116,8 @@ for chunk in stream:
 
 ### Future Milestones
 - Local model fallback
-- Voice I/O
-- Visual presentation: the companion orb (no avatar; keep the ball)
+- Voice I/O (done: in Discord calls)
+- ~~Visual presentation: the companion orb~~ (built, then removed in Phase 10)
 
 ## UI Rebuild Decision (2026-12-20)
 
@@ -210,7 +210,16 @@ Do not implement the rebuild now.
   sends that chat's recent turns to the provider; restarting with a saved `history/last.json` resumes
   that chat and rebuilds `recent.jsonl` (last N turns) before the first message.
 
-## Companion Orb — Phase 1: backend + local service (2026-12-20)
+## Phase 10: orb and local STT removed (2026-12-22)
+
+Discord (text + voice) is the main interface, the terminal is for debugging and as a fallback. The Electron window
+(`orb/`), the STT sidecar (`stt/`), F6 and their config are gone. The layout, the new activity signal for proactive turns
+and what moved where are in HANDOFF.md.
+
+The "Companion Orb" sections below are **history**. Of what they describe, only this is still in use: the brain (without
+`emotion` and `sfx`), mood, quota, idle, Fish TTS, and the service that grew out of `core/orb_server.py`.
+
+## Companion Orb — Phase 1: backend + local service (2026-12-20) — backend kept, orb removed in Phase 10
 
 No GUI/Electron/JS yet. Everything is tested offline (FakeBrain, mocked SDK client, mocked aiohttp session).
 
@@ -305,7 +314,7 @@ data = response.parsed if isinstance(response.parsed, dict) else json.loads(resp
   `/proactive/test` triggers one. Screen capture for `screen_checkin`.
 - A live Gemini/Fish check script (no real calls were made in Phase 1).
 
-## Companion Orb — Phase 3: live wiring (2026-12-20)
+## Companion Orb — Phase 3: live wiring (2026-12-20) — REMOVED in Phase 10
 
 Terminal F6 → `core/orb_launcher.OrbSession` → `python -m core.orb_server` → `ORB_READY port=P token=T`
 → Electron (`ORB_PORT`, `ORB_TOKEN`) → WS chat, Fish TTS with amplitude, screenshot vision. No real
@@ -331,7 +340,7 @@ Gemini/Fish calls were made; everything is tested with mocks or the `--fake` ser
 - **Deferred**: proactive idle loop (Phase 4), the settings panel, a real `vine_boom` file,
   parent-death watchdog (the server/Electron outlive a hard-killed terminal).
 
-## Companion Orb — Phase 4: proactive loop, watchdog, orb settings (2026-12-20)
+## Companion Orb — Phase 4: proactive loop, watchdog, orb settings (2026-12-20) — orb parts removed in Phase 10
 
 ### New config
 `[companion] orphan_timeout_s = 30` · `[idle] scheduler_interval_s = 30, quiet_after_s = 45` ·
@@ -391,7 +400,7 @@ once a second and never leaves a read pending. Regression tests: `tests/test_orb
 - Real `vine_boom` file.
 - Manual check still pending: idle 3–5 min → proactive fires (pulse + dashed italic bubble).
 
-## Companion Orb — Phase 4.5: voice id in F1, no orb text box (2026-12-20)
+## Companion Orb — Phase 4.5: voice id in F1, no orb text box (2026-12-20) — orb parts removed in Phase 10
 
 - **Terminal is the only text chat surface.** The orb's text box and its `✎` button are gone; the orb
   never sends a typed `{"type":"chat"}`. The screenshot button stays: it is still a chat, with
@@ -408,6 +417,8 @@ Click on the orb → listening pulse (colour A) → thinking (colour B) → spea
 visuals). This belongs with TTS/voice-driven interaction, later.
 
 ## Phase 7a: always-on companion service + Discord text bot (2026-12-22)
+
+The orb, its microphone, F6, `speak_to` and `--shutdown-on-last-client` mentioned below were removed in Phase 10.
 
 - `core/orb_server.py` is now `core/companion_service.py` (`OrbServer` -> `CompanionService`). It runs until
   Ctrl+C. The parent-pipe watchdog is gone. The last-client watchdog only runs with

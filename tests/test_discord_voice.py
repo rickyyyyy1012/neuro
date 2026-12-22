@@ -12,7 +12,7 @@ discord = pytest.importorskip("discord")
 
 from core.config import AppConfig  # noqa: E402
 from core.companion_service import CompanionService  # noqa: E402
-from core.orb_fakes import FakeBrain, FakeTTS  # noqa: E402
+from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
 from discord_bot import bot as bot_module, voice as voice_module  # noqa: E402
 from discord_bot.bot import Bridge, NeuroBot  # noqa: E402
@@ -123,9 +123,9 @@ async def _joined(**config: Any) -> tuple[Bridge, FakeService, FakeVoiceClient]:
     return bridge, service, bridge.voice.voice_client
 
 
-async def _reply(bridge: Bridge, reply_id: str, speak_to: Any, **extra: Any) -> None:
+async def _reply(bridge: Bridge, reply_id: str, speak: Any = True, **extra: Any) -> None:
     event = {"type": "reply", "id": reply_id, "reply": "hi", "display": "all", "input_source": "discord",
-             "speak_to": speak_to, **extra}
+             "speak": speak, **extra}
     await bridge.on_event(event)
     await asyncio.sleep(0.01)
 
@@ -174,7 +174,7 @@ async def test_leave() -> None:
 
 async def test_vmute_toggles_and_silences() -> None:
     bridge, service, client = await _joined()
-    await _reply(bridge, "r1", ["discord"])
+    await _reply(bridge, "r1")
     assert await bridge.toggle_voice_mute() == "voice muted"
     assert client.log == [b"r1", "stop"]
     assert service.states[-1] == {**IN_CALL, "muted": True} and await bridge.voice_status_text() == "in General (muted)"
@@ -187,41 +187,37 @@ async def test_vmute_toggles_and_silences() -> None:
 
 async def test_replies_for_discord_are_spoken() -> None:
     bridge, service, client = await _joined()
-    await _reply(bridge, "r1", ["discord"])
-    await _reply(bridge, "r2", ["orb", "discord"], type="proactive")
+    await _reply(bridge, "r1")
+    await _reply(bridge, "r2", type="proactive")
     assert service.fetched == ["r1", "r2"]
     assert client.log == [b"r1", "stop", b"r2"]  # the second one interrupts the first
-    # spoken by the user into the orb's mic: not posted as text, but still answered aloud in the call
-    client.playing = False
-    await _reply(bridge, "r3", ["discord"], display="both", input_source="voice")
-    assert client.log[-1] == b"r3"
 
 
-@pytest.mark.parametrize("speak_to", [["orb"], [], None])
-async def test_replies_for_others_are_not_fetched(speak_to: Any) -> None:
+@pytest.mark.parametrize("speak", [False, None])
+async def test_text_only_replies_are_not_fetched(speak: Any) -> None:
     bridge, service, client = await _joined()
-    await _reply(bridge, "r1", speak_to)
+    await _reply(bridge, "r1", speak)
     assert service.fetched == [] and client.log == []
 
 
 async def test_nothing_is_fetched_while_muted_or_outside_a_call() -> None:
     bridge, service = _bridge()
-    await _reply(bridge, "r1", ["discord"])
+    await _reply(bridge, "r1")
     await bridge.join_voice(FakeVoiceChannel())
     await bridge.toggle_voice_mute()
-    await _reply(bridge, "r2", ["discord"])
+    await _reply(bridge, "r2")
     assert service.fetched == [] and bridge.voice.voice_client.log == ["stop"]  # from muting
 
 
 async def test_a_slow_older_reply_does_not_cut_off_a_newer_one(caplog: pytest.LogCaptureFixture) -> None:
     bridge, service, client = await _joined()
     service.gates["old"] = asyncio.Event()
-    await _reply(bridge, "old", ["discord"])
-    await _reply(bridge, "new", ["discord"])
+    await _reply(bridge, "old")
+    await _reply(bridge, "new")
     service.gates["old"].set()
     await asyncio.sleep(0.01)
     assert service.fetched == ["old", "new"] and client.log == [b"new"]
-    await _reply(bridge, "broken", ["discord"])  # a failed fetch is only logged
+    await _reply(bridge, "broken")  # a failed fetch is only logged
     assert "no audio for a reply (HTTP 502)" in caplog.text and client.log == [b"new"]
 
 
@@ -262,8 +258,8 @@ async def test_a_state_the_service_missed_is_sent_with_the_next_reply() -> None:
     service.up = False
     await bridge.join_voice(FakeVoiceChannel())
     service.up = True
-    await _reply(bridge, "r1", ["orb"])
-    await _reply(bridge, "r2", ["discord"])
+    await _reply(bridge, "r1", False)
+    await _reply(bridge, "r2")
     assert service.states == [IN_CALL]
 
 

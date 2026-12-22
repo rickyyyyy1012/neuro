@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -25,14 +26,12 @@ from core.config import AppConfig, CompanionSection, MemorySection, ModelSection
 from core.history import ChatHistory
 from core.memory import MemoryStore
 from core.mood import MoodState
-from core.persona import COMPANION_SYSTEM_PROMPT, EMOTIONS, SFX, build_system_instruction
+from core.persona import COMPANION_SYSTEM_PROMPT, build_system_instruction
 from providers.gemini import GeminiProvider, GeminiRateLimitError
 
 NOW = datetime(2026, 12, 20, 21, 15, tzinfo=timezone.utc)
 GOOD = {
     "reply": "hey you [laughs]",
-    "emotion": "smug",
-    "sfx": "pop",
     "mood_delta": {"energy": 0.1, "mischief": -0.05},
     "new_memory": "  The user likes   espresso. ",
 }
@@ -82,9 +81,8 @@ def _brain(tmp_path: Path, model: Any, memory: MemoryStore | None = None) -> Com
 def test_schema_shape() -> None:
     s = build_schema()
     assert isinstance(s, types.Schema) and s.type == types.Type.OBJECT
-    assert s.required == ["reply", "emotion", "sfx", "mood_delta", "new_memory", "react"]
-    assert s.properties["emotion"].enum == list(EMOTIONS) and len(EMOTIONS) == 7
-    assert s.properties["sfx"].enum == list(SFX) == ["none", "pop", "blip", "vine_boom"]
+    assert s.required == ["reply", "mood_delta", "new_memory", "react"] == s.property_ordering
+    assert set(s.properties) == set(s.required)
     assert s.properties["new_memory"].nullable is True
     assert s.properties["new_memory"].type == types.Type.STRING
     assert s.properties["react"].nullable is True and s.properties["react"].type == types.Type.STRING
@@ -99,7 +97,7 @@ def test_schema_shape() -> None:
 
 def test_validate_good() -> None:
     r = parse_and_validate(GOOD)
-    assert (r.reply, r.emotion, r.sfx) == ("hey you [laughs]", "smug", "pop")
+    assert r.reply == "hey you [laughs]"
     assert r.mood_delta == {"energy": 0.1, "mischief": -0.05}
     assert r.new_memory == "The user likes espresso."
 
@@ -120,11 +118,11 @@ def test_validate_truncates_long_reply() -> None:
     assert len(r.reply) <= 50 and r.reply.endswith("…")
 
 
-def test_validate_coerces_enums_and_clamps_delta() -> None:
+def test_validate_clamps_delta_and_ignores_unknown_fields() -> None:
     r = parse_and_validate(
-        {**GOOD, "emotion": "furious", "sfx": "airhorn", "mood_delta": {"energy": 5, "mischief": "x"}}
+        {**GOOD, "emotion": "furious", "mood_delta": {"energy": 5, "mischief": "x"}}
     )
-    assert (r.emotion, r.sfx) == ("neutral", "none")
+    assert "emotion" not in r.to_dict()
     assert r.mood_delta == {"energy": 0.2, "mischief": 0.0}
     r = parse_and_validate({**GOOD, "mood_delta": {"energy": -0.9}})
     assert r.mood_delta == {"energy": -0.2, "mischief": 0.0}
@@ -457,29 +455,15 @@ async def test_generate_json_network_retry_once_on_fallback(tmp_path: Path) -> N
     assert json.loads(log.read_text().splitlines()[-1])["model"] == "gemini-3.1-flash-lite"
 
 
-# ------------------------------------------------ emotion set / persona / image path
-
-
-def test_emotion_set_exact_order() -> None:
-    assert EMOTIONS == ("neutral", "happy", "smug", "annoyed", "surprised", "thinking", "sleepy")
-    assert build_schema().properties["emotion"].enum == list(EMOTIONS)
-
-
-@pytest.mark.parametrize("old", ["excited", "sad"])
-def test_removed_emotions_fall_back_to_neutral(old: str) -> None:
-    assert parse_and_validate({**GOOD, "emotion": old}).emotion == "neutral"
-
-
-@pytest.mark.parametrize("emotion", ["annoyed", "thinking"])
-def test_new_emotions_accepted(emotion: str) -> None:
-    assert parse_and_validate({**GOOD, "emotion": emotion}).emotion == emotion
+# ------------------------------------------------ persona / image path
 
 
 def test_persona_prompt_in_system_instruction() -> None:
     text = build_system_instruction(MoodState(), NOW)
-    assert text.startswith("You are Neuro, a sharp-tongued, playful desktop companion.")
+    assert text.startswith("You are Neuro, a sharp-tongued, playful AI companion.")
     assert "[sigh], [gasp], [whispers], [laugh]" in text
     assert "react briefly to something visibly on screen" in text
+    assert not re.search(r"\borb\b|emotion|sfx", text)
 
 
 def test_persona_keeps_vocal_cues_off_by_default() -> None:
@@ -607,7 +591,7 @@ def test_speaker_key(speaker: dict[str, Any] | None, key: str) -> None:
 async def test_each_speaker_has_their_own_memory(tmp_path: Path) -> None:
     alice = {"id": "987", "name": "Alice", "is_owner": False}
     memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
-    memory.summary_path.write_text("The owner is building an orb.", encoding="utf-8")
+    memory.summary_path.write_text("The owner is building a robot.", encoding="utf-8")
     memory.add_fact("The user drinks coffee daily.")
     model = _FakeModel()  # every reply stores "The user likes espresso."
     brain = _brain(tmp_path, model, memory)
@@ -618,12 +602,12 @@ async def test_each_speaker_has_their_own_memory(tmp_path: Path) -> None:
         return call["contents"][0]["parts"][0]["text"], call["system"]
 
     first, system = await prompt(alice)
-    assert "drinks coffee" not in first and "building an orb" not in system
+    assert "drinks coffee" not in first and "building a robot" not in system
     assert memory.has_fact("The user likes espresso.", "987") and not memory.has_fact("The user likes espresso.")
     memory.add_fact("The user roasts coffee.", "987")
 
     first, system = await prompt(None)
-    assert first == "[Memory]\n- The user drinks coffee daily." and "building an orb" in system
+    assert first == "[Memory]\n- The user drinks coffee daily." and "building a robot" in system
     assert memory.has_fact("The user likes espresso.")  # the same words, stored again for the owner
 
     first, _ = await prompt(alice)

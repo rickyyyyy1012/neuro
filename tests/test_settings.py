@@ -107,7 +107,7 @@ async def test_fish_voice_id_from_settings_reaches_tts_body(tmp_path: Path, monk
     app = ChatApp(provider=FakeProvider(chunk_delay_seconds=0.0), config=load_config(cfg_path), config_path=cfg_path)
 
     async def tts_body() -> dict:
-        # The orb server builds FishTTS from config.toml at F6; the model header stays fixed.
+        # The service builds FishTTS from config.toml when it starts; the model header stays fixed.
         session = _Session([_Resp(200, b"mp3")])
         tts = FishTTS(load_config(cfg_path), session=session, log_path=tmp_path / "tts.jsonl")
         assert await tts.synthesize("hi") == b"mp3"

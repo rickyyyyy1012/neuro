@@ -12,7 +12,7 @@ dependencies = [
     "tomli-w>=1.0.0",
     "pyperclip>=1.9.0",
     "tzdata>=2024.1",  # IANA tz data for zoneinfo on Windows (quota resets at PT midnight)
-    "aiohttp>=3.9",  # companion orb: Fish Audio TTS client + local 127.0.0.1 service
+    "aiohttp>=3.9",  # companion: Fish Audio TTS client + local 127.0.0.1 service
     "pystray>=0.19.5",  # neuro_tray.pyw
     "pillow>=11.0.0",  # its icon
 ]

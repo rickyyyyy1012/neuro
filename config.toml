@@ -34,7 +34,6 @@ requests_log = "logs/requests.jsonl"
 enabled = true
 max_reply_chars = 300
 max_output_tokens = 1024
-port = 8765 # unused since Phase 7a: the live setting is [service] port
 orphan_timeout_s = 30.0
 
 [service]
@@ -51,7 +50,6 @@ active_chat_id = "Companion"
 mirror_terminal = true
 owner_name = "ricky"
 voice_enabled = true
-voice_mute_orb = true
 owner_user_id = 0 # your own Discord user id; 0 = everyone on Discord is a guest
 channels = {} # channel id -> chat; empty = chat_channel_id -> "Companion"
 screen_trigger_phrases = ["look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen"]
@@ -83,21 +81,3 @@ proactive_max_per_hour = 2
 screen_checkin = false
 scheduler_interval_s = 30.0
 quiet_after_s = 45.0
-
-[sfx]
-enabled = true
-
-[orb]
-theme = "midnight"
-muted = false
-
-[stt]
-enabled = true
-python = "stt/.venv/Scripts/python.exe"
-model = "base.en"
-language = "en"
-pause_while_speaking = true
-resume_delay_ms = 350
-silence_timeout_s = 0.6
-device_name = "High Definition"
-silero_sensitivity = 0.4

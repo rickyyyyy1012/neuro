@@ -14,7 +14,7 @@ import pytest
 from core.config import AppConfig, CompanionSection, ModelSection
 from providers.gemini import GeminiError, GeminiProvider, GeminiRateLimitError, parse_json_object
 
-GOOD = {"reply": "hey", "emotion": "smug", "sfx": "pop", "mood_delta": {"energy": 0.1, "mischief": 0.0},
+GOOD = {"reply": "hey", "mood_delta": {"energy": 0.1, "mischief": 0.0},
         "new_memory": None}
 CONTENTS = [{"role": "user", "parts": [{"text": "a long voice transcript"}]}]
 
@@ -141,23 +141,25 @@ async def test_5xx_twice_raises(tmp_path: Path) -> None:
     assert client.models.generate_content.call_count == 2
 
 
-async def test_orb_voice_error_carries_snippet_detail() -> None:
-    """The terminal shows the snippet: the server forwards our GeminiError message as detail."""
-    from core.orb_fakes import FakeBrain, FakeTTS
+async def test_service_error_carries_snippet_detail() -> None:
+    """The service forwards our own GeminiError message to the sender as ``detail``."""
+    import aiohttp
+
     from core.companion_service import CompanionService
+    from core.fakes import FakeBrain, FakeTTS
 
     class Failing(FakeBrain):
         async def companion_turn(self, *a: Any, **k: Any) -> Any:
             raise GeminiError("Gemini returned a response that is not a JSON object: {\"reply\": \"cut")
 
     server = CompanionService(AppConfig(), Failing(), FakeTTS())
-    sent: list[dict[str, Any]] = []
-
-    async def capture(event: dict[str, Any]) -> None:
-        sent.append(event)
-
-    server._broadcast = capture  # type: ignore[method-assign]  # noqa: SLF001
-    assert await server.voice_turn("hello") is None
-    error = [e for e in sent if e["type"] == "error"][0]
-    assert error["error"] == "GeminiError" and error["input_source"] == "voice"
+    port = await server.start(port=0, background=False)
+    try:
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"http://127.0.0.1:{port}/ws", params={"token": server.token, "client": "terminal"}) as ws:
+            await ws.send_json({"type": "chat", "text": "hello", "request_id": "r1"})
+            error = await ws.receive_json(timeout=5)
+    finally:
+        await server.stop()
+    assert (error["type"], error["error"], error["request_id"]) == ("error", "GeminiError", "r1")
     assert error["detail"].endswith('not a JSON object: {"reply": "cut')

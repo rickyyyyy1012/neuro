@@ -353,7 +353,7 @@ class Bridge:
                 await send(target, reply)
                 await self._react(event)
             await self.report_voice(only_changes=True)
-            if "discord" in (event.get("speak_to") or []) and self.voice.is_connected() and not self.voice.muted:
+            if event.get("speak") and self.voice.is_connected() and not self.voice.muted:
                 self._speech += 1
                 task = asyncio.create_task(self._speak_reply(str(event.get("id")), self._speech))
                 self._speech_tasks.add(task)

@@ -16,7 +16,7 @@ from core.brain import CompanionBrain  # noqa: E402
 from core.companion_service import CompanionService, routing  # noqa: E402
 from core.config import AppConfig, WatchSection, load_config, save_config  # noqa: E402
 from core.history import ChatHistory  # noqa: E402
-from core.orb_fakes import FakeBrain, FakeTTS  # noqa: E402
+from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from discord_bot import bot as bot_module  # noqa: E402
 from discord_bot.bot import Bridge, NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig, load_discord_config  # noqa: E402

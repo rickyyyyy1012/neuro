@@ -94,8 +94,7 @@ class DiscordSection:
     """
 
     voice_enabled: bool = True  # false: /join is refused
-    voice_mute_orb: bool = True  # while the bot speaks in a call the orb stays silent; false = both speak
-    owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed and spoken messages come from
+    owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed messages come from
     owner_user_id: int = 0  # the owner's Discord user id; 0 = nobody on Discord counts as the owner
     channels: dict[str, str] = field(default_factory=dict)  # Discord channel id -> chat id or title
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
@@ -114,14 +113,6 @@ class WatchSection:
 
 
 @dataclass(slots=True)
-class OrbSection:
-    """Orb-only settings, written by the orb's settings panel (never by the TUI's own saves)."""
-
-    theme: str = "midnight"  # midnight | mono | amber
-    muted: bool = False
-
-
-@dataclass(slots=True)
 class TTSSection:
     model: str = "s3-pro-free"
     voice_id: str = ""  # Fish Audio reference_id; empty = default voice
@@ -137,34 +128,14 @@ class QuotaSection:
 
 @dataclass(slots=True)
 class IdleSection:
-    sleepy_after_s: float = 300.0
-    asleep_after_s: float = 600.0
+    sleepy_after_s: float = 300.0  # measured from the user's last message, on any client
+    asleep_after_s: float = 600.0  # no proactive turns from here until the next message
     proactive_min_s: float = 180.0
     proactive_max_s: float = 420.0
     proactive_max_per_hour: int = 2
-    screen_checkin: bool = False
-    scheduler_interval_s: float = 30.0  # how often the orb server considers a proactive turn
-    quiet_after_s: float = 45.0  # no proactive turn within this long after an orb chat
-
-
-@dataclass(slots=True)
-class SfxSection:
-    enabled: bool = True
-
-
-@dataclass(slots=True)
-class SttSection:
-    """Local speech-to-text sidecar (stt/stt_service.py in its own Python 3.12 venv)."""
-
-    enabled: bool = True
-    python: str = "stt/.venv/Scripts/python.exe"  # relative paths resolve against the repo root
-    model: str = "base.en"
-    language: str = "en"
-    pause_while_speaking: bool = True
-    resume_delay_ms: int = 350
-    silence_timeout_s: float = 0.6
-    device_name: str = ""  # input device name substring; "" = the Windows default input
-    silero_sensitivity: float = 0.4  # RealtimeSTT VAD, 0..1, higher = triggers more easily
+    screen_checkin: bool = False  # also ask what the user is working on (text only, no screenshot)
+    scheduler_interval_s: float = 30.0  # how often the service considers a proactive turn
+    quiet_after_s: float = 45.0  # no proactive turn within this long after a chat
 
 
 @dataclass(slots=True)
@@ -183,9 +154,6 @@ class AppConfig:
     tts: TTSSection = field(default_factory=TTSSection)
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
-    sfx: SfxSection = field(default_factory=SfxSection)
-    orb: OrbSection = field(default_factory=OrbSection)
-    stt: SttSection = field(default_factory=SttSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -235,7 +203,6 @@ class AppConfig:
             },
             "discord": {
                 "voice_enabled": self.discord.voice_enabled,
-                "voice_mute_orb": self.discord.voice_mute_orb,
             },
             "tts": {
                 "model": self.tts.model,
@@ -256,24 +223,6 @@ class AppConfig:
                 "screen_checkin": self.idle.screen_checkin,
                 "scheduler_interval_s": self.idle.scheduler_interval_s,
                 "quiet_after_s": self.idle.quiet_after_s,
-            },
-            "sfx": {
-                "enabled": self.sfx.enabled,
-            },
-            "orb": {
-                "theme": self.orb.theme,
-                "muted": self.orb.muted,
-            },
-            "stt": {
-                "enabled": self.stt.enabled,
-                "python": self.stt.python,
-                "model": self.stt.model,
-                "language": self.stt.language,
-                "pause_while_speaking": self.stt.pause_while_speaking,
-                "resume_delay_ms": self.stt.resume_delay_ms,
-                "silence_timeout_s": self.stt.silence_timeout_s,
-                "device_name": self.stt.device_name,
-                "silero_sensitivity": self.stt.silero_sensitivity,
             },
         }
 
@@ -301,9 +250,6 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     tts_raw = raw.get("tts", {})
     quota_raw = raw.get("quota", {})
     idle_raw = raw.get("idle", {})
-    sfx_raw = raw.get("sfx", {})
-    orb_raw = raw.get("orb", {})
-    stt_raw = raw.get("stt", {})
 
     return AppConfig(
         app=AppSection(
@@ -352,7 +298,6 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
         ),
         discord=DiscordSection(
             voice_enabled=bool(discord_raw.get("voice_enabled", True)),
-            voice_mute_orb=bool(discord_raw.get("voice_mute_orb", True)),
             owner_name=str(discord_raw.get("owner_name", "")).strip() or DEFAULT_OWNER_NAME,
             owner_user_id=int(discord_raw.get("owner_user_id", 0)),
             channels={str(k): str(v).strip() for k, v in discord_raw.get("channels", {}).items()},
@@ -391,24 +336,6 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             scheduler_interval_s=float(idle_raw.get("scheduler_interval_s", 30)),
             quiet_after_s=float(idle_raw.get("quiet_after_s", 45)),
         ),
-        sfx=SfxSection(
-            enabled=bool(sfx_raw.get("enabled", True)),
-        ),
-        orb=OrbSection(
-            theme=str(orb_raw.get("theme", "midnight")),
-            muted=bool(orb_raw.get("muted", False)),
-        ),
-        stt=SttSection(
-            enabled=bool(stt_raw.get("enabled", True)),
-            python=str(stt_raw.get("python", "stt/.venv/Scripts/python.exe")),
-            model=str(stt_raw.get("model", "base.en")),
-            language=str(stt_raw.get("language", "en")),
-            pause_while_speaking=bool(stt_raw.get("pause_while_speaking", True)),
-            resume_delay_ms=int(stt_raw.get("resume_delay_ms", 350)),
-            silence_timeout_s=float(stt_raw.get("silence_timeout_s", 0.6)),
-            device_name=str(stt_raw.get("device_name", "")),
-            silero_sensitivity=float(stt_raw.get("silero_sensitivity", 0.4)),
-        ),
     )
 
 
@@ -437,25 +364,3 @@ def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH) -> No
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with config_path.open("wb") as f:
         tomli_w.dump(existing, f)
-
-
-def save_section(section: str, values: dict[str, object], path: Path | str = DEFAULT_CONFIG_PATH) -> None:
-    """Merge ``values`` into one TOML table and leave every other table untouched.
-
-    The orb server uses this: it must never write back a whole (possibly stale)
-    ``AppConfig`` while the terminal app holds its own copy.
-    """
-    config_path = Path(path)
-    existing: dict[str, object] = {}
-    if config_path.exists():
-        with config_path.open("rb") as f:
-            existing = tomllib.load(f)
-    current = existing.get(section)
-    merged = dict(current) if isinstance(current, dict) else {}
-    merged.update(values)
-    existing[section] = merged
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = config_path.with_name(config_path.name + ".tmp")
-    with tmp.open("wb") as f:
-        tomli_w.dump(existing, f)
-    tmp.replace(config_path)

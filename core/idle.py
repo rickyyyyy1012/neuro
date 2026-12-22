@@ -17,9 +17,6 @@ from typing import Protocol
 from core.config import AppConfig
 
 DEFAULT_IDLE_STATE_PATH = Path("memory/idle_state.json")
-CURSOR_WAKE_SPEED = 50.0  # px/s; faster cursor movement counts as the user being present
-BLINK_MIN_S = 3.0
-BLINK_MAX_S = 8.0
 NO_REPEAT = 4  # a seed is never reused while it is among the last 4 used
 
 
@@ -43,7 +40,7 @@ SEEDS: tuple[Seed, ...] = (
     Seed("mem-callback", "memory_callback", "Bring up something you remember about the user and ask a follow-up."),
     Seed("mem-project", "memory_callback", "Ask how an ongoing project or plan of the user's is going."),
     Seed("mem-tease", "memory_callback", "Lightly tease the user about something you remember (kindly)."),
-    Seed("mood-self", "mood_checkin", "Share how you (the orb) are feeling right now, in one line."),
+    Seed("mood-self", "mood_checkin", "Share how you are feeling right now, in one line."),
     Seed("mood-user", "mood_checkin", "Ask how the user is feeling, casually."),
     Seed("mood-bored", "mood_checkin", "Act a little bored and try to start a fun mini conversation."),
     Seed("screen-peek", "screen_checkin", "Ask what the user is working on right now."),
@@ -72,14 +69,13 @@ class IdleController:
         self.rng = rng or random.Random()
         self.state = IdleState.AWAKE
         self._activity_at = start
-        self._next_blink = start + self.rng.uniform(BLINK_MIN_S, BLINK_MAX_S)
         self.recent_seed_ids: list[str] = []
         self.proactive_times: list[float] = []
         self.last_seed: Seed | None = None  # the seed maybe_proactive() picked last
         self.next_proactive_at = start + self._cooldown()
         self._load()
         if self.proactive_times:
-            # A restart must not make the orb talk again sooner than the minimum cooldown.
+            # A restart must not make Neuro talk again sooner than the minimum cooldown.
             self.next_proactive_at = max(
                 self.next_proactive_at, max(self.proactive_times) + self.cfg.proactive_min_s
             )
@@ -126,28 +122,10 @@ class IdleController:
             return IdleState.SLEEPY
         return IdleState.AWAKE
 
-    def tick(self, now: float, last_interaction: float, cursor_speed: float = 0.0) -> str | None:
-        """Advance the state machine; returns an animation hint or None.
-
-        - ``"sleep"`` on entering ASLEEP, ``"drift"`` on entering SLEEPY,
-        - ``"wake"`` on returning to AWAKE from SLEEPY/ASLEEP,
-        - ``"blink"`` every 3-8 s while AWAKE.
-        """
-        if cursor_speed >= CURSOR_WAKE_SPEED:
-            self._activity_at = max(self._activity_at, now)
+    def tick(self, now: float, last_interaction: float) -> None:
+        """Update ``state`` from the time of the user's last message (activity never moves backwards)."""
         self._activity_at = max(self._activity_at, last_interaction)
-
-        new_state = self._state_for(now - self._activity_at)
-        old_state, self.state = self.state, new_state
-        if new_state is not old_state:
-            if new_state is IdleState.AWAKE:
-                self._next_blink = now + self.rng.uniform(BLINK_MIN_S, BLINK_MAX_S)
-                return "wake"
-            return "sleep" if new_state is IdleState.ASLEEP else "drift"
-        if new_state is IdleState.AWAKE and now >= self._next_blink:
-            self._next_blink = now + self.rng.uniform(BLINK_MIN_S, BLINK_MAX_S)
-            return "blink"
-        return None
+        self.state = self._state_for(now - self._activity_at)
 
     # -------------------------------------------------------------- proactive
 

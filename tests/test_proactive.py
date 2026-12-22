@@ -1,4 +1,4 @@
-"""Phase 4: proactive scheduler, activity feed, screen check-in, last-client watchdog, orb settings.
+"""The service's proactive scheduler (chat is its activity signal) and last-client watchdog.
 
 All offline: FakeBrain/FakeTTS, a fake clock, stub quota guards. No wall-clock waiting.
 """
@@ -6,12 +6,12 @@ All offline: FakeBrain/FakeTTS, a fake clock, stub quota guards. No wall-clock w
 from __future__ import annotations
 
 import asyncio
-import base64
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import random
 import tomllib
+from typing import Any
 
 import aiohttp
 import pytest
@@ -20,14 +20,12 @@ from core.config import (
     AppConfig,
     CompanionSection,
     IdleSection,
-    OrbSection,
     PathsSection,
     load_config,
     save_config,
-    save_section,
 )
-from core.idle import SEEDS, IdleController
-from core.orb_fakes import FakeBrain, FakeTTS
+from core.idle import SEEDS, IdleController, IdleState
+from core.fakes import FakeBrain, FakeTTS
 from core.companion_service import CompanionService
 from core.quota import QuotaGuard
 from core.telemetry import log_request
@@ -84,17 +82,16 @@ async def _server(tmp_path: Path, *, quota=None, rng=None, brain=None, clock=Non
     ctl = IdleController(cfg, state_path=tmp_path / "memory" / "idle_state.json", rng=rng or PickRng(), start=clock.t)
     server = CompanionService(
         cfg, brain or FakeBrain(), FakeTTS(), idle=ctl, quota=quota or StubQuota(), clock=clock,
-        config_path=tmp_path / "config.toml", screenshot_timeout_s=2.0,
     )
     port = await server.start(port=0, background=False)
     return server, f"http://127.0.0.1:{port}", clock, ctl
 
 
-async def _recv_type(ws, kind: str, timeout: float = 5.0) -> dict:
-    while True:
-        msg = await ws.receive_json(timeout=timeout)
-        if msg.get("type") == kind:
-            return msg
+async def _say(ws: Any, **extra: Any) -> None:
+    """One chat turn, up to its reply."""
+    await ws.send_json({"type": "chat", "text": "hello", **extra})
+    while (await ws.receive_json(timeout=5))["type"] != "reply":
+        pass
 
 
 # --------------------------------------------------------------- scheduler
@@ -111,13 +108,11 @@ async def test_scheduler_fires_proactive_with_distinct_event_shape(tmp_path: Pat
             event = await server.scheduler_tick()
             assert event is not None
             assert set(event) == {
-                "type", "id", "reply", "emotion", "sfx", "mood", "source", "input_source", "display", "speak",
-                "speak_to",
+                "type", "id", "reply", "mood", "source", "input_source", "display", "speak",
             }
             assert event["type"] == "proactive" and event["source"] == "proactive"
-            assert (event["input_source"], event["display"], event["speak"]) == ("proactive", "all", True)
-            assert (await _recv_type(ws, "idle"))["state"] == "awake"
-            assert await _recv_type(ws, "proactive") == event
+            assert (event["input_source"], event["display"], event["speak"]) == ("proactive", "all", False)  # not in a call
+            assert await ws.receive_json(timeout=5) == event
         assert brain.calls[0][0] == "proactive" and brain.calls[0][2] is None
         # /tts serves the proactive reply like any other
         assert event["id"] in server._replies  # noqa: SLF001
@@ -175,30 +170,19 @@ async def test_per_hour_cap(tmp_path: Path) -> None:
             clock.t += 20  # cooldown over, but 1 per hour
             assert await server.scheduler_tick() is None
             clock.t += 3600
-            # the user is around (otherwise an hour of silence means the orb is asleep)
-            await ws.send_json({"type": "activity", "last_interaction_ms": 0, "cursor_speed": 0})
-            await ws.send_json({"type": "settings_get"})  # barrier: same socket, handled in order
-            await _recv_type(ws, "settings")
+            await _say(ws)  # the user is around, otherwise an hour of silence means asleep
+            clock.t += 50
             assert await server.scheduler_tick() is not None
     finally:
         await server.stop()
 
 
-async def test_hovered_and_recent_chat_block_proactive(tmp_path: Path) -> None:
+async def test_recent_chat_blocks_proactive(tmp_path: Path) -> None:
     server, base, clock, _ = await _server(tmp_path)
     try:
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
             clock.t += 20
-            await ws.send_json({"type": "activity", "last_interaction_ms": 0, "cursor_speed": 0, "orb_hovered": True})
-            await _recv_type(ws, "idle")
-            assert await server.scheduler_tick() is None  # hovering the orb
-
-            await ws.send_json({"type": "activity", "last_interaction_ms": 0, "cursor_speed": 0, "orb_hovered": False})
-            await ws.send_json({"type": "settings_get"})  # barrier
-            await _recv_type(ws, "settings")
-            assert not server._hovered  # noqa: SLF001
-            await ws.send_json({"type": "chat", "text": "hello"})
-            await _recv_type(ws, "reply")
+            await _say(ws)
             clock.t += 30
             assert await server.scheduler_tick() is None  # within quiet_after_s (45) of the chat
             clock.t += 20
@@ -207,33 +191,31 @@ async def test_hovered_and_recent_chat_block_proactive(tmp_path: Path) -> None:
         await server.stop()
 
 
-async def test_activity_drives_idle_state_and_asleep_blocks(tmp_path: Path) -> None:
-    server, base, clock, ctl = await _server(tmp_path)
+@pytest.mark.parametrize(("client", "source"), [
+    ("terminal", None), ("discord", "discord"), ("discord", "discord-voice"), ("discord", "discord-reaction"),
+])
+async def test_silence_puts_it_to_sleep_and_a_message_from_any_client_wakes_it(
+    tmp_path: Path, client: str, source: str | None
+) -> None:
+    server, base, clock, ctl = await _server(tmp_path, proactive_max_per_hour=100)
+    seen = []
     try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
-            clock.t += 20
-            await ws.send_json({"type": "activity", "last_interaction_ms": 0, "cursor_speed": 0, "orb_hovered": False})
-            assert (await _recv_type(ws, "idle"))["state"] == "awake"
-            clock.t += 320  # the user walked away
-            await ws.send_json({"type": "activity", "last_interaction_ms": 320_000, "cursor_speed": 0})
-            assert (await _recv_type(ws, "idle"))["state"] == "sleepy"
-            clock.t += 300
-            await ws.send_json({"type": "activity", "last_interaction_ms": 620_000, "cursor_speed": 0})
-            assert (await _recv_type(ws, "idle"))["state"] == "asleep"
-            assert await server.scheduler_tick() is None  # asleep: no proactive
-            await ws.send_json({"type": "activity", "last_interaction_ms": 0, "cursor_speed": 120})
-            assert (await _recv_type(ws, "idle"))["state"] == "awake"
-            assert await server.scheduler_tick() is not None
-    finally:
-        await server.stop()
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"{base}/ws", params={"token": server.token, "client": client}) as ws:
+            for silence in (299, 1, 299, 1):  # no message since the start
+                clock.t += silence
+                seen.append(((await server.scheduler_tick()) is not None, ctl.state))
+            assert seen == [
+                (True, IdleState.AWAKE), (False, IdleState.SLEEPY),  # 1 s later: only the cooldown stops it
+                (True, IdleState.SLEEPY), (False, IdleState.ASLEEP),  # asleep_after_s (600)
+            ]
 
-
-async def test_bad_activity_values_are_ignored(tmp_path: Path) -> None:
-    server, base, clock, _ = await _server(tmp_path)
-    try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
-            await ws.send_json({"type": "activity", "last_interaction_ms": "nope", "cursor_speed": None})
-            assert (await _recv_type(ws, "idle"))["state"] == "awake"
+            await _say(ws, source="watch")  # the bot's timer is not the user; a terminal cannot claim it
+            clock.t += 50
+            assert ((await server.scheduler_tick()) is None) is (client == "discord")
+            await _say(ws, source=source)
+            clock.t += 50
+            assert await server.scheduler_tick() is not None and ctl.state is IdleState.AWAKE
     finally:
         await server.stop()
 
@@ -282,74 +264,14 @@ async def test_proactive_test_endpoint_uses_proactive_type(tmp_path: Path) -> No
         await server.stop()
 
 
-# --------------------------------------------------------- screen check-in
-
-
-async def test_screen_checkin_off_never_requests_screenshot(tmp_path: Path) -> None:
+async def test_screen_checkin_asks_in_text_only(tmp_path: Path) -> None:
     brain = FakeBrain()
-    server, base, clock, ctl = await _server(tmp_path, brain=brain, rng=PickRng("screen_checkin"))
-    try:
-        assert all(s.kind != "screen_checkin" for s in ctl.available_seeds())
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
-            assert await server.request_screenshot() is None
-            clock.t += 20
-            event = await server.scheduler_tick()
-            assert event is not None and ctl.last_seed.kind != "screen_checkin"
-            seen = [await ws.receive_json(timeout=5) for _ in range(2)]
-            assert [m["type"] for m in seen] == ["idle", "proactive"]
-        assert brain.calls[0][2] is None
-    finally:
-        await server.stop()
-
-
-async def test_screen_checkin_on_requests_screenshot_from_renderer(tmp_path: Path) -> None:
-    brain = FakeBrain()
-    server, base, clock, ctl = await _server(
-        tmp_path, brain=brain, rng=PickRng("screen_checkin"), screen_checkin=True
-    )
-    png = b"\x89PNG-mocked-capture"
-    try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
-            clock.t += 20
-            tick = asyncio.create_task(server.scheduler_tick())
-            req = await _recv_type(ws, "request_screenshot")
-            await ws.send_json({
-                "type": "screenshot", "id": req["id"], "ok": True,
-                "image_b64": base64.b64encode(png).decode(), "image_mime": "image/png",
-            })
-            event = await asyncio.wait_for(tick, 5)
-            assert event is not None and event["type"] == "proactive"
-            assert ctl.last_seed.kind == "screen_checkin"
-        assert brain.calls[0][0] == "proactive"
-        assert brain.calls[0][2] == (png, "image/png")
-    finally:
-        await server.stop()
-
-
-async def test_screen_checkin_capture_failure_falls_back_to_text(tmp_path: Path) -> None:
-    brain = FakeBrain()
-    server, base, clock, _ = await _server(tmp_path, brain=brain, rng=PickRng("screen_checkin"), screen_checkin=True)
-    try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
-            clock.t += 20
-            tick = asyncio.create_task(server.scheduler_tick())
-            req = await _recv_type(ws, "request_screenshot")
-            await ws.send_json({"type": "screenshot", "id": req["id"], "ok": False})
-            assert (await asyncio.wait_for(tick, 5)) is not None
-        assert brain.calls[0][2] is None
-    finally:
-        await server.stop()
-
-
-async def test_screen_checkin_timeout_falls_back_to_text(tmp_path: Path) -> None:
-    brain = FakeBrain()
-    server, base, clock, _ = await _server(tmp_path, brain=brain, rng=PickRng("screen_checkin"), screen_checkin=True)
-    server.screenshot_timeout_s = 0.05
+    server, base, clock, ctl = await _server(tmp_path, brain=brain, rng=PickRng("screen_checkin"), screen_checkin=True)
     try:
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}):
             clock.t += 20
-            assert (await server.scheduler_tick()) is not None  # renderer never answered
-        assert brain.calls[0][2] is None and not server._pending_shots  # noqa: SLF001
+            assert await server.scheduler_tick() is not None and ctl.last_seed.kind == "screen_checkin"
+        assert brain.calls == [("proactive", ctl.last_seed.text, None)]
     finally:
         await server.stop()
 
@@ -365,7 +287,7 @@ async def test_server_watchdog_only_after_first_client(tmp_path: Path) -> None:
     base = f"http://127.0.0.1:{port}"
     try:
         clock.t += 1000
-        assert not server.watchdog_check()  # never connected: Electron may still be starting
+        assert not server.watchdog_check()  # never connected: the first client may still be starting
         async with aiohttp.ClientSession() as s:
             async with s.ws_connect(f"{base}/ws", params={"token": server.token}):
                 clock.t += 1000
@@ -402,54 +324,24 @@ async def test_server_watchdog_loop_sets_orphaned(tmp_path: Path) -> None:
         await server.stop()
 
 
-# ----------------------------------------------------------------- settings
+# ------------------------------------------------------------------- config
 
 
-async def test_settings_get_set_persist_only_orb_section(tmp_path: Path) -> None:
-    cfg_path = tmp_path / "config.toml"
-    cfg_path.write_text('[ui]\ntheme = "mono"\n\n[custom]\nkeep = 1\n', encoding="utf-8")
-    server, base, _clock, _ = await _server(tmp_path)
-    try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
-            await ws.send_json({"type": "settings_get"})
-            assert await _recv_type(ws, "settings") == {"type": "settings", "theme": "midnight", "muted": False}
-            await ws.send_json({"type": "settings_set", "theme": "amber", "muted": True})
-            assert await _recv_type(ws, "settings") == {"type": "settings", "theme": "amber", "muted": True}
-            await ws.send_json({"type": "settings_set", "theme": "neon"})
-            assert (await _recv_type(ws, "error"))["error"] == "invalid_theme"
-    finally:
-        await server.stop()
-    raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    assert raw["orb"] == {"theme": "amber", "muted": True}
-    assert raw["ui"] == {"theme": "mono"} and raw["custom"] == {"keep": 1}  # untouched
-    assert load_config(cfg_path).orb == OrbSection(theme="amber", muted=True)
-
-
-def test_config_roundtrip_phase4_fields(tmp_path: Path) -> None:
+def test_config_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     cfg = AppConfig()
     assert cfg.idle.scheduler_interval_s == 30 and cfg.idle.quiet_after_s == 45
-    assert cfg.companion.orphan_timeout_s == 30 and cfg.orb == OrbSection()
+    assert cfg.companion.orphan_timeout_s == 30
     cfg.idle.quiet_after_s = 12
     cfg.companion.orphan_timeout_s = 5
-    cfg.orb.theme = "mono"
     save_config(cfg, path)
     back = load_config(path)
-    assert back.idle.quiet_after_s == 12 and back.companion.orphan_timeout_s == 5 and back.orb.theme == "mono"
-    save_section("orb", {"muted": True}, path)
-    again = load_config(path)
-    assert again.orb.muted and again.orb.theme == "mono" and again.idle.quiet_after_s == 12
+    assert back.idle.quiet_after_s == 12 and back.companion.orphan_timeout_s == 5
 
 
-def test_repo_config_has_phase4_defaults() -> None:
-    cfg = load_config(Path(__file__).resolve().parents[1] / "config.toml")
-    assert cfg.idle.screen_checkin is False  # opt-in, off by default
-    assert cfg.orb.theme in {"midnight", "mono", "amber"}
-
-
-@pytest.mark.parametrize("theme", ["midnight", "mono", "amber"])
-def test_orb_themes_match_terminal_theme_names(theme: str) -> None:
-    from core.companion_service import ORB_THEMES
-    from ui.theme import THEME_NAMES
-
-    assert theme in ORB_THEMES and theme in THEME_NAMES
+def test_repo_config_has_no_orb_or_stt_left() -> None:
+    path = Path(__file__).resolve().parents[1] / "config.toml"
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert not {"orb", "stt", "sfx"} & set(raw) and not {"orb", "stt", "sfx"} & set(AppConfig().to_dict())
+    assert "voice_mute_orb" not in raw["discord"] and "port" not in raw["companion"]
+    assert load_config(path).idle.screen_checkin is False  # opt-in, off by default

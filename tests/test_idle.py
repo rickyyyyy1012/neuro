@@ -24,27 +24,12 @@ def _ctl(tmp_path: Path, **idle: object) -> IdleController:
 
 def test_sleep_thresholds_and_wake(tmp_path: Path) -> None:
     c = _ctl(tmp_path, sleepy_after_s=300, asleep_after_s=600)
-    assert c.tick(100, last_interaction=0) in (None, "blink")
-    assert c.state is IdleState.AWAKE
-    assert c.tick(300, last_interaction=0) == "drift" and c.state is IdleState.SLEEPY
-    assert c.tick(400, last_interaction=0) is None
-    assert c.tick(600, last_interaction=0) == "sleep" and c.state is IdleState.ASLEEP
-    assert c.tick(700, last_interaction=0) is None
-    assert c.tick(701, last_interaction=701) == "wake" and c.state is IdleState.AWAKE
-
-
-def test_cursor_movement_wakes(tmp_path: Path) -> None:
-    c = _ctl(tmp_path)
-    c.tick(700, last_interaction=0)
-    assert c.state is IdleState.ASLEEP
-    assert c.tick(701, last_interaction=0, cursor_speed=5) is None  # jitter ignored
-    assert c.tick(702, last_interaction=0, cursor_speed=400) == "wake"
-
-
-def test_blinks_while_awake(tmp_path: Path) -> None:
-    c = _ctl(tmp_path)
-    hints = [c.tick(float(t), last_interaction=float(t)) for t in range(0, 60)]
-    assert 5 <= hints.count("blink") <= 20 and set(hints) <= {None, "blink"}
+    states = []
+    for now, last in ((299, 0), (300, 0), (599, 0), (600, 0), (701, 701), (702, 0)):  # activity never moves back
+        c.tick(now, last_interaction=last)
+        states.append(c.state)
+    assert states == [IdleState.AWAKE, IdleState.SLEEPY, IdleState.SLEEPY, IdleState.ASLEEP,
+                      IdleState.AWAKE, IdleState.AWAKE]
 
 
 def test_proactive_cooldown(tmp_path: Path) -> None:

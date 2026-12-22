@@ -18,6 +18,3 @@ __pycache__/
 venv/
 dist/
 build/
-
-# Electron orb
-orb/node_modules/

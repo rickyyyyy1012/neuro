@@ -1,10 +1,11 @@
-"""Phase 7a: the always-on companion service (offline: fake brain, TTS and STT, loopback only)."""
+"""The always-on companion service (offline: fake brain and TTS, loopback only)."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -13,10 +14,10 @@ from typing import Any
 import aiohttp
 import pytest
 
-from core.companion_service import INPUT_SOURCES, CompanionService, client_kind
+from core.companion_service import INPUT_SOURCES, CompanionService, client_kind, ready_line, routing
 from core.config import AppConfig, CompanionSection, PathsSection, ServiceSection, load_config, save_config
 from core.history import ChatHistory
-from core.orb_fakes import FakeBrain, FakeTTS
+from core.fakes import FakeBrain, FakeTTS
 from core.service_link import (
     ServiceInfo,
     attach_terminal,
@@ -26,42 +27,14 @@ from core.service_link import (
     service_file,
     write_service_file,
 )
+from core.telemetry import log_request
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class FakeStt:
-    def __init__(self) -> None:
-        self.alive = False
-        self.paused = False
-        self.log: list[str] = []
-
-    @property
-    def running(self) -> bool:
-        return self.alive
-
-    async def start(self, on_event: Any) -> bool:
-        self.alive = True
-        self.log.append("start")
-        return True
-
-    async def stop(self) -> None:
-        if self.alive:
-            self.log.append("stop")
-        self.alive = False
-
-    async def pause(self) -> bool:
-        self.paused = True
-        return True
-
-    async def resume(self) -> bool:
-        self.paused = False
-        return True
-
-
 async def _start(**kw: Any) -> tuple[CompanionService, str]:
-    server = CompanionService(kw.pop("config", AppConfig()), kw.pop("brain", FakeBrain()), FakeTTS(), **kw)
-    port = await server.start(port=0, background=kw.pop("background", False))
+    server = CompanionService(kw.pop("config", AppConfig()), kw.pop("brain", FakeBrain()), kw.pop("tts", FakeTTS()), **kw)
+    port = await server.start(port=0, background=False)
     return server, f"http://127.0.0.1:{port}"
 
 
@@ -74,13 +47,144 @@ async def _until(predicate: Any, timeout: float = 3.0) -> None:
 
 
 async def _events(ws: Any, until: str) -> list[dict[str, Any]]:
-    """Everything up to and including the first event of type ``until`` (orb_state left out)."""
+    """Everything up to and including the first event of type ``until``."""
     out: list[dict[str, Any]] = []
     while not out or out[-1]["type"] != until:
-        event = await ws.receive_json(timeout=5)
-        if event["type"] != "orb_state":
-            out.append(event)
+        out.append(await ws.receive_json(timeout=5))
     return out
+
+
+# --------------------------------------------------- HTTP, auth and the basic turn
+
+
+async def test_health_needs_no_token_and_everything_else_does() -> None:
+    server, base = await _start()
+    try:
+        assert base.startswith("http://127.0.0.1:") and len(server.token) >= 32
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"{base}/health") as r:
+                assert r.status == 200 and await r.json() == {"ok": True}
+            for params in ({"token": "nope"}, {}):
+                for method, path in (("GET", "/ws"), ("GET", "/status"), ("GET", "/tts/abc"), ("POST", "/proactive/test")):
+                    async with s.request(method, base + path, params=params) as r:
+                        assert r.status == 401, path
+            with pytest.raises(aiohttp.WSServerHandshakeError):
+                await s.ws_connect(f"{base}/ws", params={"token": "nope"})
+    finally:
+        await server.stop()
+
+
+async def test_chat_round_trip_and_tts() -> None:
+    brain = FakeBrain()
+    server, base = await _start(brain=brain)
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+                img = base64.b64encode(b"\x89PNGdata").decode()
+                await ws.send_json({"type": "chat", "text": "hi", "source": "screenshot",
+                                    "image_b64": img, "image_mime": "image/png"})
+                ev = await ws.receive_json(timeout=5)
+            assert set(ev) == {
+                "type", "id", "reply", "mood", "source", "request_id", "chat_id", "user_text", "has_image",
+                "input_source", "display", "speak",
+            }
+            assert (ev["type"], ev["reply"], ev["source"]) == ("reply", "you said: hi", "chat")
+            assert (ev["input_source"], ev["display"], ev["speak"]) == ("screenshot", "all", False)
+            assert ev["request_id"] is None and ev["user_text"] == "hi" and ev["has_image"] is True
+            assert brain.calls[0][2] == (b"\x89PNGdata", "image/png")
+            async with s.get(f"{base}/tts/{ev['id']}", headers={"Authorization": f"Bearer {server.token}"}) as r:
+                assert r.status == 200 and r.content_type == "audio/mpeg"
+                assert await r.read() == FakeTTS.AUDIO
+            async with s.get(f"{base}/tts/unknown", params={"token": server.token}) as r:
+                assert r.status == 404
+    finally:
+        await server.stop()
+
+
+async def test_a_second_concurrent_chat_is_busy_for_its_sender_only() -> None:
+    server, base = await _start(brain=FakeBrain(delay_s=0.3))
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as one, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as two:
+            await one.send_json({"type": "chat", "text": "first"})
+            await _until(lambda: server._busy.locked())  # noqa: SLF001
+            await two.send_json({"type": "chat", "text": "second", "request_id": "r2"})
+            assert await two.receive_json(timeout=5) == {"type": "error", "error": "busy", "request_id": "r2"}
+            for ws in (one, two):
+                assert (await ws.receive_json(timeout=5))["reply"] == "you said: first"
+    finally:
+        await server.stop()
+
+
+async def test_bad_messages_are_answered_with_an_error() -> None:
+    server, base = await _start()
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            chat = {"type": "chat", "text": "x"}
+            for message, error in (
+                ({"type": "nope"}, "unknown_type"),
+                ({"type": "activity", "orb_hovered": True}, "unknown_type"),  # an old orb
+                ({**chat, "image_b64": "!!!", "image_mime": "image/png"}, "invalid_image"),
+                ({**chat, "image_b64": "aGk=", "image_mime": "text/html"}, "unsupported_image_mime"),
+            ):
+                await ws.send_json(message)
+                assert (await ws.receive_json(timeout=5))["error"] == error
+    finally:
+        await server.stop()
+
+
+async def test_tts_is_cancelled_when_the_client_goes_away() -> None:
+    tts = FakeTTS(gate=asyncio.Event())  # never set: synthesis hangs until cancelled
+    server, base = await _start(tts=tts)
+    reply_id = server._remember("speak")  # noqa: SLF001
+    try:
+        async with aiohttp.ClientSession() as s:
+            request = asyncio.create_task(s.get(f"{base}/tts/{reply_id}", params={"token": server.token}))
+            await asyncio.wait_for(tts.started.wait(), 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        await _until(lambda: tts.cancelled)
+    finally:
+        await server.stop()
+
+
+async def test_proactive_test_is_broadcast() -> None:
+    brain = FakeBrain()
+    server, base = await _start(brain=brain)
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            async with s.post(f"{base}/proactive/test", params={"token": server.token}) as r:
+                body = await r.json()
+            assert r.status == 200 and body["type"] == body["source"] == "proactive"
+            assert await ws.receive_json(timeout=5) == body
+        assert brain.calls[0][0] == "proactive"
+    finally:
+        await server.stop()
+
+
+async def test_status_endpoint() -> None:
+    server, base = await _start(status_source=lambda: {"ok_count": 7})
+    try:
+        async with aiohttp.ClientSession() as s, s.get(f"{base}/status", params={"token": server.token}) as r:
+            assert r.status == 200 and await r.json() == {"ok_count": 7}
+            assert "Access-Control-Allow-Origin" not in r.headers  # no web page needs to read it any more
+    finally:
+        await server.stop()
+
+
+async def test_default_status_reads_telemetry_and_mood(tmp_path: Path) -> None:
+    log = tmp_path / "requests.jsonl"
+    log_request(provider="g", model="m", est_input_tokens=1, latency_ms=1, ok=True, path=log,
+                ts=datetime.now(timezone.utc))
+    (tmp_path / "mood.json").write_text(
+        json.dumps({"energy": 0.9, "mischief": 0.1, "updated_at": "2026-12-20T00:00:00+00:00"})
+    )
+    cfg = AppConfig(paths=PathsSection(memory_dir=str(tmp_path), requests_log=str(log)))
+    status = CompanionService(cfg, FakeBrain(), FakeTTS())._default_status()  # noqa: SLF001
+    assert (status["ok_count"], status["daily_limit"], status["remaining"]) == (1, 500, 499)
+    assert status["mood"]["energy"] == 0.9
 
 
 # ------------------------------------------------------------------ history
@@ -137,25 +241,29 @@ async def test_status_reports_the_configured_model(tmp_path: Path) -> None:
 
 
 def test_client_kinds() -> None:
-    assert [client_kind(t) for t in ("terminal", "orb", "discord", "other")] == ["terminal", "orb", "discord", "other"]
-    assert client_kind(None) == "orb"  # the renderer does not tag itself
-    assert client_kind("toaster") == "other"
+    assert [client_kind(t) for t in ("terminal", "discord", "other")] == ["terminal", "discord", "other"]
+    assert client_kind(None) == client_kind("orb") == client_kind("toaster") == "other"
+
+
+def test_display() -> None:
+    shown = {source: routing(source)["display"] for source in INPUT_SOURCES}
+    assert shown.pop("terminal") == "terminal" and set(shown.values()) == {"all"}
+    assert "voice" not in shown and routing("voice")["input_source"] == "terminal"
 
 
 async def test_reaction_turns_are_answered_in_text_only() -> None:
     assert "discord-reaction" in INPUT_SOURCES
-    stt = FakeStt()
-    server, base = await _start(stt=stt)
+    server, base = await _start()
     q = {"token": server.token}
     try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as orb, \
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other, \
                 s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
+            await disc.send_json({"type": "voice_state", "in_voice": True, "muted": False, "channel_id": 1})
             await disc.send_json({"type": "chat", "text": "[r]", "source": "discord-reaction"})
-            message, reply = await _events(orb, "reply")
+            message, reply = await _events(other, "reply")
             assert message["type"] == "user_message" and message["source"] == "discord-reaction"
             assert (reply["input_source"], reply["display"], reply["speak"]) == ("discord-reaction", "all", False)
             await _until(lambda: not server._busy.locked())  # noqa: SLF001
-            assert server.orb_state != "speaking" and not stt.paused
             # a terminal cannot claim the source
             async with s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term:
                 await term.send_json({"type": "chat", "text": "hi", "source": "discord-reaction"})
@@ -164,28 +272,22 @@ async def test_reaction_turns_are_answered_in_text_only() -> None:
         await server.stop()
 
 
-@pytest.mark.parametrize(("source", "in_voice", "muted", "mute_orb", "speak_to"), [
-    ("discord", False, False, True, ["orb"]),
-    ("discord", True, False, True, ["discord"]),
-    ("voice", True, False, True, ["discord"]),
-    ("discord", True, False, False, ["orb", "discord"]),
-    ("discord", True, True, True, ["orb"]),  # the bot is muted: the orb speaks
-    ("terminal", True, False, True, ["orb"]),
-    ("discord-reaction", True, False, False, []),
-    ("watch", False, False, True, ["orb"]),
-    ("watch", True, False, True, ["discord"]),
-    ("discord-voice", True, False, True, ["discord"]),
-    ("discord-voice", True, False, False, ["orb", "discord"]),
-    ("discord-voice", True, True, True, ["orb"]),
+@pytest.mark.parametrize(("source", "spoken"), [
+    ("discord", True), ("discord-voice", True), ("watch", True), ("proactive", True), ("screenshot", True),
+    ("terminal", False), ("discord-reaction", False),
 ])
-def test_speak_to(source: str, in_voice: bool, muted: bool, mute_orb: bool, speak_to: list[str]) -> None:
-    config = AppConfig()
-    config.discord.voice_mute_orb = mute_orb
-    server = CompanionService(config, FakeBrain(), FakeTTS())
-    server.bot_in_voice, server.bot_voice_muted = in_voice, muted
-    event = server._event(FakeBrain()._result("hi", "chat"), input_source=source)  # noqa: SLF001
-    assert event["speak_to"] == speak_to and event["speak"] is bool(speak_to)
-    assert server._event(FakeBrain()._result("\U0001f44d", "chat"), input_source=source)["speak_to"] == []  # noqa: SLF001
+def test_only_the_bot_in_an_open_call_speaks(source: str, spoken: bool) -> None:
+    server = CompanionService(AppConfig(), FakeBrain(), FakeTTS())
+
+    def speak(reply: str = "hi") -> bool:
+        return server._event(FakeBrain()._result(reply, "chat"), input_source=source)["speak"]  # noqa: SLF001
+
+    assert speak() is False  # not in a call: nobody is there to say it
+    server.bot_in_voice = True
+    assert speak() is spoken
+    assert speak("\U0001f44d") is False  # nothing to say aloud
+    server.bot_voice_muted = True
+    assert speak() is False
 
 
 async def test_voice_state_belongs_to_the_bots_socket() -> None:
@@ -219,24 +321,7 @@ async def test_voice_state_belongs_to_the_bots_socket() -> None:
         await server.stop()
 
 
-async def test_the_orb_does_not_act_as_if_it_speaks_what_only_discord_speaks() -> None:
-    stt = FakeStt()
-    server, base = await _start(stt=stt)
-    q = {"token": server.token}
-    try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as orb, \
-                s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
-            await server.on_stt_event({"type": "ready"})
-            await disc.send_json({"type": "voice_state", "in_voice": True, "muted": False, "channel_id": 1})
-            await disc.send_json({"type": "chat", "text": "hi"})
-            assert (await _events(orb, "reply"))[-1]["speak_to"] == ["discord"]
-            await _until(lambda: not server._busy.locked())  # noqa: SLF001
-            assert server.orb_state == "listening" and server._speaking_id is None  # noqa: SLF001
-    finally:
-        await server.stop()
-
-
-async def test_orb_and_discord_share_one_synthesis() -> None:
+async def test_two_requests_for_one_reply_share_one_synthesis() -> None:
     gate = asyncio.Event()
     tts = FakeTTS(gate)
     server = CompanionService(AppConfig(), FakeBrain(), tts)
@@ -260,6 +345,7 @@ async def test_orb_and_discord_share_one_synthesis() -> None:
 
 def test_react_and_emoji_only_replies() -> None:
     server = CompanionService(AppConfig(), FakeBrain(), FakeTTS())
+    server.bot_in_voice = True
     result = FakeBrain()._result("sure \U0001f44d", "chat")  # noqa: SLF001
     event = server._event(result, input_source="discord")  # noqa: SLF001
     assert event["speak"] is True and "react" not in event
@@ -296,19 +382,18 @@ async def test_discord_chat_reaches_every_client() -> None:
     server, base = await _start(brain=brain)
     q = {"token": server.token}
     try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as orb, \
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other, \
                 s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term, \
                 s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
             img = base64.b64encode(b"\x89PNGdata").decode()
             await disc.send_json({"type": "chat", "text": "hi", "chat_id": "Companion", "source": "discord",
                                   "request_id": "d1", "image_b64": img, "image_mime": "image/png"})
-            for ws in (orb, term, disc):
+            for ws in (other, term, disc):
                 message, reply = await _events(ws, "reply")
                 assert message == {"type": "user_message", "text": "hi", "source": "discord",
                                    "chat_id": "Companion", "request_id": "d1", "has_image": True}
-                assert (reply["input_source"], reply["display"], reply["speak"]) == ("discord", "all", True)
+                assert (reply["input_source"], reply["display"], reply["speak"]) == ("discord", "all", False)
                 assert reply["request_id"] == "d1" and reply["reply"] == "you said: hi"
-            assert server.orb_state == "speaking"  # the orb speaks Discord replies
         assert brain.chat_kwargs == [{"chat_id": "Companion", "input_source": "discord"}]
         assert brain.calls[0][2] == (b"\x89PNGdata", "image/png")
     finally:
@@ -354,7 +439,7 @@ async def test_speech_from_a_discord_call() -> None:
             message, reply = await _events(term, "reply")
             assert (message["type"], message["source"]) == ("user_message", "discord-voice")
             assert message["speaker"] == ricky
-            assert (reply["input_source"], reply["display"], reply["speak_to"]) == ("discord-voice", "all", ["discord"])
+            assert (reply["input_source"], reply["display"], reply["speak"]) == ("discord-voice", "all", True)
             await _until(lambda: not server._busy.locked())  # noqa: SLF001
             await disc.send_json({"type": "chat", "text": "hi", "source": "proactive"})  # not the bot's to claim
             assert (await _events(term, "reply"))[-1]["input_source"] == "discord"
@@ -376,9 +461,7 @@ async def test_everything_at_the_pc_comes_from_the_owner() -> None:
             # a terminal cannot claim to be someone else
             await term.send_json({"type": "chat", "text": "hi", "speaker": {"id": "8", "name": "Alice"}})
             assert (await _events(disc, "reply"))[0]["speaker"] == owner
-            await _until(lambda: not server._busy.locked())  # noqa: SLF001
-            await server.voice_turn("hello")
-        assert brain.speakers == [owner, None]  # None: the brain's own default, the owner
+        assert brain.speakers == [owner]
     finally:
         await server.stop()
 
@@ -387,36 +470,16 @@ async def test_terminal_chat_is_announced_to_discord_only() -> None:
     server, base = await _start()
     q = {"token": server.token}
     try:
-        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as orb, \
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other, \
                 s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term, \
                 s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
             await term.send_json({"type": "chat", "text": "hello", "chat_id": "c1", "request_id": "t1"})
             message, reply = await _events(disc, "reply")
             assert message["type"] == "user_message" and message["source"] == "terminal"
             assert message["text"] == "hello" and message["request_id"] == "t1"
-            assert reply["display"] == "terminal"  # still no orb bubble
+            assert reply["display"] == "terminal"
             assert [e["type"] for e in await _events(term, "reply")] == ["reply"]
-            assert [e["type"] for e in await _events(orb, "reply")] == ["reply"]
-    finally:
-        await server.stop()
-
-
-async def test_discord_does_not_move_the_voice_chat_and_is_not_a_renderer() -> None:
-    cfg = AppConfig()
-    cfg.idle.screen_checkin = True
-    server, base = await _start(config=cfg, screenshot_timeout_s=0.2)
-    q = {"token": server.token}
-    try:
-        async with aiohttp.ClientSession() as s, \
-                s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term, \
-                s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
-            await term.send_json({"type": "active_chat", "chat_id": "c1"})
-            await _until(lambda: server._active_chat_id == "c1")  # noqa: SLF001
-            await disc.send_json({"type": "chat", "text": "hi", "chat_id": "Companion"})
-            await _events(disc, "reply")
-            assert server._active_chat_id == "c1"  # noqa: SLF001
-            assert await server.request_screenshot() is None
-            assert server.orb_state == "idle"  # nobody here can play the audio
+            assert [e["type"] for e in await _events(other, "reply")] == ["reply"]
     finally:
         await server.stop()
 
@@ -484,50 +547,6 @@ async def test_refuses_a_non_loopback_host() -> None:
         await server.start(port=0)
 
 
-async def test_mic_is_only_open_while_an_orb_is_connected() -> None:
-    stt = FakeStt()
-    server, base = await _start(stt=stt, stt_on_demand=True, orb_gone_grace_s=0.1)
-    q = {"token": server.token}
-    try:
-        async with aiohttp.ClientSession() as s:
-            async with s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}), \
-                    s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}):
-                await asyncio.sleep(0.05)
-                assert stt.log == []  # terminal and Discord never open the mic
-                async with s.ws_connect(f"{base}/ws", params=q) as orb:
-                    await _until(lambda: stt.log == ["start"])
-                    await server.on_stt_event({"type": "ready"})
-                    # The orb goes away in the middle of speaking, with the cursor over it.
-                    await orb.send_json({"type": "activity", "orb_hovered": True})
-                    await orb.send_json({"type": "chat", "text": "Look at my screen."})
-                    reply = (await _events(orb, "reply"))[-1]
-                    await orb.send_json({"type": "playback_started", "id": reply["id"]})
-                    await _until(lambda: server._playback_started)  # noqa: SLF001
-                await _until(lambda: stt.log == ["start", "stop"])
-                await _until(lambda: server.orb_state == "idle")
-                assert server._speaking_id is None and not server._hovered  # noqa: SLF001
-                async with s.ws_connect(f"{base}/ws", params=q):
-                    await _until(lambda: stt.log == ["start", "stop", "start"])
-                    assert not stt.paused
-    finally:
-        await server.stop()
-    assert stt.log[-1] == "stop"
-
-
-async def test_orb_reconnect_within_the_grace_period_keeps_the_mic() -> None:
-    stt = FakeStt()
-    server, base = await _start(stt=stt, stt_on_demand=True, orb_gone_grace_s=0.3)
-    try:
-        async with aiohttp.ClientSession() as s:
-            async with s.ws_connect(f"{base}/ws", params={"token": server.token}):
-                await _until(lambda: stt.running)
-            async with s.ws_connect(f"{base}/ws", params={"token": server.token}):
-                await asyncio.sleep(0.5)
-                assert stt.log == ["start"]
-    finally:
-        await server.stop()
-
-
 # ---------------------------------------------------------------- discovery
 
 
@@ -587,9 +606,10 @@ async def test_real_process_publishes_stays_up_and_reports_a_taken_port(tmp_path
 
     proc = await spawn("--port", "0")
     try:
-        assert (await asyncio.wait_for(proc.stdout.readline(), 30)).startswith(b"ORB_READY ")
+        line = (await asyncio.wait_for(proc.stdout.readline(), 30)).decode().rstrip("\r\n")
         info = read_service_file(info_path)
-        assert info is not None
+        assert info is not None and len(info.token) >= 32
+        assert line == ready_line(info.port, info.token) == f"SERVICE_READY port={info.port} token={info.token}"
         async with aiohttp.ClientSession() as s:
             async with s.ws_connect(f"{info.base_url}/ws", params={"client": "terminal"}, headers=info.auth):
                 pass
