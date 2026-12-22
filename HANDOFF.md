@@ -9,7 +9,7 @@ use this to orient, then read only files relevant to the next phase.
   do not start from the list of candidates below.
 - Phase 11 (daily backups) came after that, see "Phases".
 - Phase 14 (hosted mode, fastembed) is on master, see "Phases".
-- Phase 15 (the service in its own Python 3.12 venv) is on the branch `feat/service-venv`, see "Phases".
+- Phase 15 (the service in its own Python 3.12 venv) is on master, see "Phases".
 - Tests: 552 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
@@ -231,7 +231,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - `start_hosted.sh` drops the service's stdout (it prints the token) and waits with `find_service` before it starts the bot.
     Outside Windows SIGTERM now stops the service and the bot cleanly (`stop_on_ctrl_break`).
   - discord.py caches 50 messages instead of 1000.
-- Phase 15 — VENV LAYOUT — DONE (on `feat/service-venv`):
+- Phase 15 — VENV LAYOUT — DONE (merged):
   - Terminal 3.15; service 3.12 (`service/.venv`, fastembed); bot 3.12 (`discord_bot/.venv`, voice). **Do not "fix" this
     inconsistency:** fastembed's onnxruntime has no 3.15 wheel, and davey 0.1.7 has no 3.15 win_amd64 wheel.
   - `launcher.default_service_command()` picks the interpreter, for `launcher.py` and the tray. Without `service/.venv` it uses
