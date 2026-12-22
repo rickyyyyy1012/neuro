@@ -17,6 +17,7 @@ from core.brain import (
     CompanionBrain,
     build_contents,
     build_schema,
+    enforce_cues,
     parse_and_validate,
 )
 from core.config import AppConfig, CompanionSection, MemorySection, ModelSection
@@ -268,6 +269,89 @@ async def test_image_passed_through_brain(tmp_path: Path) -> None:
     model = _FakeModel()
     await _brain(tmp_path, model).companion_turn("what's this", image=(b"jpg", "image/jpeg"))
     assert model.calls[0]["contents"][-1]["parts"][-1] == {"inline_data": {"mime_type": "image/jpeg", "data": b"jpg"}}
+
+
+# ------------------------------------------------------------ vocal cue limits
+
+
+async def _reply_after(tmp_path: Path, past: list[str], reply: str) -> tuple[str, list[str]]:
+    """Run one turn on a chat holding ``past`` replies: (returned reply, stored assistant lines)."""
+    brain = _brain(tmp_path, _FakeModel({**GOOD, "reply": reply, "new_memory": None}))
+    chat_id = brain.companion_chat_id()
+    for text in past:
+        brain.history.append(chat_id, "user", "[laugh] user text never counts")
+        brain.history.append(chat_id, "assistant", text)
+    result = await brain.companion_turn("hi")
+    lines = (tmp_path / "history" / f"{chat_id}.jsonl").read_text(encoding="utf-8").splitlines()
+    stored = [item["content"] for item in map(json.loads, lines) if item.get("role") == "assistant"]
+    return result.reply, stored
+
+
+@pytest.mark.parametrize(
+    ("past", "expected"),
+    [
+        ([], "[laugh] nice"),  # first reply ever
+        (["a", "b", "[laugh] c"], "nice"),
+        (["a", "[laugh] b", "c"], "nice"),
+        (["[laugh] a", "b", "c"], "nice"),
+        (["a", "b", "c"], "[laugh] nice"),
+        (["[laugh] a", "b", "c", "d"], "[laugh] nice"),  # outside the window
+    ],
+)
+async def test_laugh_frequency_enforced_and_saved(tmp_path: Path, past: list[str], expected: str) -> None:
+    reply, stored = await _reply_after(tmp_path, past, "[laugh] nice")
+    assert reply == expected
+    assert stored == [*past, expected]  # history holds what the user actually heard
+
+
+@pytest.mark.parametrize(
+    ("reply", "after_laugh", "after_clean"),
+    [
+        ("funny [laugh] mate", "funny mate", "funny [laugh] mate"),
+        ("[sigh] oh [laugh] no", "[sigh] oh no", "[sigh] oh no"),
+        ("[laugh] oh [sigh] no", "oh [sigh] no", "[laugh] oh no"),
+        ("[whispers] hey [laugh] you", "[whispers] hey you", "[whispers] hey you"),
+        ("[sigh] hey [whispers] you", "[sigh] hey you", "[sigh] hey you"),
+        ("[laugh] a [laugh] b", "a b", "[laugh] a b"),
+        ("[gasp] wow", "[gasp] wow", "[gasp] wow"),
+        ("[laugh]", "...", "[laugh]"),
+    ],
+)
+def test_enforce_cues(reply: str, after_laugh: str, after_clean: str) -> None:
+    assert enforce_cues(reply, [{"role": "assistant", "content": "[laugh] ha"}]) == after_laugh
+    assert enforce_cues(reply, [{"role": "assistant", "content": "[sigh] meh"}]) == after_clean
+
+
+async def test_laugh_limit_applies_to_proactive_turns(tmp_path: Path) -> None:
+    brain = _brain(tmp_path, _FakeModel({**GOOD, "reply": "[laugh] still there?", "new_memory": None}))
+    replies = [(await brain.proactive_turn("seed")).reply for _ in range(5)]
+    laugh, plain = "[laugh] still there?", "still there?"
+    assert replies == [laugh, plain, plain, plain, laugh]
+
+
+async def test_old_laughs_are_not_rewritten(tmp_path: Path) -> None:
+    past = [f"[laugh] old {i}" for i in range(71)]
+    reply, stored = await _reply_after(tmp_path, past, "[laugh] new")
+    assert reply == "new" and stored == [*past, "new"]
+
+
+async def test_missing_history_file_allows_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    brain = _brain(tmp_path, _FakeModel({**GOOD, "reply": "[laugh] hi", "new_memory": None}))
+    monkeypatch.setattr(brain.history, "exists", lambda chat_id: True)  # deleted right after the check
+    assert (await brain.companion_turn("yo", chat_id="2026-01-01-0000")).reply == "[laugh] hi"
+    assert "could not read chat history (FileNotFoundError)" in capsys.readouterr().err
+
+
+async def test_corrupt_history_file_allows_reply(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    brain = _brain(tmp_path, _FakeModel({**GOOD, "reply": "[laugh] hi", "new_memory": None}))
+    chat_id = brain.companion_chat_id()
+    path = tmp_path / "history" / f"{chat_id}.jsonl"
+    path.write_bytes(b"\xff\xfe not utf-8\n")
+    assert (await brain.companion_turn("yo", chat_id=chat_id)).reply == "[laugh] hi"
+    assert "could not read chat history (UnicodeDecodeError)" in capsys.readouterr().err
+    assert b"[laugh] hi" in path.read_bytes()  # still appended, nothing overwritten
 
 
 # --------------------------------------------------- generate_json (mocked SDK)

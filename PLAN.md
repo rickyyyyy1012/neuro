@@ -282,6 +282,12 @@ data = response.parsed if isinstance(response.parsed, dict) else json.loads(resp
 - Validation (`parse_and_validate`): reply whitespace-collapsed, non-empty (else `BrainValidationError`),
   truncated at a word boundary to `max_reply_chars`; emotion not in the 7 -> `neutral`; sfx not in the 4 -> `none`;
   mood_delta each clamped ±0.2 (invalid -> 0); new_memory trimmed, empty/"null" -> None.
+- Vocal cue limits (`enforce_cues`, run in `_turn` after validation, before save/return): `build_contents` strips
+  cues from past text, so the model cannot count its own laughs and code does it. [laugh] is dropped if any of the
+  last 3 stored assistant replies in that chat has one (never consecutive, max 1 in 4); then only the first
+  remaining cue is kept. The enforced reply is what is saved, returned and spoken; older history is never rewritten.
+  A reply that was only a stripped cue becomes `"..."`: chosen over regenerating because a retry costs a
+  second Gemini request and more latency. Missing/unreadable chat file -> stderr warning, treated as empty history.
 - `core/idle.py` `IdleController`: float-second clock; `tick()` hints `drift` (->SLEEPY), `sleep` (->ASLEEP),
   `wake` (->AWAKE), `blink` (every 3–8 s awake); cursor ≥ 50 px/s counts as activity. `maybe_proactive()` needs
   not-asleep, cooldown (uniform min..max), < per-hour cap, `quota.can_proactive()`; seeds rotate over 11 seed

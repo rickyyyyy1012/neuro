@@ -1,7 +1,8 @@
 """Companion brain: one structured-output Gemini call per turn.
 
 Each turn: load chat history -> retrieve facts -> build prompt -> ``generate_json``
--> validate -> append to history -> store new fact -> update mood.
+-> validate -> enforce vocal cue limits -> append to history -> store new fact
+-> update mood.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 import re
+import sys
 from typing import Any, Protocol
 
 from core.config import AppConfig
@@ -23,6 +25,8 @@ HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
 MOOD_DELTA_LIMIT = 0.2
 COMPANION_CHAT_TITLE = "Companion"
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
+LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
+EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -185,6 +189,27 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     )
 
 
+def enforce_cues(reply: str, history_messages: Sequence[dict[str, str]]) -> str:
+    """Apply the persona's cue limits, which the model cannot track itself.
+
+    ``build_contents`` hides past cues from the model, so ``history_messages`` must be the
+    stored messages. [laugh] is dropped if any of the last ``LAUGH_COOLDOWN`` assistant
+    replies had one; of the cues still allowed, only the first is kept.
+    """
+    past = [str(m.get("content", "")) for m in history_messages if m.get("role") == "assistant"]
+    laughed_recently = any("[laugh]" in text for text in past[-LAUGH_COOLDOWN:])
+    kept = False
+
+    def keep_or_drop(match: re.Match[str]) -> str:
+        nonlocal kept
+        if kept or (match[1] == "laugh" and laughed_recently):
+            return ""
+        kept = True
+        return match[0]
+
+    return _CUE_TAG.sub(keep_or_drop, reply).strip() or EMPTY_REPLY_FALLBACK
+
+
 # --------------------------------------------------------------------- brain
 
 
@@ -244,6 +269,21 @@ class CompanionBrain:
             return ""
         return self.memory.read_summary()
 
+    def _load_messages(self, chat_id: str) -> list[dict[str, str]]:
+        """Stored messages, or none (with a warning) if the chat file is missing or unreadable."""
+        try:
+            return self.history.load_messages(chat_id)
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"brain warning: could not read chat history ({type(exc).__name__})", file=sys.stderr)
+            return []
+
+    def _save_message(self, chat_id: str, role: str, content: str) -> None:
+        """Append to history; a missing or corrupt chat file must not cost the user the reply."""
+        try:
+            self.history.append(chat_id, role, content)
+        except (FileNotFoundError, UnicodeDecodeError) as exc:
+            print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
+
     async def _turn(
         self,
         *,
@@ -259,7 +299,7 @@ class CompanionBrain:
         mood = MoodState.load(self.mood_path)
         mood.decay(now)
 
-        history_messages = self.history.load_messages(chat_id)
+        history_messages = self._load_messages(chat_id)
         facts = await self._facts(query)
         contents = build_contents(history_messages, facts, prompt_text, image)
         system = build_system_instruction(
@@ -268,10 +308,11 @@ class CompanionBrain:
 
         raw = await self.model.generate_json(system, contents, self.schema, source=source)
         result = parse_and_validate(raw, self.config.companion.max_reply_chars, source=source)
+        result.reply = enforce_cues(result.reply, history_messages)
 
         if user_text_to_save is not None:
-            self.history.append(chat_id, "user", user_text_to_save)
-        self.history.append(chat_id, "assistant", result.reply)
+            self._save_message(chat_id, "user", user_text_to_save)
+        self._save_message(chat_id, "assistant", result.reply)
         await self._store_fact(result.new_memory)
         mood.apply_delta(result.mood_delta)
         mood.save(self.mood_path)
