@@ -130,8 +130,11 @@ def decrypt(voice_client: Any, user_id: int, frame: bytes) -> bytes | None:
 class Whisper:
     """faster-whisper on the CPU. ``load`` and calls are blocking: use a thread. ``unload`` is not."""
 
-    def __init__(self, model_name: str) -> None:
+    def __init__(self, model_name: str, *, hosted: bool = False) -> None:
         self.model_name = model_name
+        self.options: dict[str, Any] = {"device": "cpu", "compute_type": "int8"}
+        if hosted:  # a shared fraction of a core; on a PC faster-whisper picks the number of threads
+            self.options["cpu_threads"] = 1
         self._model: Any = None
         self._unloads = 0
 
@@ -141,7 +144,7 @@ class Whisper:
             from faster_whisper import WhisperModel
 
             unloads = self._unloads
-            model = WhisperModel(self.model_name, device="cpu", compute_type="int8", cpu_threads=1)
+            model = WhisperModel(self.model_name, **self.options)
             if unloads == self._unloads:  # else the bot left the call in the meantime: do not keep it
                 self._model = model
         return model
@@ -178,7 +181,7 @@ class VoiceReceiver:
     ) -> None:
         self.config = config
         self.on_speech = on_speech
-        self.whisper = Whisper(config.whisper_model) if transcribe is None else None
+        self.whisper = Whisper(config.whisper_model, hosted=config.hosted) if transcribe is None else None
         self.transcribe = transcribe or self.whisper
         self.clock = clock
         self._client: Any | None = None

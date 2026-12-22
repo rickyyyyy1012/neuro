@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+import logging
 import os
 from pathlib import Path
 import signal
@@ -18,14 +19,29 @@ import time
 from typing import Any
 
 from core.config import AppConfig, load_config
+from core.process_control import console_python
 from core.service_link import find_service
 
 ROOT = Path(__file__).resolve().parent
+SERVICE_PYTHON = ROOT / "service" / ".venv" / "Scripts" / "python.exe"  # 3.12, for fastembed: see service/setup.ps1
 BOT_PYTHON = ROOT / "discord_bot" / ".venv" / "Scripts" / "python.exe"
 SERVICE_START_TIMEOUT_S = 60.0
 STOP_TIMEOUT_S = 10.0
 POLL_S = 0.2
 MAX_LOG_BYTES = 1024 * 1024  # a log larger than this is started over
+
+log = logging.getLogger("launcher")
+
+
+def default_service_command() -> tuple[str, ...]:
+    """How to start the companion service: in its own environment, or in ours if that is not set up."""
+    python = str(SERVICE_PYTHON)
+    if not SERVICE_PYTHON.exists():
+        python = console_python()
+        log.warning(
+            "service venv missing — run service\\setup.ps1; falling back to %s (fastembed unavailable on 3.15)", python
+        )
+    return (python, "-m", "core.companion_service")
 
 
 class Background:
@@ -94,7 +110,7 @@ def run(
     config: AppConfig,
     chat: Callable[[], Any],
     *,
-    service_command: Sequence[str] = (sys.executable, "-m", "core.companion_service"),
+    service_command: Sequence[str] | None = None,  # None = default_service_command()
     bot_command: Sequence[str] = (str(BOT_PYTHON), "-m", "discord_bot.bot"),
 ) -> list[str]:
     """Start what is not running, run ``chat`` until it returns, stop what we started. Returns problems."""
@@ -105,7 +121,9 @@ def run(
         ready = asyncio.run(find_service(config)) is not None
         if not ready:
             print("Starting Neuro...", flush=True)
-            service = Background("The companion service", service_command, logs / "service.log")
+            service = Background(
+                "The companion service", service_command or default_service_command(), logs / "service.log"
+            )
             started.append(service)
             ready = wait_for_service(config, service)
             if not ready and service.running:

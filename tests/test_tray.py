@@ -19,7 +19,7 @@ if sys.platform != "win32":  # elsewhere Python does not import .pyw files
 import launcher
 import neuro_tray
 from core.config import AppConfig, PathsSection
-from core.process_control import BOT_LOCK_NAME, live_pid, pid_file
+from core.process_control import BOT_LOCK_NAME, console_python, live_pid, pid_file
 from core.service_link import write_service_file
 from discord_bot.config import DiscordConfig
 from neuro_tray import BOT, SERVICE, Hidden, Tray, discord_url
@@ -87,7 +87,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
     monkeypatch.setattr(neuro_tray, "get_json", get_json)
     monkeypatch.setattr(neuro_tray, "live_pid", lambda _path: 77 if world.bot_alive else None)
     monkeypatch.setattr(neuro_tray, "wait_for_service", lambda _config, service: service.running)
-    monkeypatch.setitem(neuro_tray.COMMANDS, BOT, (str(bot_python), "-m", "discord_bot.bot"))
+    monkeypatch.setattr(neuro_tray, "BOT_COMMAND", (str(bot_python), "-m", "discord_bot.bot"))
     monkeypatch.setattr(Hidden, "_interrupt", interrupt)
     return world
 
@@ -112,6 +112,19 @@ def test_a_fresh_start_runs_both_hidden(world: World, tmp_path: Path) -> None:
         assert proc.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
         assert proc.kwargs["stdout"] == subprocess.DEVNULL  # the service prints its token there
     assert Path(world.procs[0].command[0]).name.lower() == "python.exe"  # not pythonw
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_the_service_gets_its_own_python_if_there_is_one(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    python = tmp_path / "service" / "python.exe"
+    if ready:
+        python.parent.mkdir()
+        python.touch()
+    monkeypatch.setattr(launcher, "SERVICE_PYTHON", python)
+    _tray(tmp_path)[0].start()
+    assert world.procs[0].command[0] == str(python if ready else console_python())
 
 
 def test_what_is_already_running_is_not_started_or_stopped(world: World, tmp_path: Path) -> None:
@@ -144,7 +157,7 @@ def test_a_bot_that_cannot_be_started_is_reported(world: World, tmp_path: Path,
                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     world.answers[HEALTH] = {"ok": True}
     tray, icon = _tray(tmp_path)
-    monkeypatch.setitem(neuro_tray.COMMANDS, BOT, (str(tmp_path / "missing.exe"),))
+    monkeypatch.setattr(neuro_tray, "BOT_COMMAND", (str(tmp_path / "missing.exe"),))
     tray.start()
     assert world.procs == [] and "not set up" in icon.notes[0]
 

@@ -1,0 +1,12 @@
+# The companion service's own environment on the PC (Python 3.12 venv in service/.venv, made by setup.ps1).
+# It exists because fastembed needs onnxruntime, which has no wheel for the main environment's Python 3.15.
+# Only what core/companion_service.py imports, directly or later on. Not here on purpose: textual and pyperclip
+# (terminal), discord.py, davey, faster-whisper, mss and pillow (the bot), sentence-transformers (torch).
+aiohttp>=3.9  # HTTP and WebSocket server, Fish Audio client
+google-genai>=1.0.0
+fastembed>=0.7.0
+numpy>=1.26  # used by fastembed
+sqlite-vec>=0.1.6
+keyring>=25.0.0  # API keys
+tomli-w>=1.0.0  # core/config.py
+tzdata>=2024.1  # the quota day is in America/Los_Angeles, and Windows has no time zone data for Python

@@ -211,7 +211,9 @@ def _fake_fastembed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return made
 
 
-def test_fastembed_is_loaded_on_first_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fastembed_is_loaded_on_first_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     made = _fake_fastembed(monkeypatch)
     config = AppConfig()
     config.memory.model_cache_dir = "models"
@@ -224,6 +226,7 @@ def test_fastembed_is_loaded_on_first_use(tmp_path: Path, monkeypatch: pytest.Mo
     finally:
         store.close()
     assert made == [{"model_name": "sentence-transformers/all-MiniLM-L6-v2", "threads": 1, "cache_dir": "models"}]
+    assert capsys.readouterr().err.count("embedder: fastembed (384d)") == 1
 
 
 def test_without_fastembed_an_installed_sentence_transformers_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,15 +301,16 @@ async def _until(check: Any) -> None:
             await asyncio.sleep(0.005)
 
 
+@pytest.mark.parametrize(("hosted", "threads"), [(True, {"cpu_threads": 1}), (False, {})])
 async def test_whisper_is_in_memory_only_during_a_call(
-    whisper_models: list[Any], monkeypatch: pytest.MonkeyPatch
+    whisper_models: list[Any], monkeypatch: pytest.MonkeyPatch, hosted: bool, threads: dict[str, int]
 ) -> None:
     from discord_bot import voice_receive
 
     async def on_speech(*_args: Any) -> None: ...
 
     monkeypatch.setattr(voice_receive, "make_sink", lambda *_args: None)
-    config = DiscordConfig(chat_channel_id=1, owner_user_id=OWNER_ID, whisper_model="tiny.en")
+    config = DiscordConfig(chat_channel_id=1, owner_user_id=OWNER_ID, whisper_model="tiny.en", hosted=hosted)
     receiver = voice_receive.VoiceReceiver(config, on_speech)
     assert whisper_models == []
     for joined in (1, 2):
@@ -315,7 +319,7 @@ async def test_whisper_is_in_memory_only_during_a_call(
         assert len(whisper_models) == joined
         receiver.stop()
         assert receiver.whisper._model is None
-    assert whisper_models[0] == ("tiny.en", {"device": "cpu", "compute_type": "int8", "cpu_threads": 1})
+    assert whisper_models[0] == ("tiny.en", {"device": "cpu", "compute_type": "int8", **threads})
 
 
 async def test_whisper_is_never_loaded_when_nobody_is_listened_to(whisper_models: list[Any]) -> None:

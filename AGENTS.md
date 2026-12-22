@@ -28,8 +28,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Memory (planned)**: SQLite + `sqlite-vec`, plus `memory/recent.jsonl` and
   `memory/summary.md`.
 - **Embeddings**: Local `all-MiniLM-L6-v2` through `fastembed` (ONNX, zero API calls). Never add torch or
-  `sentence-transformers` as a dependency. fastembed does not install on Python 3.15 yet (no onnxruntime wheel):
-  there `core/memory.py` uses a `sentence-transformers` that is already installed. The vectors are the same.
+  `sentence-transformers` as a dependency. fastembed does not install on Python 3.15 yet (no onnxruntime wheel),
+  so the service has its own 3.12 venv. On 3.15 `core/memory.py` uses a `sentence-transformers` that is already installed.
+  The vectors are the same.
 - **Tests**: `pytest` + `pytest-asyncio`. Test Textual apps headlessly with
   `app.run_test()`.
 
@@ -59,6 +60,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ├── config.toml            # non-secret runtime configuration
 ├── app.py                 # entry point (`python -m app`)
 ├── neuro.cmd              # double-click: everything at once (runs launcher.py)
+├── service/               # the service's own Python 3.12 venv on the PC: requirements.txt, setup.ps1
 ├── start_hosted.sh        # Linux host: service + bot in one Python 3.12 environment (requirements-hosted.txt)
 ├── deploy/hosted.md       # how to deploy that
 ├── launcher.py            # terminal chat + hidden service and Discord bot, stopped together
@@ -113,12 +115,17 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 
 ## Running the App & Tests
 
+- **First-time setup**: `powershell -ExecutionPolicy Bypass -File service\setup.ps1` for the service's venv, and the bot's venv as
+  in `discord_bot/README.md`. The launchers then use both.
+- **Three environments, on purpose**: terminal, tray and tests on 3.15; the service on `service/.venv` (3.12); the bot on
+  `discord_bot/.venv` (3.12). A new import in `core/` or `providers/` that the service reaches goes into
+  `service/requirements.txt` and `requirements-hosted.txt` too. Tests never need either venv.
 - **Run everything**: double-click `neuro.cmd` (or `python launcher.py`). Ctrl+Q stops the service and the bot it
   started; ones that were already running are left alone. Logs: `logs/service.log`, `logs/discord_bot.log`.
 - **Run without a terminal**: double-click `neuro_tray.pyw` (service + bot, tray icon). "Quit Neuro" stops only what
   the tray started. Log: `logs/tray.log`.
 - **Run the app**: `python -m app`
-- **Run the companion service** (optional, always-on): `python -m core.companion_service`. The terminal attaches
+- **Run the companion service** (optional, always-on): `service\.venv\Scripts\python -m core.companion_service`. The terminal attaches
   to it at startup ("Service: attached"); without it the terminal runs locally as before.
 - **Run the Discord bot**: `discord_bot\.venv\Scripts\python -m discord_bot.bot` (needs the service; setup in `discord_bot/README.md`).
   It runs in its own Python 3.12 venv: discord.py 2.7.1 + davey 0.1.7 are pinned as a pair (davey 0.2 = silent

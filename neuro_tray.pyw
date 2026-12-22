@@ -21,10 +21,10 @@ import urllib.request
 import webbrowser
 
 from core.config import AppConfig, load_config
-from core.process_control import BOT_LOCK_NAME, claim_single_instance, console_python, live_pid, send_ctrl_break
+from core.process_control import BOT_LOCK_NAME, claim_single_instance, live_pid, send_ctrl_break
 from core.service_link import read_service_file, service_file
 from discord_bot.config import DiscordConfig, load_discord_config
-from launcher import BOT_PYTHON, ROOT, Background, stop_all, wait_for_service
+from launcher import BOT_PYTHON, ROOT, Background, default_service_command, stop_all, wait_for_service
 
 log = logging.getLogger("neuro_tray")
 
@@ -36,10 +36,7 @@ WATCH_INTERVAL_S = 2.0
 ICON_SIZE = 64
 SERVICE, BOT = "service", "bot"
 NAMES = {SERVICE: "The companion service", BOT: "The Discord bot"}
-COMMANDS = {
-    SERVICE: (console_python(), "-m", "core.companion_service"),
-    BOT: (str(BOT_PYTHON), "-m", "discord_bot.bot"),
-}
+BOT_COMMAND = (str(BOT_PYTHON), "-m", "discord_bot.bot")
 LOGS = {SERVICE: "service.log", BOT: "discord_bot.log"}
 
 _http = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through a proxy: it is this PC
@@ -101,11 +98,12 @@ class Tray:
         """Call with the lock held. None (and the user is told) if it cannot be started."""
         if self._quitting.is_set():
             return None
-        if name == BOT and not Path(COMMANDS[BOT][0]).exists():
+        if name == BOT and not Path(BOT_COMMAND[0]).exists():
             self.problem("The Discord bot is not set up. See discord_bot/README.md")
             return None
+        command = default_service_command() if name == SERVICE else BOT_COMMAND
         try:
-            process = Hidden(NAMES[name], COMMANDS[name], ROOT / self.config.paths.logs_dir / LOGS[name])
+            process = Hidden(NAMES[name], command, ROOT / self.config.paths.logs_dir / LOGS[name])
         except OSError as exc:
             self.problem(f"{NAMES[name]} could not be started ({type(exc).__name__}).")
             return None

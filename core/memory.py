@@ -91,6 +91,10 @@ def _add_speakers(conn: sqlite3.Connection, backup_path: Path) -> None:
         raise
 
 
+def _log_embedder(name: str, dim: int) -> None:
+    print(f"embedder: {name} ({dim}d)", file=sys.stderr)  # logs/service.log
+
+
 def _default_load_embedder(model_name: str, cache_dir: str = "") -> tuple[Embedder, int]:
     """The local embedding model, downloaded on first use. ``cache_dir`` "" = fastembed's own default."""
     try:
@@ -104,7 +108,9 @@ def _default_load_embedder(model_name: str, cache_dir: str = "") -> tuple[Embedd
     def embed(text: str) -> list[float]:
         return next(iter(model.embed([text]))).tolist()
 
-    return embed, int(model.embedding_size)
+    dim = int(model.embedding_size)
+    _log_embedder("fastembed", dim)
+    return embed, dim
 
 
 def _load_sentence_transformer(model_name: str) -> tuple[Embedder, int]:
@@ -123,6 +129,7 @@ def _load_sentence_transformer(model_name: str) -> tuple[Embedder, int]:
     def embed(text: str) -> list[float]:
         return model.encode(text, normalize_embeddings=True).tolist()
 
+    _log_embedder("sentence-transformers/torch", dim)
     return embed, dim
 
 

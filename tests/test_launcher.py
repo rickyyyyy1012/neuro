@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import re
 import sys
 from typing import Any
 import uuid
@@ -12,7 +13,7 @@ import pytest
 
 import launcher
 from core.config import AppConfig, PathsSection
-from core.process_control import claim_single_instance
+from core.process_control import claim_single_instance, console_python
 from core.service_link import find_service, read_service_file, service_file
 
 SLEEPER = (sys.executable, "-c", "import time; time.sleep(60)")
@@ -43,6 +44,28 @@ def started(monkeypatch: pytest.MonkeyPatch) -> Any:
 def _service(config: AppConfig) -> tuple[str, ...]:
     return (sys.executable, "-m", "core.companion_service", "--fake", "--port", "0",
             "--service-file", str(service_file(config)))
+
+
+def test_the_service_runs_in_its_own_environment_if_that_is_set_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    python = tmp_path / "python.exe"
+    monkeypatch.setattr(launcher, "SERVICE_PYTHON", python)
+    assert launcher.default_service_command() == (console_python(), "-m", "core.companion_service")
+    warning, = caplog.messages
+    assert "service venv missing" in warning and "service\\setup.ps1" in warning and console_python() in warning
+    caplog.clear()
+    python.touch()
+    assert launcher.default_service_command() == (str(python), "-m", "core.companion_service")
+    assert caplog.messages == []
+
+
+def test_the_service_environment_has_its_own_requirements() -> None:
+    lines = (launcher.ROOT / "service" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    names = {re.split(r"[>=\[ ]", line)[0].lower() for line in lines if line and not line.startswith("#")}
+    assert {"aiohttp", "google-genai", "fastembed", "sqlite-vec", "keyring", "tomli-w", "tzdata"} <= names
+    assert not names & {"textual", "pyperclip", "mss", "pillow", "faster-whisper", "discord.py", "davey",
+                        "discord-ext-voice-recv", "sentence-transformers", "torch"}
 
 
 def test_everything_runs_behind_the_chat_and_stops_with_it(config: AppConfig, started: Any) -> None:

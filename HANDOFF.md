@@ -9,7 +9,8 @@ use this to orient, then read only files relevant to the next phase.
   do not start from the list of candidates below.
 - Phase 11 (daily backups) came after that, see "Phases".
 - Phase 14 (hosted mode, fastembed) is on master, see "Phases".
-- Tests: 543 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
+- Phase 15 (the service in its own Python 3.12 venv) is on the branch `feat/service-venv`, see "Phases".
+- Tests: 548 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -48,10 +49,11 @@ and its own cooldown is over (`proactive_min_s`..`max_s`, 3-7 min), at most `pro
 the quota reserve. After `asleep_after_s` (10 min) without a message it stays quiet until the next one.
 Until Phase 10 moving the mouse kept it awake; raise `asleep_after_s` if it is too quiet now.
 
-### Two Python environments (never mix them)
+### Three Python environments (never mix them)
 | Where | Version | For |
 |---|---|---|
-| `python` on PATH | 3.15 | terminal, service, tray (pystray), all tests. Embeddings: the installed sentence-transformers |
+| `python` on PATH | 3.15 | terminal, tray (pystray), all tests. Embeddings: the installed sentence-transformers |
+| `service/.venv` | 3.12 | the companion service, with fastembed. Made by `service/setup.ps1` |
 | `discord_bot/.venv` | 3.12 | the bot: discord.py 2.7.1 + davey 0.1.7 (exact pins), voice_recv, faster-whisper, mss |
 
 A Linux host uses one 3.12 environment for everything (`requirements-hosted.txt`).
@@ -219,16 +221,28 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - Phase 14 — HOSTED MODE + FASTEMBED — DONE (merged, never run on Linux or a real host):
   - **Embedder:** `fastembed` instead of sentence-transformers. Same model: on the 80 entries of the real `vectors.db` every
     vector is identical (cosine > 0.9999999), so nothing is re-embedded. onnxruntime has no Python 3.15 wheel (1.32.0,
-    December 2026), so **the PC still uses the installed sentence-transformers and torch**; `_default_load_embedder` picks
-    fastembed as soon as it can be imported. Remove `_load_sentence_transformer` when the PC can use fastembed.
+    December 2026), so on 3.15 `_default_load_embedder` falls back to the installed sentence-transformers and torch. Since
+    Phase 15 only the terminal still does that; remove `_load_sentence_transformer` when 3.15 can use fastembed.
   - RAM of the service with the model loaded: 575 MB (3.15, torch) -> 228 MB (3.12, fastembed). Measured on Windows.
-  - **Whisper:** `[discord] whisper_model` (`base.en` | `tiny.en`), one CPU thread, loaded by `/join` and freed by `/leave`.
-    One thread makes transcribing slower on the PC too: 1.6 s instead of 0.9 s for a 6 s sentence.
+  - **Whisper:** `[discord] whisper_model` (`base.en` | `tiny.en`), loaded by `/join` and freed by `/leave`. One CPU thread when
+    hosted (since Phase 15; on the PC it doubled the time).
   - **Hosted mode:** see AGENTS.md and `deploy/hosted.md`. Listening is off through `[deployment] voice_listen`, a key of its
     own, because an uploaded `config.toml` has `[discord] voice_listen = "owner"`.
   - `start_hosted.sh` drops the service's stdout (it prints the token) and waits with `find_service` before it starts the bot.
     Outside Windows SIGTERM now stops the service and the bot cleanly (`stop_on_ctrl_break`).
   - discord.py caches 50 messages instead of 1000.
+- Phase 15 — VENV LAYOUT — DONE (on `feat/service-venv`):
+  - Terminal 3.15; service 3.12 (`service/.venv`, fastembed); bot 3.12 (`discord_bot/.venv`, voice). **Do not "fix" this
+    inconsistency:** fastembed's onnxruntime has no 3.15 wheel, and davey 0.1.7 has no 3.15 win_amd64 wheel.
+  - `launcher.default_service_command()` picks the interpreter, for `launcher.py` and the tray. Without `service/.venv` it uses
+    our own Python and warns ("service venv missing", on the console or in `logs/tray.log`): everything works, with torch.
+  - `logs/service.log` says which one is active, once the model is loaded (the first message that searches memory):
+    `embedder: fastembed (384d)` or `embedder: sentence-transformers/torch (384d)`.
+  - RAM of the service after a real turn: 579 MB -> 233 MB. The first reply after a start: 19 s -> 4 s.
+  - **The terminal still loads torch** (57 MB -> 550 MB): `app.py` calls `memory.preload()` even when it attaches to the
+    service and never uses it. So `neuro.cmd` saves less than the tray. Not changed; it was not in the spec.
+  - Whisper gets `cpu_threads=1` only when hosted: a 6 s sentence takes 0.7 s on the PC again, not 1.5 s.
+  - `[memory] model_cache_dir = ".cache/fastembed"`: the default is the Temp folder, which Windows cleans up.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.

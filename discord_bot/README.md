@@ -7,7 +7,13 @@ and voice live in the companion service, which must be running first. This page 
 ## Set up
 
 1. **Create the bot's own environment** (Python 3.12) from the repo root. The main Python 3.15 environment
-   cannot run the voice part, see the note in `requirements.txt`:
+   cannot run the voice part, see the note in `requirements.txt`. The companion service has one too, made by:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File service\setup.ps1
+   ```
+
+   And the bot's:
 
    ```powershell
    py -3.12 -m venv discord_bot/.venv
@@ -130,7 +136,7 @@ started. To start it with Windows, put a shortcut to it in the folder that `shel
 Or start the two parts yourself, from the repo root in two windows:
 
 ```powershell
-python -m core.companion_service
+service\.venv\Scripts\python -m core.companion_service
 ```
 
 ```powershell
@@ -147,7 +153,7 @@ This puts a minimized shortcut for each in your Startup folder. Run it from the 
 ```powershell
 $shell = New-Object -ComObject WScript.Shell
 $pythons = @{
-    'core.companion_service' = (Get-Command python).Source
+    'core.companion_service' = (Resolve-Path 'service\.venv\Scripts\python.exe').Path
     'discord_bot.bot' = (Resolve-Path 'discord_bot\.venv\Scripts\python.exe').Path
 }
 foreach ($module in $pythons.Keys) {
