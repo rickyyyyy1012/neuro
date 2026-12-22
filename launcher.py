@@ -1,0 +1,137 @@
+"""Everything at once: the terminal chat, with the companion service and the Discord bot behind it.
+
+``neuro.cmd`` runs this. The two background processes have no window (their output goes to
+``logs/service.log`` and ``logs/discord_bot.log``) and are stopped when the terminal chat ends. A
+service or bot that was already running is used as it is, and left running.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Sequence
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+from typing import Any
+
+from core.config import AppConfig, load_config
+from core.service_link import find_service
+
+ROOT = Path(__file__).resolve().parent
+BOT_PYTHON = ROOT / "discord_bot" / ".venv" / "Scripts" / "python.exe"
+SERVICE_START_TIMEOUT_S = 60.0
+STOP_TIMEOUT_S = 10.0
+POLL_S = 0.2
+MAX_LOG_BYTES = 1024 * 1024  # a log larger than this is started over
+
+
+class Background:
+    """One hidden process. It shares our console, so closing the window stops it too."""
+
+    def __init__(self, name: str, command: Sequence[str], log_path: Path) -> None:
+        self.name, self.log_path = name, log_path
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        too_long = log_path.exists() and log_path.stat().st_size > MAX_LOG_BYTES
+        with log_path.open("wb" if too_long else "ab") as log:
+            log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} started by launcher.py\n".encode())
+            log.flush()
+            # stdout is dropped: the service prints its access token there.
+            self.proc = subprocess.Popen(
+                command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+
+    @property
+    def running(self) -> bool:
+        return self.proc.poll() is None
+
+    @property
+    def problem(self) -> str | None:
+        """What to tell the user if it ended by itself with an error."""
+        code = self.proc.poll()
+        return f"{self.name} stopped (exit code {code}). See {self.log_path}" if code else None
+
+    def ask_to_stop(self) -> None:
+        if self.running:
+            try:
+                self.proc.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+            except OSError:  # no console to send it through
+                self.proc.terminate()
+
+
+def stop_all(processes: Sequence[Background], timeout_s: float = STOP_TIMEOUT_S) -> None:
+    """Ask every process to stop, then end those that have not done so in time."""
+    for process in processes:
+        process.ask_to_stop()
+    deadline = time.monotonic() + timeout_s
+    for process in processes:
+        try:
+            process.proc.wait(max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            process.proc.kill()
+            process.proc.wait()
+
+
+def wait_for_service(config: AppConfig, service: Background, timeout_s: float = SERVICE_START_TIMEOUT_S) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while service.running and time.monotonic() < deadline:
+        if asyncio.run(find_service(config)) is not None:
+            return True
+        time.sleep(POLL_S)
+    return asyncio.run(find_service(config)) is not None  # another copy may have won the port
+
+
+def run(
+    config: AppConfig,
+    chat: Callable[[], Any],
+    *,
+    service_command: Sequence[str] = (sys.executable, "-m", "core.companion_service"),
+    bot_command: Sequence[str] = (str(BOT_PYTHON), "-m", "discord_bot.bot"),
+) -> list[str]:
+    """Start what is not running, run ``chat`` until it returns, stop what we started. Returns problems."""
+    logs = ROOT / config.paths.logs_dir
+    started: list[Background] = []
+    problems: list[str] = []
+    try:
+        ready = asyncio.run(find_service(config)) is not None
+        if not ready:
+            print("Starting Neuro...", flush=True)
+            service = Background("The companion service", service_command, logs / "service.log")
+            started.append(service)
+            ready = wait_for_service(config, service)
+            if not ready and service.running:
+                problems.append(f"The companion service did not get ready in time. See {service.log_path}")
+        if ready and Path(bot_command[0]).exists():
+            # A second copy of the bot, or one that is disabled in config.toml, exits by itself.
+            started.append(Background("The Discord bot", bot_command, logs / "discord_bot.log"))
+        elif ready:
+            problems.append("The Discord bot is not set up. See discord_bot/README.md")
+        chat()
+    finally:
+        problems += [process.problem for process in started if process.problem]
+        if any(process.running for process in started):
+            print("Closing Neuro...", flush=True)
+        stop_all(started)
+    return problems
+
+
+def _chat() -> None:
+    from app import main
+
+    main()
+
+
+def main() -> int:
+    os.chdir(ROOT)  # config, memory and history paths are relative to it
+    problems = run(load_config(), _chat)
+    if problems:
+        print("\n".join(problems))
+        input("Press Enter to close.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

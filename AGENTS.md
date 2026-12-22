@@ -56,6 +56,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ├── pyproject.toml         # package metadata and dependencies
 ├── config.toml            # non-secret runtime configuration
 ├── app.py                 # entry point (`python -m app`)
+├── neuro.cmd              # double-click: everything at once (runs launcher.py)
+├── launcher.py            # terminal chat + hidden service and Discord bot, stopped together
 ├── providers/
 │   ├── base.py            # LLMProvider ABC
 │   ├── fake.py            # FakeProvider (offline streaming)
@@ -73,6 +75,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── tts.py             # Fish Audio TTS client
 │   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
 │   ├── service_link.py    # finds/joins the running service (memory/service.json)
+│   ├── process_control.py # Ctrl+Break = clean stop; single-instance claim (Discord bot)
 │   ├── orb_launcher.py    # OrbSession: Electron (+ server if none runs) (F6)
 │   ├── stt_sidecar.py     # spawns/reads the local STT sidecar (voice)
 │   └── orb_fakes.py       # FakeBrain / FakeTTS for offline checks
@@ -105,6 +108,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 
 ## Running the App & Tests
 
+- **Run everything**: double-click `neuro.cmd` (or `python launcher.py`). Ctrl+Q stops the service and the bot it
+  started; ones that were already running are left alone. Logs: `logs/service.log`, `logs/discord_bot.log`.
 - **Run the app**: `python -m app`
 - **Run the companion service** (optional, always-on): `python -m core.companion_service`. The terminal attaches
   to it at startup ("Service: attached"); without it the terminal runs locally as before.

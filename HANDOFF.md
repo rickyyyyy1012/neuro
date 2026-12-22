@@ -4,9 +4,8 @@ Read this first in a fresh Claude Code session. Do NOT re-read every file —
 use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
-- master: includes Phases 1–7b (Discord text bot merged on top of the STT fixes)
-- feat/discord-8a-channels-identity-screen: Phase 8a, not merged yet
-- Python tests: 432 passed (`python -m pytest -q`)
+- master: includes Phases 1–8a and the one-click launcher
+- Python tests: 438 passed (`python -m pytest -q`)
 - Node tests: 77 passed (`cd orb && npm test`)
 
 ## Phases
@@ -95,7 +94,7 @@ use this to orient, then read only files relevant to the next phase.
   - Known limit: the orb's mic stays open while the bot speaks, so use headphones.
   - Verified live (2026-12-22): `/join`, and replies heard in the call. Not yet confirmed live: `/vmute`,
     `/vcstatus`, `/leave`, a new reply cutting off the last one, and the orb staying quiet meanwhile.
-- Phase 8a — DISCORD CHANNELS, SPEAKERS, SCREENSHOTS — DONE (on its branch, not verified live):
+- Phase 8a — DISCORD CHANNELS, SPEAKERS, SCREENSHOTS — DONE (merged; the user confirmed it works, 2026-12-22):
   - `[discord] channels` maps channel id -> chat title. The brain finds that chat by title, or creates it (Discord
     turns only; the terminal's fallback to Companion is unchanged). Empty map = `chat_channel_id` -> Companion.
   - The committed config.toml has no real ids (`channels = {}`, ids 0); they are only in the local working copy.
@@ -108,6 +107,14 @@ use this to orient, then read only files relevant to the next phase.
     Owner only (user decision): with `owner_user_id = 0` nobody can; a guest's phrase is normal text.
   - Deferred: receiving voice and a voice screenshot trigger (8b), per-speaker memory. Facts and the summary are
     still shared by all channels, and history does not store who said what.
+- ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
+  - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
+    `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
+  - The service's stdout is dropped because it prints the token. Only what the launcher started is stopped.
+  - The bot refuses to run twice (named mutex in `main()`), else every message would be answered twice.
+  - Slash commands are registered in the background: Discord rate-limits that call, and awaiting it kept a bot
+    that was restarted within a minute offline.
+  - Checked live with Ctrl+Q and with closing the window (2026-12-22): no process left behind.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ### STT details (from STT branch HANDOFF)

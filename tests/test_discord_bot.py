@@ -622,6 +622,22 @@ async def test_turns_we_did_not_send_follow_the_chat_or_go_to_the_main_channel()
     assert main.sent == ["companion", "proactive", "unmapped", "terminal", "**ricky (terminal)** — typed"]
 
 
+async def test_registering_commands_does_not_hold_up_the_start() -> None:
+    bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), FakeService())  # type: ignore[arg-type]
+    syncing = asyncio.Event()
+
+    async def rate_limited(**_kw: Any) -> None:  # discord.py waits, for up to a minute
+        syncing.set()
+        await asyncio.Event().wait()
+
+    bot.tree.sync = rate_limited  # type: ignore[method-assign, assignment]
+    await asyncio.wait_for(bot.setup_hook(), 1)
+    await asyncio.wait_for(syncing.wait(), 1)
+    bot.service.close = lambda: asyncio.sleep(0)  # type: ignore[method-assign, assignment]
+    await asyncio.wait_for(bot.close(), 2)
+    assert bot._sync_task is not None and bot._sync_task.cancelled()  # noqa: SLF001
+
+
 async def test_ready_opens_every_mapped_channel(caplog: pytest.LogCaptureFixture) -> None:
     class Service(FakeService):
         async def connect(self) -> None: ...

@@ -124,6 +124,7 @@ from aiohttp import WSMsgType, web
 from core.config import AppConfig
 from core.emoji import strip_emoji
 from core.history import ChatHistory
+from core.process_control import stop_on_ctrl_break
 
 HOST = "127.0.0.1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -1180,6 +1181,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
 
 
 if __name__ == "__main__":  # pragma: no cover
+    stop_on_ctrl_break()
     try:
         sys.exit(asyncio.run(_serve(_parse_args())))
     except KeyboardInterrupt:

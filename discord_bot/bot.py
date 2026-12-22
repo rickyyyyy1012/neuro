@@ -19,6 +19,7 @@ import discord
 from discord import app_commands
 
 from core.config import DEFAULT_CONFIG_PATH, load_config
+from core.process_control import claim_single_instance, stop_on_ctrl_break
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token
 from discord_bot.screen import ScreenCaptureError, capture_primary_png
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
@@ -26,6 +27,7 @@ from discord_bot.voice import VoiceController, VoiceError
 
 log = logging.getLogger("discord_bot")
 
+INSTANCE_NAME = "neuro-chat-discord-bot"  # two bots would answer everything twice
 MESSAGE_LIMIT = 2000  # Discord's cap for one message
 THREAD_NAME_LIMIT = 100
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -432,6 +434,7 @@ class NeuroBot(discord.Client):
         self.exit_code = 0
         self._started = False
         self._service_task: asyncio.Task[None] | None = None
+        self._sync_task: asyncio.Task[None] | None = None
         self.tree = app_commands.CommandTree(self)
         self._add_commands()
 
@@ -503,6 +506,11 @@ class NeuroBot(discord.Client):
             await respond(SERVICE_DOWN)
 
     async def setup_hook(self) -> None:
+        # In the background: Discord allows this only about twice a minute, and discord.py waits that out,
+        # so a bot that is closed and opened again soon after would take a minute to come online.
+        self._sync_task = asyncio.create_task(self._sync_commands())
+
+    async def _sync_commands(self) -> None:
         guild = discord.Object(id=self.config.guild_id)
         self.tree.copy_global_to(guild=guild)
         try:
@@ -564,9 +572,10 @@ class NeuroBot(discord.Client):
             await self.bridge.report_voice(only_changes=True)
 
     async def close(self) -> None:
-        if self._service_task is not None:
-            self._service_task.cancel()
-            await asyncio.gather(self._service_task, return_exceptions=True)
+        for task in (self._sync_task, self._service_task):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         if self.bridge.voice.voice_client is not None:
             await self.bridge.leave_voice()  # before the socket closes
         await self.service.close()
@@ -602,6 +611,11 @@ async def run(config_path: str = str(DEFAULT_CONFIG_PATH)) -> int:
 
 def main() -> int:
     discord.utils.setup_logging()
+    stop_on_ctrl_break()
+    claim = claim_single_instance(INSTANCE_NAME)  # held until the process ends
+    if claim is None:
+        log.info("the bot is already running, nothing to do")
+        return 0
     try:
         return asyncio.run(run())
     except KeyboardInterrupt:

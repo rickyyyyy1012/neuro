@@ -95,7 +95,12 @@ goes to the channel: everyone there can read what Neuro says about your screen.
 
 ## Run
 
-From the repo root, in two windows:
+**The easy way:** double-click `neuro.cmd` in the repo root. It opens the terminal chat and runs the service and
+the bot behind it, without windows. Ctrl+Q (or closing the window) stops all three. A service or bot that was
+already running is used and left running. Their output is in `logs/service.log` and `logs/discord_bot.log`.
+
+To keep the bot online while the terminal is closed, start the two parts yourself, from the repo root in two
+windows:
 
 ```powershell
 python -m core.companion_service
