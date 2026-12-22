@@ -127,7 +127,10 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Chat history**: `core/history.py` stores one `history/<chat_id>.jsonl` per chat (first line is a
   `{"type": "meta", ...}` record; ids are `YYYY-MM-DD-HHMM[-N]`); `history/last.json` remembers the active
   chat. Switching chats rewrites `memory/recent.jsonl` from that chat's history; `summary.md` and
-  `vectors.db` stay global. Titles are never LLM-generated.
+  `vectors.db` stay global. Titles are never LLM-generated, except for a roleplay that was started without one.
+- **Roleplay**: a chat whose meta line has `"mode": "roleplay"` and a `"scenario"`; no `mode` = a normal chat. It is the chat
+  that decides, on every client. A roleplay turn uses no summary, facts or gap line and changes neither memory nor mood.
+  `discord_bot/thread_registry.json` (gitignored) maps Discord threads to these chats; tests pass their own path or none.
 - **Backups**: the service's scheduler loop calls `CompanionService.backup_tick`; `[backup]` in `config.toml`. Tests must
   never write the real `backups/`: pass `root=tmp_path` to `run_backup`, and `backup_root` to the service (default None = off).
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's

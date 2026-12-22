@@ -8,7 +8,7 @@ use this to orient, then read only files relevant to the next phase.
   terminal is for debugging and as a fallback. Everything up to Phase 10 is on master. The next phase has no spec;
   do not start from the list of candidates below.
 - Phase 11 (daily backups) came after that, see "Phases".
-- Tests: 475 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
+- Tests: 512 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -197,6 +197,22 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - The zone label is the OS name, so on Windows "GMT Standard Time", not "Europe/London".
   - The gap is per chat: in a shared channel it counts from her last message to anyone.
   - The two proactive seeds that asked her to comment on the time of day are gone (`core/idle.py`); do not add such seeds back.
+- Phase 13 — ROLEPLAY IN DISCORD THREADS — DONE, not merged, not checked live (branch `feat/discord-13-roleplay-threads`):
+  - `/rp start` creates a chat with `mode` + `scenario` in its meta line, and a public thread. `/rp status | list | rename | end`.
+    `discord_bot/rp.py` maps thread id -> chat id in `discord_bot/thread_registry.json` (gitignored, read at the start of the bot,
+    not in the backups). The bot only picks the chat id; the brain sees from the meta that it is a roleplay.
+  - In a roleplay `CompanionBrain._turn` adds `ROLEPLAY_PROMPT` at the end of the system instruction, caps at `[roleplay]
+    reply_max_chars`, and skips summary, facts, gap line, `new_memory` and mood. `maybe_summarize` is only ever called by the
+    terminal without a service (`ui/chat.py`), which skips it, and the rest of memory, in a roleplay too.
+  - Service: `POST /rp/start`, `POST /rp/rename`, `GET /rp/meta/{chat_id}`. The title comes from the model, or is the first 40
+    characters of the scenario after an error or 20 s.
+  - Proactive turns go to `[discord] active_chat_id`; the scheduler skips them if that is the id of a roleplay. Titles never
+    resolve to a roleplay (`_chat_titled`), so one called "Companion" cannot take over a channel.
+  - The terminal does not delete an empty roleplay chat when it leaves it, as it does with normal ones.
+  - `/rp list` works in mapped channels only, like `/chats`: titles are private. The other `/rp` commands work anywhere.
+  - The chat payload has `channel_id`; the service writes it to its log and does nothing else with it.
+  - Restart the service and the bot together: with an older service `/rp start` says that it is not reachable.
+  - Limits: see Roleplay in `discord_bot/README.md`.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -215,11 +231,11 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - Gemini key: keyring service "neuro-chat" / api_key, or env GEMINI_API_KEY
 - Fish key: keyring service "fish-audio" / api_key, or env FISH_API_KEY
 - Quota reset: PT midnight (America/Los_Angeles via zoneinfo, tzdata installed)
-- History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}
+- History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}; a roleplay also has "mode" and "scenario"
 - Turns without a chat id go to `[discord] active_chat_id` (default "Companion"; the user's own chat is titled "chat")
 - Memory: recent buffer scoped per chat; summary.md is the owner's; vectors.db is per speaker, across chats
 - JSON brain schema: reply, mood_delta, new_memory, react
-- Telemetry log_request has optional source field ("chat" | "proactive")
+- Telemetry log_request has optional source field ("chat" | "proactive" | "title")
 
 ## Gotcha — thinking_level vs max_output_tokens
 At `[model] thinking_level = MINIMAL`, `max_output_tokens=512` is fine.
@@ -239,6 +255,7 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
+- Phase 13: everything in Discord (`/rp`, threads, how well the model plays along).
 - Phase 9: the upgrade of the real `vectors.db` (checked on a copy: 78 entries, 12 of them facts, all kept), `/watch`, and the
   tray with the real service and bot (checked with stand-ins).
 - The voice screenshot trigger (8b), `/vmute`, `/vcstatus`, `/leave`, `/import`.

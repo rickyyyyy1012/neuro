@@ -71,13 +71,36 @@ and voice live in the companion service, which must be running first.
 ## Channels
 
 - `channels` maps a channel id to a chat title (or a chat id from `/chats`). The chat is created by the first
-  message. Messages in any other channel are ignored.
+  message. Messages in any other channel are ignored, and so are threads, except roleplay threads (see Roleplay).
 - `chat_channel_id` is the main channel. Terminal messages are mirrored there, and so is everything that
   belongs to no mapped chat. Map it too, or the bot will not listen in it.
 - Without `channels`, `chat_channel_id` talks to `active_chat_id`, as before.
 - An answer always goes to the channel that asked.
 - Neuro is told who is talking: the display name, and `owner` if the user id is `owner_user_id`, else `guest`.
   With `owner_user_id = 0` everyone is a guest, you included. The name is not saved in the chat history.
+
+## Roleplay
+
+`/rp start scenario:"a noir detective and a talking cat in 1940s London"` opens a public thread with a chat of its own,
+where Neuro plays along. Your channels stay as they are. Without a `title` the model makes one (one Gemini request).
+
+- Everyone who can write in the thread can play. Only you (`owner_user_id`) can start, rename or end a roleplay.
+- What Neuro remembers about you is not used in a roleplay, and nothing from it is remembered. It does not change the
+  mood either. The messages are saved as a normal chat: `/chats` lists it.
+- Step out of the scene with `(OOC)`.
+- Replies may be longer: `reply_max_chars = 600` under `[roleplay]` in `config.toml` (restart the service after a change).
+- The bot remembers its threads in `discord_bot/thread_registry.json`, also after a restart. Without that file it ignores
+  them; the chats are still in history. Discord archives a thread after a week of silence; just write in it to go on.
+- `/rp end` archives the thread for good: the bot then ignores what is written there.
+
+Limits:
+
+- Speech in a call goes to `voice_chat_id`, never to a thread. Replies in a thread are spoken if the bot is in a call.
+- Reactions, `/screenshot` and `/watch` do not work in a thread.
+- If you open the roleplay in the terminal (F4), Neuro plays along there too, but those messages are mirrored to the main
+  channel, not to the thread.
+- Neuro can still say something by itself in the main channel while you play in a thread.
+- If you delete the chat (F4), end the roleplay as well: messages in its thread would start a normal chat.
 
 ## Screenshots
 
@@ -231,12 +254,14 @@ Limits:
 
 ## Commands
 
-They work in every mapped channel.
+They work in every mapped channel. All of `/rp` except `list` also works elsewhere on the server.
 
 - `/chats` lists recent chats with their ids.
 - `/import <chat_id>` replays a chat into a new public thread of the current channel, oldest first. It takes an id or a
   title. Discord limits how fast bots post, so long chats take a while. Messages you write in the
   thread are not sent to the companion.
+- `/rp start <scenario> [title]` starts a roleplay in a new thread, `/rp list` lists the running ones. In the thread:
+  `/rp status`, `/rp rename <new_title>` and `/rp end`. See Roleplay.
 - `/screenshot [text]` shows Neuro your screen (owner only, see Screenshots).
 - `/status` shows requests today, the model and the mood.
 - `/watch on` (owner only) shows Neuro your screen every 600 seconds, at most 6 times an hour, and it comments in that
