@@ -161,7 +161,10 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 - `mirror_terminal = false` keeps everything typed in the terminal out of Discord. While it is on,
   terminal messages are posted from **every** chat, not only the Companion one.
 - Replies are only spoken while the bot is in a voice call and not muted (see Voice).
-- `active_chat_id` only matters without `channels`: the chat that `chat_channel_id` talks to.
+- `active_chat_id` is the chat for messages Neuro starts by itself. Without `channels` it is also the chat that
+  `chat_channel_id` talks to.
+- **Renaming a chat:** a Discord channel can be renamed freely. If you rename the saved chat (F4), also change its name
+  in `channels`, `active_chat_id` and `voice_chat_id`; otherwise a new, empty chat with the old name is started.
 - One image per message is sent to the model (png, jpg or webp, up to 5 MB). Other files become
   `[attachment: name]`.
 

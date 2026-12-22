@@ -959,4 +959,4 @@ def test_channels_owner_and_phrases_are_loaded(tmp_path: Path) -> None:
 
 def test_repo_config_has_a_discord_section() -> None:
     config = load_discord_config(REPO / "config.toml")
-    assert config.active_chat_id == "Companion" and config.enabled
+    assert config.active_chat_id and config.enabled  # the name is up to the user

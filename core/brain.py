@@ -25,7 +25,6 @@ from providers.gemini import attach_image
 
 HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
 MOOD_DELTA_LIMIT = 0.2
-COMPANION_CHAT_TITLE = "Companion"
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
 EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
@@ -268,8 +267,9 @@ class CompanionBrain:
         return self.history.create_chat(title=title)
 
     def companion_chat_id(self) -> str:
-        """Most recent chat titled "Companion", created on first use."""
-        return self._chat_titled(COMPANION_CHAT_TITLE)
+        """The chat for turns that name none: ``[discord] active_chat_id``, created on first use."""
+        chat = self.config.discord.active_chat_id
+        return chat if self.history.exists(chat) else self._chat_titled(chat)
 
     async def _facts(self, query: str, speaker_id: str) -> list[str]:
         if self.memory is None or not getattr(self.memory, "enabled", False) or not query.strip():

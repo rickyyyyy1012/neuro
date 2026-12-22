@@ -7,7 +7,7 @@ use this to orient, then read only files relevant to the next phase.
 - **Phase 10 removed the Electron orb and the local STT sidecar.** Discord (text + voice) is the main interface, the
   terminal is for debugging and as a fallback. Everything up to Phase 10 is on master. The next phase has no spec;
   do not start from the list of candidates below.
-- Tests: 409 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
+- Tests: 410 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -197,7 +197,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - Fish key: keyring service "fish-audio" / api_key, or env FISH_API_KEY
 - Quota reset: PT midnight (America/Los_Angeles via zoneinfo, tzdata installed)
 - History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}
-- Turns without a chat id go to the chat titled "Companion"
+- Turns without a chat id go to `[discord] active_chat_id` (default "Companion"; the user's own chat is titled "chat")
 - Memory: recent buffer scoped per chat; summary.md is the owner's; vectors.db is per speaker, across chats
 - JSON brain schema: reply, mood_delta, new_memory, react
 - Telemetry log_request has optional source field ("chat" | "proactive")

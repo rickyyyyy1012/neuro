@@ -613,3 +613,14 @@ async def test_each_speaker_has_their_own_memory(tmp_path: Path) -> None:
     first, _ = await prompt(alice)
     assert "roasts coffee" in first and "drinks coffee" not in first
     memory.close()
+
+
+async def test_turns_without_a_chat_go_to_the_configured_one(tmp_path: Path) -> None:
+    brain = _brain(tmp_path, _FakeModel())
+    renamed = brain.history.create_chat("chat")
+    brain.config.discord.active_chat_id = "chat"
+    await brain.proactive_turn("say hi")
+    assert [c.id for c in brain.history.list_chats()] == [renamed]  # no second chat with the old name
+    assert len(brain.history.load_messages(renamed)) == 1
+    brain.config.discord.active_chat_id = renamed  # an id works too
+    assert brain.companion_chat_id() == renamed

@@ -8,6 +8,7 @@ from pathlib import Path
 import tomllib
 
 from core.config import (
+    DEFAULT_CHAT,
     DEFAULT_CONFIG_PATH,
     DEFAULT_OWNER_NAME,
     DEFAULT_SCREEN_TRIGGER_PHRASES,
@@ -18,7 +19,6 @@ from core.config import (
 TOKEN_ENV = "DISCORD_TOKEN"
 KEYRING_SERVICE, KEYRING_USER = "discord", "token"
 LISTEN_MODES = ("owner", "everyone", "off")
-COMPANION_CHAT = "Companion"  # where turns without a chat id go
 
 
 class BotConfigError(RuntimeError):
@@ -30,7 +30,7 @@ class DiscordConfig:
     enabled: bool = True
     guild_id: int = 0
     chat_channel_id: int = 0  # the main channel: terminal mirror, and everything no other channel claims
-    active_chat_id: str = COMPANION_CHAT  # chat of chat_channel_id while ``channels`` is empty
+    active_chat_id: str = DEFAULT_CHAT  # turns without a chat go here; also chat_channel_id's while ``channels`` is empty
     mirror_terminal: bool = True  # post terminal-typed messages and their replies to Discord
     owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed messages are attributed to
     voice_enabled: bool = True  # false: /join is refused
@@ -54,7 +54,7 @@ class DiscordConfig:
 
     def channel_for(self, chat_id: str | None) -> int:
         """The channel a chat is shown in; the main channel wins a tie and takes everything unmapped."""
-        wanted = chat_id or COMPANION_CHAT
+        wanted = chat_id or self.active_chat_id
         if self.chat_for(self.chat_channel_id) == wanted:
             return self.chat_channel_id
         return next((int(key) for key, chat in self.channels.items() if chat == wanted), self.chat_channel_id)
@@ -106,7 +106,7 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         enabled=bool(raw.get("enabled", True)),
         guild_id=int(raw.get("guild_id", 0)),
         chat_channel_id=int(raw.get("chat_channel_id", 0)),
-        active_chat_id=str(raw.get("active_chat_id", "")).strip() or COMPANION_CHAT,
+        active_chat_id=shared.active_chat_id,
         mirror_terminal=bool(raw.get("mirror_terminal", True)),
         owner_name=shared.owner_name,
         voice_enabled=shared.voice_enabled,

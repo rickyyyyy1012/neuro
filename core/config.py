@@ -14,6 +14,7 @@ import tomli_w
 
 DEFAULT_CONFIG_PATH = Path("config.toml")
 DEFAULT_OWNER_NAME = "ricky"
+DEFAULT_CHAT = "Companion"
 DEFAULT_SCREEN_TRIGGER_PHRASES = (
     "look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen",
 )
@@ -94,6 +95,7 @@ class DiscordSection:
     """
 
     voice_enabled: bool = True  # false: /join is refused
+    active_chat_id: str = DEFAULT_CHAT  # chat title (or id) for turns that name no chat, e.g. proactive ones
     owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed messages come from
     owner_user_id: int = 0  # the owner's Discord user id; 0 = nobody on Discord counts as the owner
     channels: dict[str, str] = field(default_factory=dict)  # Discord channel id -> chat id or title
@@ -298,6 +300,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
         ),
         discord=DiscordSection(
             voice_enabled=bool(discord_raw.get("voice_enabled", True)),
+            active_chat_id=str(discord_raw.get("active_chat_id", "")).strip() or DEFAULT_CHAT,
             owner_name=str(discord_raw.get("owner_name", "")).strip() or DEFAULT_OWNER_NAME,
             owner_user_id=int(discord_raw.get("owner_user_id", 0)),
             channels={str(k): str(v).strip() for k, v in discord_raw.get("channels", {}).items()},
