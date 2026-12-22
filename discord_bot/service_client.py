@@ -74,7 +74,12 @@ class ServiceClient:
             raise ServiceUnavailable(type(exc).__name__) from None
         self._info = info
 
-    async def run(self, on_event: OnEvent, on_reconnect: OnConnect | None = None) -> None:
+    async def run(
+        self,
+        on_event: OnEvent,
+        on_reconnect: OnConnect | None = None,
+        on_disconnect: Callable[[], None] | None = None,
+    ) -> None:
         """Deliver events in order, reconnecting forever. Call ``connect()`` first."""
         attempt = 0
         while True:
@@ -82,6 +87,8 @@ class ServiceClient:
                 attempt = 0
                 await self._read(on_event)
                 log.warning("lost the companion service, reconnecting")
+                if on_disconnect is not None:
+                    on_disconnect()
             delay = backoff_delay(attempt)
             attempt += 1
             await self._sleep(delay)

@@ -8,7 +8,7 @@ use this to orient, then read only files relevant to the next phase.
   terminal is for debugging and as a fallback. Everything up to Phase 10 is on master. The next phase has no spec;
   do not start from the list of candidates below.
 - Phase 11 (daily backups) came after that, see "Phases".
-- Tests: 433 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
+- Tests: 449 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -188,6 +188,9 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     copying a file would make the brain's rename of that file fail. Move it if `vectors.db` ever gets large.
   - Only the service makes backups: the terminal running by itself and `--fake` do not. No restore command: stop
     everything and copy the files back into `memory/` and `history/`.
+- TYPING INDICATOR — DONE: the bot shows "typing…" from `Bridge._send_turn` until the turn's reply or error, for every turn it
+  sends (messages, `/screenshot`, `/watch`, speech, reactions). Not for proactive or terminal turns.
+  - It also ends when the service is lost (`ServiceClient.run(on_disconnect=...)`) and after `TYPING_TIMEOUT_S` (60 s, logged).
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.

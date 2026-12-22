@@ -46,6 +46,22 @@ class FakePosted:
         self.reactions.append(emoji)
 
 
+class FakeTyping:
+    """``channel.typing()``: counts who is inside, or refuses like Discord does."""
+
+    def __init__(self, channel: Any) -> None:
+        self.channel = channel
+
+    async def __aenter__(self) -> None:
+        if self.channel.typing_error is not None:
+            raise self.channel.typing_error
+        self.channel.typing_started += 1
+        self.channel.typing_now += 1
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        self.channel.typing_now -= 1
+
+
 class FakeChannel:
     def __init__(self, channel_id: int = CHANNEL_ID) -> None:
         self.id = channel_id
@@ -57,6 +73,11 @@ class FakeChannel:
         self.error: Exception = _http_error(503, discord.DiscordServerError)
         self.messages: dict[int, Any] = {}  # what fetch_message finds
         self.fetched: list[int] = []
+        self.typing_started = self.typing_now = 0
+        self.typing_error: Exception | None = None
+
+    def typing(self) -> FakeTyping:
+        return FakeTyping(self)
 
     async def send(self, text: str) -> Any:
         if self.fail_after is not None and len(self.sent) >= self.fail_after:

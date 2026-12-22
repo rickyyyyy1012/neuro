@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import contextlib
 import math
 from pathlib import Path
 import sys
@@ -429,6 +430,9 @@ class FakeChannel:
     def __init__(self, channel_id: int = CHAT_ID) -> None:
         self.id = channel_id
         self.sent: list[str] = []
+
+    def typing(self) -> Any:
+        return contextlib.AsyncExitStack()  # does nothing; see test_discord_typing.py
 
     async def send(self, text: str) -> Any:
         self.sent.append(text)

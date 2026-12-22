@@ -42,6 +42,7 @@ REMEMBERED_MESSAGES = 20  # user messages the bot can still react to
 REACTION_QUOTE_CHARS = 200  # how much of a reacted-to message is sent along
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 VOICE_SETTLE_S = 1.0  # discord.py updates its voice connection shortly after the gateway event
+TYPING_TIMEOUT_S = 60.0  # "typing…" ends by then, also if the answer never comes
 SCREENSHOT_TEXT = "Look at my screen."  # what /screenshot says when no text is given
 SCREENSHOT_FAILED = "I couldn't take a screenshot. The bot's log says why."
 SCREENSHOT_OWNER_ONLY = "Only my owner can show me the screen."
@@ -148,6 +149,8 @@ class Bridge:
         self.bot_user_id: int | None = None
         self._pending: OrderedDict[str, Any] = OrderedDict()  # request id of our own turn -> its channel
         self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
+        self._typing_tasks: dict[str, asyncio.Task[None]] = {}  # request id -> shows "typing…" in its channel
+        self._done_events: dict[str, asyncio.Event] = {}  # request id -> set once the turn is answered
         self._logged_no_message = False
         self.voice = VoiceController(VoiceReceiver(config, self.on_speech))
         self._reported_voice: tuple[bool, bool, int | None] = (False, False, None)  # what the service knows
@@ -176,12 +179,44 @@ class Bridge:
             self._pending.popitem(last=False)
         if message is not None:
             self._track(request_id, message)
+        self._start_typing(request_id, channel)
         sent = await self.service.send_chat(
             text, chat_id=chat_id or self.config.chat_for(channel.id), request_id=request_id, speaker=speaker, **extra
         )
         if sent is None:
             self._pending.pop(request_id, None)
+            self._stop_typing(request_id)
         return sent is not None
+
+    def _start_typing(self, request_id: str, channel: Any) -> None:
+        self._done_events[request_id] = done = asyncio.Event()
+        self._typing_tasks[request_id] = asyncio.create_task(self._typing_for(request_id, channel, done))
+
+    async def _typing_for(self, request_id: str, channel: Any, done: asyncio.Event) -> None:
+        """Show "typing…" until ``done`` (discord.py repeats it every 5 s). Never worth more than a log line."""
+        try:
+            async with channel.typing():
+                try:
+                    await asyncio.wait_for(done.wait(), TYPING_TIMEOUT_S)
+                except asyncio.TimeoutError:  # the answer may still come, so nothing is said in the channel
+                    log.warning("typing timed out for request_id=%s", request_id)
+        except (discord.DiscordException, OSError, asyncio.TimeoutError) as exc:  # Forbidden: no Send Messages here
+            log.debug("could not show typing (%s)", type(exc).__name__)
+        finally:
+            self._typing_tasks.pop(request_id, None)
+            self._done_events.pop(request_id, None)
+
+    def _stop_typing(self, request_id: str) -> None:
+        done, task = self._done_events.pop(request_id, None), self._typing_tasks.pop(request_id, None)
+        if done is not None:
+            done.set()
+        if task is not None:
+            task.cancel()  # it may still be waiting for Discord to accept the first "typing…"
+
+    def stop_all_typing(self) -> None:
+        """The service is gone, and with it the answers to what was asked."""
+        for request_id in list(self._typing_tasks):
+            self._stop_typing(request_id)
 
     async def on_message(self, message: Any) -> None:
         if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
@@ -345,6 +380,8 @@ class Bridge:
         if self.channel is None:
             return
         kind = event.get("type")
+        if kind in ("reply", "error"):
+            self._stop_typing(str(event.get("request_id")))  # before posting: Discord shows a late one for 10 s
         if kind in ("reply", "proactive"):
             target = self._target(event, event.get("input_source"))
             self._pending.pop(str(event.get("request_id")), None)
@@ -634,7 +671,9 @@ class NeuroBot(discord.Client):
         self.bridge.channels = await self._other_channels()
         self.bridge.channel = channel
         self.bridge.bot_user_id = self.user.id if self.user else None
-        self._service_task = asyncio.create_task(self.service.run(self.bridge.on_event, self.bridge.report_voice))
+        self._service_task = asyncio.create_task(
+            self.service.run(self.bridge.on_event, self.bridge.report_voice, self.bridge.stop_all_typing)
+        )
         log.info("bridging the companion service and #%s, plus %d more channel(s)", channel, len(self.bridge.channels))
 
     async def _other_channels(self) -> dict[int, Any]:
@@ -673,6 +712,7 @@ class NeuroBot(discord.Client):
         if self.bridge.voice.voice_client is not None:
             await self.bridge.leave_voice()  # before the socket closes
         await self.service.close()
+        self.bridge.stop_all_typing()
         await super().close()
 
 
