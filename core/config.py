@@ -7,8 +7,10 @@ rather than being hardcoded in application logic.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import tomllib
+from typing import Any
 
 import tomli_w
 
@@ -18,6 +20,9 @@ DEFAULT_CHAT = "Companion"
 DEFAULT_SCREEN_TRIGGER_PHRASES = (
     "look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen",
 )
+HOSTED_ENV = "NEURO_HOSTED"  # 1 or 0; wins over [deployment] mode
+HOSTED_BACKUPS_KEPT = 7
+DEPLOYMENT_MODES = ("local", "hosted")
 
 
 @dataclass(slots=True)
@@ -53,6 +58,8 @@ class MemorySection:
     summarize_every_n_turns: int = 15
     retrieval_top_k: int = 5
     embedding_model: str = "all-MiniLM-L6-v2"
+    # Edited by hand only, so ``to_dict`` leaves it out.
+    model_cache_dir: str = ""  # where fastembed keeps the model; "" = $FASTEMBED_CACHE_PATH, else the temp folder
 
 
 @dataclass(slots=True)
@@ -111,6 +118,7 @@ class DiscordSection:
     voice_wake_word: str = ""  # speech must contain this; required for "everyone"
     voice_chat_id: str = ""  # chat for speech from a call; "" = active_chat_id
     log_voice_transcripts: bool = True  # post what was said in the call to the text channel
+    whisper_model: str = "base.en"  # or "tiny.en", which needs less RAM and mishears more
 
 
 @dataclass(slots=True)
@@ -159,6 +167,22 @@ class BackupSection:
 
 
 @dataclass(slots=True)
+class DeploymentSection:
+    """Where the service and the bot run. Edited by hand only, so ``to_dict`` leaves it out.
+
+    ``hosted`` is a headless container (``deploy/hosted.md``): no screenshots, keys from environment variables
+    only, at most ``HOSTED_BACKUPS_KEPT`` backups, never with ``config.toml`` in them.
+    """
+
+    mode: str = "local"  # one of DEPLOYMENT_MODES
+    voice_listen: str = "off"  # hosted: used instead of [discord] voice_listen, because Whisper needs CPU and RAM
+
+    @property
+    def hosted(self) -> bool:
+        return self.mode == "hosted"
+
+
+@dataclass(slots=True)
 class AppConfig:
     app: AppSection = field(default_factory=AppSection)
     model: ModelSection = field(default_factory=ModelSection)
@@ -176,6 +200,7 @@ class AppConfig:
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
     backup: BackupSection = field(default_factory=BackupSection)
+    deployment: DeploymentSection = field(default_factory=DeploymentSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -249,14 +274,43 @@ class AppConfig:
         }
 
 
-def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
-    """Load configuration from a TOML file, returning defaults if missing."""
+def _read_toml(path: Path | str) -> dict[str, Any]:
     config_path = Path(path)
     if not config_path.exists():
-        return AppConfig()
-
+        return {}
     with config_path.open("rb") as f:
-        raw = tomllib.load(f)
+        return tomllib.load(f)
+
+
+def _deployment(raw: dict[str, Any]) -> DeploymentSection:
+    section = raw.get("deployment", {})
+    mode = str(section.get("mode", "local")).strip().lower()
+    if mode not in DEPLOYMENT_MODES:
+        raise ValueError(f"[deployment] mode must be one of: {', '.join(DEPLOYMENT_MODES)}")
+    override = os.environ.get(HOSTED_ENV, "").strip().lower()
+    if override:
+        mode = "local" if override in ("0", "false", "no", "off") else "hosted"
+    return DeploymentSection(mode=mode, voice_listen=str(section.get("voice_listen", "off")).strip().lower())
+
+
+def is_hosted(path: Path | str = DEFAULT_CONFIG_PATH) -> bool:
+    """Hosted mode, for code that has no ``AppConfig`` at hand."""
+    return _deployment(_read_toml(path)).hosted
+
+
+def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
+    """Load configuration from a TOML file, returning defaults if missing."""
+    raw = _read_toml(path)
+    config = _parse(raw) if raw else AppConfig()
+    config.deployment = _deployment(raw)
+    if config.deployment.hosted:
+        config.discord.voice_listen = config.deployment.voice_listen
+        config.backup.keep = min(config.backup.keep, HOSTED_BACKUPS_KEPT)
+        config.backup.include_config = False
+    return config
+
+
+def _parse(raw: dict[str, Any]) -> AppConfig:
 
     app_raw = raw.get("app", {})
     model_raw = raw.get("model", {})
@@ -298,6 +352,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             summarize_every_n_turns=int(memory_raw.get("summarize_every_n_turns", 15)),
             retrieval_top_k=int(memory_raw.get("retrieval_top_k", 5)),
             embedding_model=str(memory_raw.get("embedding_model", "all-MiniLM-L6-v2")),
+            model_cache_dir=str(memory_raw.get("model_cache_dir", "")).strip(),
         ),
         ui=UISection(
             icon_set=str(ui_raw.get("icon_set", "nerd")),
@@ -337,6 +392,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             voice_wake_word=str(discord_raw.get("voice_wake_word", "")).strip(),
             voice_chat_id=str(discord_raw.get("voice_chat_id", "")).strip(),
             log_voice_transcripts=bool(discord_raw.get("log_voice_transcripts", True)),
+            whisper_model=str(discord_raw.get("whisper_model", "base.en")).strip().lower(),
         ),
         watch=WatchSection(
             interval_s=float(watch_raw.get("interval_s", 600)),

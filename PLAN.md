@@ -458,6 +458,8 @@ The orb, its microphone, F6, `speak_to` and `--shutdown-on-last-client` mentione
   Not done: barge-in, per-speaker memory.
 - **Phase 9:** per-speaker memory (`speaker_id` in `vectors.db`), `/watch` (`discord_bot/watch.py`, `[watch]`), the tray
   launcher `neuro_tray.pyw`, and the orb's mic paused while the bot is in a call. Details in HANDOFF.
+- **Phase 14:** `fastembed` replaces sentence-transformers (not yet on Python 3.15, see HANDOFF), Whisper is loaded only during
+  a call, and hosted mode (`deploy/hosted.md`, `start_hosted.sh`, `requirements-hosted.txt`). Not tried on a real host yet.
 - **One-click launcher:** `neuro.cmd` runs `launcher.py`: the terminal chat with the service and the bot hidden
   behind it, stopped together (see HANDOFF).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the

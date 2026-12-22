@@ -15,10 +15,12 @@ from core.config import (
     WatchSection,
     load_config,
 )
+from core.keys import stored_secret
 
 TOKEN_ENV = "DISCORD_TOKEN"
 KEYRING_SERVICE, KEYRING_USER = "discord", "token"
 LISTEN_MODES = ("owner", "everyone", "off")
+WHISPER_MODELS = ("base.en", "tiny.en")
 
 
 class BotConfigError(RuntimeError):
@@ -41,6 +43,8 @@ class DiscordConfig:
     voice_wake_word: str = ""  # speech must contain this; required for "everyone"
     voice_chat_id: str = ""  # "" = active_chat_id
     log_voice_transcripts: bool = True
+    whisper_model: str = "base.en"  # one of WHISPER_MODELS
+    hosted: bool = False  # no screen to look at: /screenshot, /watch and the trigger phrases are off
     watch: WatchSection = field(default_factory=WatchSection)  # the [watch] section
 
     def __post_init__(self) -> None:
@@ -91,7 +95,10 @@ class DiscordConfig:
         if not all(key.isdecimal() and chat for key, chat in self.channels.items()):
             raise BotConfigError('[discord] channels must map channel ids to chat names, like { "123" = "Friends" }')
         if self.voice_listen not in LISTEN_MODES:
-            raise BotConfigError(f"[discord] voice_listen must be one of: {', '.join(LISTEN_MODES)}")
+            section = "deployment" if self.hosted else "discord"
+            raise BotConfigError(f"[{section}] voice_listen must be one of: {', '.join(LISTEN_MODES)}")
+        if self.whisper_model not in WHISPER_MODELS:
+            raise BotConfigError(f"[discord] whisper_model must be one of: {', '.join(WHISPER_MODELS)}")
 
 
 def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig:
@@ -117,20 +124,15 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         voice_wake_word=shared.voice_wake_word,
         voice_chat_id=shared.voice_chat_id,
         log_voice_transcripts=shared.log_voice_transcripts,
+        whisper_model=shared.whisper_model,
+        hosted=app_config.deployment.hosted,
         watch=app_config.watch,
     )
 
 
 def resolve_token() -> str:
     """``DISCORD_TOKEN``, else the OS credential store. The value never appears in an error."""
-    token = os.environ.get(TOKEN_ENV, "").strip()
-    if not token:
-        try:
-            import keyring
-
-            token = (keyring.get_password(KEYRING_SERVICE, KEYRING_USER) or "").strip()
-        except Exception:  # noqa: BLE001 - no keyring package or no usable backend
-            token = ""
+    token = os.environ.get(TOKEN_ENV, "").strip() or stored_secret(KEYRING_SERVICE, KEYRING_USER)
     if not token:
         raise BotConfigError(
             f"no Discord bot token. Set {TOKEN_ENV}, or store it with: "

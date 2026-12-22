@@ -16,6 +16,7 @@ from collections import OrderedDict
 import logging
 from pathlib import Path
 import re
+import shutil
 import sys
 from typing import Any
 from urllib.parse import quote
@@ -38,6 +39,7 @@ from discord_bot.watch import ScreenWatch
 log = logging.getLogger("discord_bot")
 
 INSTANCE_NAME = "neuro-chat-discord-bot"  # two bots would answer everything twice
+CACHED_MESSAGES = 50  # discord.py keeps 1000 by default; what is not cached is fetched when needed
 MESSAGE_LIMIT = 2000  # Discord's cap for one message
 THREAD_NAME_LIMIT = 100
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -53,6 +55,7 @@ SCREENSHOT_TEXT = "Look at my screen."  # what /screenshot says when no text is 
 SCREENSHOT_FAILED = "I couldn't take a screenshot. The bot's log says why."
 SCREENSHOT_OWNER_ONLY = "Only my owner can show me the screen."
 SCREENSHOT_NO_OWNER = "Screenshots are off until `owner_user_id` is set under [discord] in config.toml."
+NOT_WHEN_HOSTED = "Not available in hosted mode."
 SCREENSHOT_FAILED_NOTE = "[the screenshot could not be taken]"  # goes to the model instead of the image
 THREAD_TYPES = (
     discord.ChannelType.public_thread, discord.ChannelType.private_thread, discord.ChannelType.news_thread
@@ -253,7 +256,7 @@ class Bridge:
         typed = message.clean_content.strip()
         # A turn carries one image, and one the user attached is the one they mean. It is the owner's
         # screen, so a guest's phrase is just text.
-        if image is None and message.author.id == self.config.owner_user_id and self.config.triggers_screenshot(typed):
+        if image is None and self._asks_for_screen(message.author.id, typed):
             image = await take_screenshot()
             if image is None:
                 notes.append(SCREENSHOT_FAILED_NOTE)
@@ -276,8 +279,20 @@ class Bridge:
         except (discord.DiscordException, OSError, asyncio.TimeoutError) as exc:  # posting reopens it as well
             log.warning("could not unarchive a roleplay thread (%s)", type(exc).__name__)
 
+    def _asks_for_screen(self, user_id: int, text: str) -> bool:
+        """Whether the owner said one of the ``screen_trigger_phrases``. It is their screen: owner only."""
+        if user_id != self.config.owner_user_id or not self.config.triggers_screenshot(text):
+            return False
+        if self.config.hosted:
+            log.info("no screenshot for a trigger phrase: not available in hosted mode")
+            return False
+        return True
+
     async def _refuses_screen(self, user: Any, respond: Any) -> bool:
-        """The screen is the owner's: tell anyone else so, and return True."""
+        """The screen is the owner's: tell anyone else so, and return True. A host has no screen at all."""
+        if self.config.hosted:
+            await respond(NOT_WHEN_HOSTED)
+            return True
         if user.id == self.config.owner_user_id:
             return False
         await respond(SCREENSHOT_OWNER_ONLY if self.config.owner_user_id else SCREENSHOT_NO_OWNER)
@@ -309,7 +324,7 @@ class Bridge:
         await respond("Stopped watching." if await self.watch.stop() else "not watching")
 
     async def watch_status_text(self) -> str:
-        return self.watch.status_text()
+        return NOT_WHEN_HOSTED if self.config.hosted else self.watch.status_text()
 
     async def _watch_tick(self, channel: Any, speaker: dict[str, Any]) -> bool:
         image = await take_screenshot()
@@ -461,7 +476,7 @@ class Bridge:
         if self.config.log_voice_transcripts:
             await send(channel, voice_prefix(name) + text, posted)
         image = None
-        if speaker["is_owner"] and self.config.triggers_screenshot(text):  # the owner's screen: owner only
+        if self._asks_for_screen(user_id, text):
             image = await take_screenshot()
             if image is None:
                 text = f"{text}\n{SCREENSHOT_FAILED_NOTE}"
@@ -664,7 +679,9 @@ class NeuroBot(discord.Client):
         intents = discord.Intents.default()
         intents.message_content = True
         # The model's text must never ping anyone.
-        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        super().__init__(
+            intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_messages=CACHED_MESSAGES
+        )
         self.config = config
         self.service = service
         self.bridge = Bridge(config, service, registry)
@@ -896,6 +913,8 @@ async def run(config_path: str = str(DEFAULT_CONFIG_PATH)) -> int:
         return 1
     if not config.owner_user_id:
         log.warning("owner_user_id is not set under [discord]: everyone is a guest, and screenshots are off")
+    if config.hosted and config.voice_enabled and shutil.which("ffmpeg") is None:
+        log.warning("ffmpeg not found: voice send will join silently — install ffmpeg (see deploy/hosted.md)")
     bot = NeuroBot(config, ServiceClient(load_config(config_path)), ThreadRegistry(REGISTRY_PATH))
     try:
         async with bot:

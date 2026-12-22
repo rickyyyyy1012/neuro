@@ -23,13 +23,17 @@ _CTRL_BREAK_EVENT = 1
 
 
 def stop_on_ctrl_break() -> None:
-    """Treat Ctrl+Break like Ctrl+C, so that asyncio shuts down cleanly instead of dying on the spot.
+    """Treat Ctrl+Break, or SIGTERM outside Windows, like Ctrl+C: asyncio then shuts down cleanly.
 
     Ctrl+Break is the only signal Windows can send to one process group. Python also gets it when the
-    console window is closed.
+    console window is closed. SIGTERM is what ``start_hosted.sh`` and container hosts send.
     """
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, lambda *_: signal.raise_signal(signal.SIGINT))
+    else:
+        # A shell script starts its background jobs with SIGINT ignored, and Python leaves it that way.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
 
 
 def claim_single_instance(name: str) -> Any | None:

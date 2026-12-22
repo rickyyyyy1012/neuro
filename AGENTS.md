@@ -27,8 +27,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `config.toml`, never commit them, never hardcode them.
 - **Memory (planned)**: SQLite + `sqlite-vec`, plus `memory/recent.jsonl` and
   `memory/summary.md`.
-- **Embeddings (planned)**: Local `sentence-transformers` model
-  `all-MiniLM-L6-v2` (zero API calls).
+- **Embeddings**: Local `all-MiniLM-L6-v2` through `fastembed` (ONNX, zero API calls). Never add torch or
+  `sentence-transformers` as a dependency. fastembed does not install on Python 3.15 yet (no onnxruntime wheel):
+  there `core/memory.py` uses a `sentence-transformers` that is already installed. The vectors are the same.
 - **Tests**: `pytest` + `pytest-asyncio`. Test Textual apps headlessly with
   `app.run_test()`.
 
@@ -58,6 +59,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ├── config.toml            # non-secret runtime configuration
 ├── app.py                 # entry point (`python -m app`)
 ├── neuro.cmd              # double-click: everything at once (runs launcher.py)
+├── start_hosted.sh        # Linux host: service + bot in one Python 3.12 environment (requirements-hosted.txt)
+├── deploy/hosted.md       # how to deploy that
 ├── launcher.py            # terminal chat + hidden service and Discord bot, stopped together
 ├── neuro_tray.pyw         # double-click: service + Discord bot behind a tray icon, no terminal
 ├── neuro-tray.cmd         # the same, if .pyw files do not open with pythonw
@@ -66,7 +69,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── fake.py            # FakeProvider (offline streaming)
 │   └── gemini.py          # Gemini provider (stream_chat + generate_json)
 ├── core/
-│   ├── config.py          # TOML config loader/saver
+│   ├── config.py          # TOML config loader/saver, hosted mode
+│   ├── keys.py            # secrets from the OS credential store (never when hosted)
 │   ├── history.py         # per-chat transcripts in history/<chat_id>.jsonl
 │   ├── memory.py          # SQLite + sqlite-vec memory, per speaker
 │   ├── telemetry.py       # JSONL request logger (with `source`)
@@ -103,7 +107,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - Use `pathlib.Path` for paths (Windows-friendly).
 - Prefer stdlib (`tomllib`, `dataclasses`, `abc`, `asyncio`, `json`).
 - Handle optional dependencies cleanly so Milestone 1 runs without `google-genai`,
-  `keyring`, `sqlite-vec`, or `sentence-transformers`.
+  `keyring`, `sqlite-vec`, or `fastembed`.
 - Message format passed to `LLMProvider.stream_chat(messages, system)`:
   a sequence of dicts `{"role": "user" | "assistant", "content": str}`.
 
@@ -146,6 +150,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   capture the real screen (mock `capture_primary_png` or `mss`).
 - **Discord voice receive**: only in `discord_bot/.venv` (discord-ext-voice-recv, faster-whisper). It reads discord.py's
   private DAVE session: keep the exact pins, never patch the libraries. Tests fake voice_recv, davey and Whisper.
+- **Hosted mode**: `[deployment] mode = "hosted"`, or `NEURO_HOSTED=1` (wins). `load_config` applies its settings; the bot
+  sees `DiscordConfig.hosted`. No screenshots, no keyring. Local behaviour must not depend on it. Read secrets with
+  `core.keys.stored_secret`, never `keyring` directly. `*.sh` files keep LF line endings.
 - **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
 - **Proactive turns**: the only activity signal is the user's last message on any client (`/watch` does not count).
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached

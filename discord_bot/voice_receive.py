@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
+import gc
 import logging
 import time
 from typing import Any
@@ -37,7 +38,6 @@ MAX_SPEECH_S = 15.0
 ECHO_TAIL_S = 0.2  # still deaf for this long after the bot stopped speaking
 TICK_S = 0.1
 MAX_WAITING = 4  # sentences waiting for Whisper
-WHISPER_MODEL = "base.en"
 
 Transcribe = Callable[[bytes], str]
 OnSpeech = Callable[[int, str, str], Awaitable[None]]  # user id, display name, text
@@ -128,26 +128,43 @@ def decrypt(voice_client: Any, user_id: int, frame: bytes) -> bytes | None:
 
 
 class Whisper:
-    """faster-whisper on the CPU. The model is loaded by the first call. Blocking: call it in a thread."""
+    """faster-whisper on the CPU. ``load`` and calls are blocking: use a thread. ``unload`` is not."""
 
-    def __init__(self) -> None:
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
         self._model: Any = None
+        self._unloads = 0
+
+    def load(self) -> Any:
+        model = self._model
+        if model is None:
+            from faster_whisper import WhisperModel
+
+            unloads = self._unloads
+            model = WhisperModel(self.model_name, device="cpu", compute_type="int8", cpu_threads=1)
+            if unloads == self._unloads:  # else the bot left the call in the meantime: do not keep it
+                self._model = model
+        return model
+
+    def unload(self) -> None:
+        self._unloads += 1
+        if self._model is not None:
+            self._model = None
+            gc.collect()
 
     def __call__(self, pcm: bytes) -> str:
         import numpy as np
 
-        if self._model is None:
-            from faster_whisper import WhisperModel
-
-            self._model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+        model = self.load()  # already done, unless loading failed when the bot joined
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
-        segments, _info = self._model.transcribe(audio, language="en", condition_on_previous_text=False)
+        segments, _info = model.transcribe(audio, language="en", condition_on_previous_text=False)
         return " ".join(s.text.strip() for s in segments).strip()
 
 
 class VoiceReceiver:
     """Listens in the bot's call and reports what people say who may talk to Neuro.
 
+    The Whisper model is in memory only while the bot is in a call and listening.
     Half duplex: while the bot is speaking, and ``ECHO_TAIL_S`` after, everything it hears is dropped.
     """
 
@@ -161,7 +178,8 @@ class VoiceReceiver:
     ) -> None:
         self.config = config
         self.on_speech = on_speech
-        self.transcribe = transcribe or Whisper()
+        self.whisper = Whisper(config.whisper_model) if transcribe is None else None
+        self.transcribe = transcribe or self.whisper
         self.clock = clock
         self._client: Any | None = None
         self._people: dict[int, tuple[str, Segmenter]] = {}
@@ -223,6 +241,8 @@ class VoiceReceiver:
         self._sentences = asyncio.Queue(MAX_WAITING)
         if client is not None and client.is_listening():
             client.stop_listening()
+        if self.whisper is not None:
+            self.whisper.unload()
 
     # -------------------------------------------------------------- hearing
 
@@ -263,6 +283,11 @@ class VoiceReceiver:
             self.tick()
 
     async def _transcribe_loop(self) -> None:
+        if self.whisper is not None:
+            try:
+                await asyncio.to_thread(self.whisper.load)
+            except Exception as exc:  # noqa: BLE001 - e.g. the download failed; the first sentence tries again
+                log.error("could not load the Whisper model (%s)", type(exc).__name__)
         while True:
             user_id, name, pcm = await self._sentences.get()
             try:

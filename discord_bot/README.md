@@ -1,7 +1,8 @@
 # Discord bot
 
 Connects Discord text channels to the companion, each with its own chat. The bot is only a client: the brain, history
-and voice live in the companion service, which must be running first.
+and voice live in the companion service, which must be running first. This page is about your own PC; for a Linux host see
+`deploy/hosted.md`.
 
 ## Set up
 
@@ -242,13 +243,14 @@ Settings under `[discord]`; restart the bot after a change:
 - `voice_wake_word`: if set, a sentence must contain it (upper and lower case do not matter), yours too.
 - `voice_chat_id`: the chat that speech goes to. Transcripts and answers are posted in that chat's channel.
 - `log_voice_transcripts = false` does not post what was said.
+- `whisper_model`: `"base.en"` (default), or `"tiny.en"`, which needs less RAM but mishears more.
 
 Limits:
 
 - You cannot interrupt: while Neuro is speaking, and 0.2 seconds after, it hears nothing.
 - Something you say while the last answer is still being written gets "Still answering" too.
-- English only. Speech longer than 15 seconds is cut into parts. The first sentence takes a few seconds longer,
-  because the model is loaded then.
+- English only. Speech longer than 15 seconds is cut into parts. The model is loaded by `/join`, so a
+  sentence right after it takes a few seconds longer, and `/leave` frees its memory.
 - It works only with the exact discord.py and davey versions in `requirements.txt`: Discord calls are end-to-end
   encrypted, and the bot reads a private part of discord.py to decrypt them. With other versions it does not listen.
 

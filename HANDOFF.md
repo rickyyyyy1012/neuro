@@ -8,7 +8,8 @@ use this to orient, then read only files relevant to the next phase.
   terminal is for debugging and as a fallback. Everything up to Phase 10 is on master. The next phase has no spec;
   do not start from the list of candidates below.
 - Phase 11 (daily backups) came after that, see "Phases".
-- Tests: 512 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
+- Phase 14 (hosted mode, fastembed) is on the branch `feat/hosted-profile`, see "Phases".
+- Tests: 543 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -50,8 +51,10 @@ Until Phase 10 moving the mouse kept it awake; raise `asleep_after_s` if it is t
 ### Two Python environments (never mix them)
 | Where | Version | For |
 |---|---|---|
-| `python` on PATH | 3.15 | terminal, service, tray (pystray), all tests |
+| `python` on PATH | 3.15 | terminal, service, tray (pystray), all tests. Embeddings: the installed sentence-transformers |
 | `discord_bot/.venv` | 3.12 | the bot: discord.py 2.7.1 + davey 0.1.7 (exact pins), voice_recv, faster-whisper, mss |
+
+A Linux host uses one 3.12 environment for everything (`requirements-hosted.txt`).
 
 Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss, Whisper).
 
@@ -213,6 +216,19 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - The chat payload has `channel_id`; the service writes it to its log and does nothing else with it.
   - Restart the service and the bot together: with an older service `/rp start` says that it is not reachable.
   - Limits: see Roleplay in `discord_bot/README.md`.
+- Phase 14 — HOSTED MODE + FASTEMBED — DONE (on `feat/hosted-profile`, never run on Linux or a real host):
+  - **Embedder:** `fastembed` instead of sentence-transformers. Same model: on the 80 entries of the real `vectors.db` every
+    vector is identical (cosine > 0.9999999), so nothing is re-embedded. onnxruntime has no Python 3.15 wheel (1.32.0,
+    December 2026), so **the PC still uses the installed sentence-transformers and torch**; `_default_load_embedder` picks
+    fastembed as soon as it can be imported. Remove `_load_sentence_transformer` when the PC can use fastembed.
+  - RAM of the service with the model loaded: 575 MB (3.15, torch) -> 228 MB (3.12, fastembed). Measured on Windows.
+  - **Whisper:** `[discord] whisper_model` (`base.en` | `tiny.en`), one CPU thread, loaded by `/join` and freed by `/leave`.
+    One thread makes transcribing slower on the PC too: 1.6 s instead of 0.9 s for a 6 s sentence.
+  - **Hosted mode:** see AGENTS.md and `deploy/hosted.md`. Listening is off through `[deployment] voice_listen`, a key of its
+    own, because an uploaded `config.toml` has `[discord] voice_listen = "owner"`.
+  - `start_hosted.sh` drops the service's stdout (it prints the token) and waits with `find_service` before it starts the bot.
+    Outside Windows SIGTERM now stops the service and the bot cleanly (`stop_on_ctrl_break`).
+  - discord.py caches 50 messages instead of 1000.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -255,6 +271,8 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
+- Phase 14: everything on Linux (the packages resolve for it; the start script ran under Git Bash only), and `/join` + `/leave`
+  with the new Whisper loading in a real call.
 - Phase 13: everything in Discord (`/rp`, threads, how well the model plays along).
 - Phase 9: the upgrade of the real `vectors.db` (checked on a copy: 78 entries, 12 of them facts, all kept), `/watch`, and the
   tray with the real service and bot (checked with stand-ins).

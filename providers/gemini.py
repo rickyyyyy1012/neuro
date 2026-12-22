@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from core.config import AppConfig
+from core.keys import stored_secret
 from core.telemetry import DEFAULT_REQUESTS_LOG, log_request
 from providers.base import LLMProvider, Message
 
@@ -47,20 +48,14 @@ def resolve_api_key() -> str:
 
     Resolution order:
       1. Environment variable ``GEMINI_API_KEY``
-      2. OS keyring entry (service ``"neuro-chat"``, username ``"api_key"``)
+      2. OS keyring entry (service ``"neuro-chat"``, username ``"api_key"``); not in hosted mode
     """
     env_key = os.environ.get(ENV_API_KEY, "").strip()
     if env_key:
         return env_key
 
-    try:
-        import keyring
-
-        stored_key = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
-        if stored_key and stored_key.strip():
-            return stored_key.strip()
-    except Exception:  # noqa: BLE001
-        pass
+    if stored_key := stored_secret(KEYRING_SERVICE, KEYRING_USERNAME):
+        return stored_key
 
     raise MissingAPIKeyError(
         "Gemini API key not found. Provide it via either:\n"

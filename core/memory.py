@@ -3,8 +3,8 @@
 Layers:
   1. Recent buffer: last N verbatim turns in ``memory/recent.jsonl``.
   2. Rolling summary: ``memory/summary.md``, updated every M turns.
-  3. Semantic retrieval: ``memory/vectors.db`` using ``sqlite-vec`` + local
-     ``sentence-transformers`` embeddings (zero API calls).
+  3. Semantic retrieval: ``memory/vectors.db`` using ``sqlite-vec`` + local MiniLM
+     embeddings from ``fastembed`` (ONNX, no torch, zero API calls).
 
 Every entry in ``vectors.db`` belongs to one speaker: ``OWNER``, or a guest's Discord user id. The
 recent buffer and the summary are made from the owner's terminal chats only.
@@ -91,8 +91,31 @@ def _add_speakers(conn: sqlite3.Connection, backup_path: Path) -> None:
         raise
 
 
-def _default_load_embedder(model_name: str) -> tuple[Embedder, int]:
-    from sentence_transformers import SentenceTransformer
+def _default_load_embedder(model_name: str, cache_dir: str = "") -> tuple[Embedder, int]:
+    """The local embedding model, downloaded on first use. ``cache_dir`` "" = fastembed's own default."""
+    try:
+        from fastembed import TextEmbedding
+    except ImportError:  # its onnxruntime has no wheel for this Python (3.15, December 2026)
+        return _load_sentence_transformer(model_name)
+
+    full_name = model_name if "/" in model_name else f"sentence-transformers/{model_name}"
+    model = TextEmbedding(model_name=full_name, threads=1, cache_dir=cache_dir or None)
+
+    def embed(text: str) -> list[float]:
+        return next(iter(model.embed([text]))).tolist()
+
+    return embed, int(model.embedding_size)
+
+
+def _load_sentence_transformer(model_name: str) -> tuple[Embedder, int]:
+    """Stand-in where fastembed cannot be installed. The same model, so the vectors are interchangeable, but it
+    needs torch and about 400 MB more RAM. Not in our dependencies: it only works where it is already installed."""
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        raise RuntimeError(
+            "memory needs fastembed (Python 3.11 to 3.14), or an installed sentence-transformers"
+        )  # the ImportError of fastembed stays in the traceback
 
     model = SentenceTransformer(model_name)
     dim = int(model.get_sentence_embedding_dimension())
@@ -120,6 +143,7 @@ class MemoryStore:
         self.summarize_every_n_turns = config.memory.summarize_every_n_turns
         self.retrieval_top_k = config.memory.retrieval_top_k
         self.embedding_model = config.memory.embedding_model
+        self.model_cache_dir = config.memory.model_cache_dir
         self.max_prompt_tokens = config.model.max_prompt_tokens
 
         root = Path(base_dir) if base_dir is not None else Path(".")
@@ -143,7 +167,7 @@ class MemoryStore:
 
     def _ensure_embedder(self) -> Embedder:
         if self._embedder is None:
-            self._embedder, self._embedding_dim = _default_load_embedder(self.embedding_model)
+            self._embedder, self._embedding_dim = _default_load_embedder(self.embedding_model, self.model_cache_dir)
         return self._embedder
 
     def preload(self) -> None:

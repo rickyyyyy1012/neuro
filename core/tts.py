@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from core.config import AppConfig
+from core.keys import stored_secret
 from core.emoji import strip_emoji
 from core.telemetry import log_request
 
@@ -49,14 +50,8 @@ def resolve_fish_key() -> str:
     env_key = os.environ.get(ENV_FISH_KEY, "").strip()
     if env_key:
         return env_key
-    try:
-        import keyring
-
-        stored = keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME)
-        if stored and stored.strip():
-            return stored.strip()
-    except Exception:  # noqa: BLE001
-        pass
+    if stored := stored_secret(KEYRING_SERVICE, KEYRING_USERNAME):
+        return stored
     raise MissingTTSKeyError(
         "Fish Audio API key not found. Provide it via either:\n"
         f"  1. Environment variable {ENV_FISH_KEY}\n"
