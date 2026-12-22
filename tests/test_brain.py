@@ -23,7 +23,7 @@ from core.config import AppConfig, CompanionSection, MemorySection, ModelSection
 from core.history import ChatHistory
 from core.memory import MemoryStore
 from core.mood import MoodState
-from core.persona import EMOTIONS, SFX, build_system_instruction
+from core.persona import COMPANION_SYSTEM_PROMPT, EMOTIONS, SFX, build_system_instruction
 from providers.gemini import GeminiProvider, GeminiRateLimitError
 
 NOW = datetime(2026, 12, 20, 21, 15, tzinfo=timezone.utc)
@@ -320,7 +320,14 @@ def test_new_emotions_accepted(emotion: str) -> None:
 def test_persona_prompt_in_system_instruction() -> None:
     text = build_system_instruction(MoodState(), NOW)
     assert text.startswith("You are Neuro, a sharp-tongued, playful desktop companion.")
-    assert "[laugh], [sigh]" in text and "react briefly to something visibly on screen" in text
+    assert "[sigh], [gasp], [whispers], [laugh]" in text
+    assert "react briefly to something visibly on screen" in text
+
+
+def test_persona_keeps_vocal_cues_off_by_default() -> None:
+    """Guard: softer wording ("sparingly") had the model laughing in almost every reply."""
+    assert "DEFAULT OFF" in COMPANION_SYSTEM_PROMPT
+    assert "NEVER use [laugh] in two consecutive replies" in COMPANION_SYSTEM_PROMPT
 
 
 def _inline_parts(contents: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
