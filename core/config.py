@@ -141,6 +141,17 @@ class IdleSection:
 
 
 @dataclass(slots=True)
+class BackupSection:
+    """Daily copies of memory and history (``core/backups.py``). Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+    interval_hours: float = 24.0  # minimum age of the last backup; never more than one a day (UTC)
+    keep: int = 14  # how many backups to keep, the newest included
+    path: str = "backups"  # relative to the repo root
+    include_config: bool = False  # config.toml holds Discord ids
+
+
+@dataclass(slots=True)
 class AppConfig:
     app: AppSection = field(default_factory=AppSection)
     model: ModelSection = field(default_factory=ModelSection)
@@ -156,6 +167,7 @@ class AppConfig:
     tts: TTSSection = field(default_factory=TTSSection)
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
+    backup: BackupSection = field(default_factory=BackupSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -252,6 +264,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     tts_raw = raw.get("tts", {})
     quota_raw = raw.get("quota", {})
     idle_raw = raw.get("idle", {})
+    backup_raw = raw.get("backup", {})
 
     return AppConfig(
         app=AppSection(
@@ -338,6 +351,13 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             screen_checkin=bool(idle_raw.get("screen_checkin", False)),
             scheduler_interval_s=float(idle_raw.get("scheduler_interval_s", 30)),
             quiet_after_s=float(idle_raw.get("quiet_after_s", 45)),
+        ),
+        backup=BackupSection(
+            enabled=bool(backup_raw.get("enabled", True)),
+            interval_hours=float(backup_raw.get("interval_hours", 24)),
+            keep=int(backup_raw.get("keep", 14)),
+            path=str(backup_raw.get("path", "")).strip() or "backups",
+            include_config=bool(backup_raw.get("include_config", False)),
         ),
     )
 

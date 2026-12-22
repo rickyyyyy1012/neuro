@@ -7,7 +7,8 @@ use this to orient, then read only files relevant to the next phase.
 - **Phase 10 removed the Electron orb and the local STT sidecar.** Discord (text + voice) is the main interface, the
   terminal is for debugging and as a fallback. Everything up to Phase 10 is on master. The next phase has no spec;
   do not start from the list of candidates below.
-- Tests: 410 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
+- Phase 11 (daily backups) came after that, see "Phases".
+- Tests: 433 Python (2026-12-22). There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -178,6 +179,15 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     screenshot, which only the orb could take; `/watch` does that now.
   - Moved: `OrbLink` -> `core/service_link.py` `TerminalLink`; `core/orb_fakes.py` -> `core/fakes.py`; `scripts/orb_server_check.py`
     -> `scripts/service_check.py`. The ready line is `SERVICE_READY port=... token=...`.
+- Phase 11 — BACKUPS — DONE: `core/backups.py`, `[backup]`, `CompanionService.backup_tick`.
+  - One `backups/<YYYY-MM-DD-HHMM>/` (UTC) a day: `vectors.db`, `summary.md`, `mood.json`, `idle_state.json`, `recent.jsonl`
+    and `history/*.jsonl`. `config.toml` only with `include_config = true` (Discord ids).
+  - At startup it runs if there is none from today; on later ticks the last one must also be `interval_hours` old. So an
+    interval below 24 does not give more than one a day. After a failure it waits an hour. Log: `logs/backups.log`.
+  - It runs on the event loop, not in a thread (about 30 ms for a 1.6 MB `vectors.db`): on Windows a thread that is
+    copying a file would make the brain's rename of that file fail. Move it if `vectors.db` ever gets large.
+  - Only the service makes backups: the terminal running by itself and `--fake` do not. No restore command: stop
+    everything and copy the files back into `memory/` and `history/`.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.

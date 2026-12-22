@@ -65,6 +65,9 @@ Lifetime: the service runs until SIGINT. With ``[service] shutdown_on_last_clien
 ``persistent = false`` it sets ``orphaned`` and exits once no client has been connected for
 ``[companion] orphan_timeout_s``.
 
+Backups: with ``[backup] enabled`` the scheduler loop also makes the daily copy of memory and history, at
+startup or on a later tick (``backup_tick``, ``core/backups.py``). Never with ``--fake``.
+
 Run with ``python -m core.companion_service [--port N] [--fake] [--service-file PATH] [--config PATH]``.
 The port and token are also written to ``<memory_dir>/service.json`` (gitignored) so local clients can
 find it; see ``core/service_link.py``. Once listening it prints exactly one machine-parseable line to
@@ -83,11 +86,13 @@ import binascii
 from collections import OrderedDict
 import argparse
 from collections.abc import Callable
+from datetime import datetime, timezone
 import hmac
 import json
 import secrets
 import sys
 import time
+import traceback
 from typing import Any, Protocol
 import uuid
 
@@ -95,6 +100,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from core.backups import REPO_ROOT, backup_dir, backup_due, log_backup, run_backup
 from core.config import AppConfig
 from core.emoji import strip_emoji
 from core.history import ChatHistory
@@ -109,6 +115,7 @@ DISCONNECT_POLL_S = 0.05
 DEFAULT_PROACTIVE_SEED = "Say hi and check in briefly."
 READY_PREFIX = "SERVICE_READY"
 WATCHDOG_POLL_S = 1.0
+BACKUP_RETRY_S = 3600.0  # after a failed backup; retrying on every tick would flood the log
 DISCORD_SOURCES = ("discord", "discord-reaction", "discord-voice")  # typed, an emoji, said in a call
 BOT_SOURCES = (*DISCORD_SOURCES, "watch")  # what the bot may send; "watch" is its periodic capture of the owner's screen
 INPUT_SOURCES = ("terminal", "screenshot", "proactive", *BOT_SOURCES)
@@ -220,6 +227,7 @@ class CompanionService:
         clock: Callable[[], float] = time.time,
         history: ChatHistory | None = None,
         shutdown_on_last_client: bool = False,
+        backup_root: Path | None = None,
     ) -> None:
         self.config = config
         self.brain = brain
@@ -248,6 +256,8 @@ class CompanionService:
         # proactive scheduler: chat is the only sign that the user is there
         self._last_user_message_at = clock()  # any client's message, but not the /watch timer's
         self._last_chat_at: float | None = None  # start or end of the last turn, whoever caused it
+        self.backup_root = backup_root  # folder holding memory/ and history/; None (tests, --fake) = no backups
+        self._backup_retry_at = 0.0
         # last-client watchdog
         self.shutdown_on_last_client = shutdown_on_last_client
         self.orphaned = asyncio.Event()
@@ -270,7 +280,7 @@ class CompanionService:
     async def start(self, port: int | None = None, *, background: bool = True) -> int:
         """Bind to ``[service] host`` (port 0 = ephemeral) and return the bound port.
 
-        ``background`` starts the proactive scheduler (when ``idle`` is set) and, with
+        ``background`` starts the scheduler loop (proactive turns when ``idle`` is set, backups) and, with
         ``shutdown_on_last_client``, the last-client watchdog; tests drive ``scheduler_tick`` / ``watchdog_check`` directly instead.
         """
         host = self.config.service.host
@@ -283,7 +293,7 @@ class CompanionService:
         server = site._server  # noqa: SLF001
         self.port = server.sockets[0].getsockname()[1] if server and server.sockets else port
         if background:
-            if self.idle is not None and self.quota is not None:
+            if (self.idle is not None and self.quota is not None) or self.backup_root is not None:
                 self._tasks.append(asyncio.create_task(self._scheduler_loop()))
             if self.shutdown_on_last_client and self.config.companion.orphan_timeout_s > 0:
                 self._tasks.append(asyncio.create_task(self._watchdog_loop()))
@@ -638,12 +648,46 @@ class CompanionService:
 
     async def _scheduler_loop(self) -> None:
         interval = max(1.0, self.config.idle.scheduler_interval_s)
+        self.backup_tick(at_start=True)
         while True:
             await asyncio.sleep(interval)
+            self.backup_tick()
             try:
                 await self.scheduler_tick()
             except Exception as exc:  # noqa: BLE001 - the loop must survive anything
                 print(f"companion service: scheduler error ({_short_error(exc)})", file=sys.stderr)
+
+    # -------------------------------------------------------------- backups
+
+    def backup_tick(self, *, at_start: bool = False) -> Path | None:
+        """Make today's backup if it is due. Never raises; returns the new folder, or None.
+
+        The folder names in ``backups/`` are the record of what was backed up when, so there is no state to
+        save. At startup only "is there one from today" counts; later the last one must also be
+        ``interval_hours`` old.
+
+        Not in a thread on purpose: every write to memory and history happens on this event loop, and on
+        Windows a file being copied by a thread would make the brain's rename of it fail.
+        """
+        config = self.config
+        if self.backup_root is None or not config.backup.enabled:
+            return None
+        now_s = self.clock()
+        if now_s < self._backup_retry_at:
+            return None
+        now = datetime.fromtimestamp(now_s, timezone.utc)
+        try:
+            dest = backup_dir(config, self.backup_root)
+            if not backup_due(dest, now, 0.0 if at_start else config.backup.interval_hours):
+                return None
+            path = run_backup(dest, now, config=config, root=self.backup_root)
+            size = log_backup(path, self.backup_root / config.paths.logs_dir / "backups.log", now)
+        except Exception:  # noqa: BLE001 - a failed backup must not stop the loop
+            self._backup_retry_at = now_s + BACKUP_RETRY_S
+            print(f"companion service: backup failed\n{traceback.format_exc()}", file=sys.stderr)
+            return None
+        print(f"companion service: backup made: {path} ({size} bytes)", file=sys.stderr)
+        return path
 
     # ------------------------------------------------------------- watchdog
 
@@ -716,7 +760,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
     transient = config.service.shutdown_on_last_client or not config.service.persistent
     server = CompanionService(
         config, brain, tts, seed_source=seed, idle=idle, quota=QuotaGuard(config),
-        shutdown_on_last_client=transient,
+        shutdown_on_last_client=transient, backup_root=None if args.fake else REPO_ROOT,
     )
     info_path = Path(args.service_file) if args.service_file else None if args.fake else service_file(config)
     try:

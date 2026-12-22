@@ -75,6 +75,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── persona.py         # companion system prompt
 │   ├── brain.py           # companion single-call JSON turns
 │   ├── idle.py            # idle/sleep + proactive scheduler
+│   ├── backups.py         # daily backups/<YYYY-MM-DD-HHMM>/ of memory + history
 │   ├── tts.py             # Fish Audio TTS client (Neuro's voice in Discord calls)
 │   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
 │   ├── service_link.py    # finds/joins the running service (memory/service.json); the terminal's TerminalLink
@@ -92,6 +93,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
 ├── history/               # gitignored chat transcripts
+├── backups/               # gitignored daily backups
 └── logs/                  # gitignored runtime logs
 ```
 
@@ -126,6 +128,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `{"type": "meta", ...}` record; ids are `YYYY-MM-DD-HHMM[-N]`); `history/last.json` remembers the active
   chat. Switching chats rewrites `memory/recent.jsonl` from that chat's history; `summary.md` and
   `vectors.db` stay global. Titles are never LLM-generated.
+- **Backups**: the service's scheduler loop calls `CompanionService.backup_tick`; `[backup]` in `config.toml`. Tests must
+  never write the real `backups/`: pass `root=tmp_path` to `run_backup`, and `backup_root` to the service (default None = off).
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
   reset), which needs the `tzdata` package on Windows.
 - **Fish Audio**: key in `FISH_API_KEY` or keyring `("fish-audio", "api_key")`. TTS telemetry goes to

@@ -1,0 +1,170 @@
+"""Backups of memory and chat history: one ``backups/<YYYY-MM-DD-HHMM>/`` folder (UTC) per backup.
+
+``run_backup`` makes one; the companion service decides when (``CompanionService.backup_tick``)::
+
+    backups/2026-12-22-2015/
+        vectors.db                                          copied with SQLite's backup API, then checked
+        summary.md  mood.json  idle_state.json  recent.jsonl
+        history/*.jsonl
+        config.toml                                         only with [backup] include_config = true
+
+A backup is built in ``.tmp-<name>`` and renamed when it is complete, so a folder with a proper name is
+always a whole backup. The folder names are the only record of when backups were made: there is no
+state file to lose or to get out of step.
+
+Run one by hand with ``python -c "from core.backups import run_backup; print(run_backup())"``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import sys
+
+from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
+from core.history import DEFAULT_HISTORY_DIR
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MEMORY_FILES = ("summary.md", "mood.json", "idle_state.json", "recent.jsonl")
+NAME_FORMAT = "%Y-%m-%d-%H%M"
+LOCK_TIMEOUT_S = 10.0  # how long another process may keep vectors.db locked before the backup gives up
+_NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-\d{4}")
+
+
+class BackupError(RuntimeError):
+    """The backup was not made."""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def backup_dir(config: AppConfig, root: Path = REPO_ROOT) -> Path:
+    """``[backup] path``, relative to the repo root."""
+    return root / config.backup.path
+
+
+def list_backups(dest_root: Path) -> list[Path]:
+    """Finished backups, newest first. Anything not named like a backup is ignored."""
+    if not dest_root.is_dir():
+        return []
+    found = [p for p in dest_root.iterdir() if _NAME_RE.fullmatch(p.name) and p.is_dir()]
+    return sorted(found, key=lambda p: p.name, reverse=True)
+
+
+def backup_due(dest_root: Path, now: datetime, interval_hours: float = 0.0) -> bool:
+    """No backup from today (UTC), and the last one, if any, is at least ``interval_hours`` old."""
+    backups = list_backups(dest_root)
+    if any(p.name.startswith(now.strftime("%Y-%m-%d")) for p in backups):
+        return False
+    if not backups:
+        return True
+    age_s = now.timestamp() - backups[0].stat().st_mtime
+    return age_s >= timedelta(hours=interval_hours).total_seconds()
+
+
+def _give_up_if_locked(status: int, _remaining: int, _total: int) -> None:
+    # Connection.backup() retries a locked database forever; SQLite already waited LOCK_TIMEOUT_S.
+    if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise BackupError(f"vectors.db was locked for {LOCK_TIMEOUT_S:.0f} s")
+
+
+def _copy_database(source: Path, target: Path) -> None:
+    """Consistent copy, also while another connection is writing to ``source``."""
+    src = sqlite3.connect(source, timeout=LOCK_TIMEOUT_S)
+    try:
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst, progress=_give_up_if_locked)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
+def _integrity_check(path: Path) -> str:
+    conn = sqlite3.connect(path)
+    try:
+        return str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _build(tmp_dir: Path, config: AppConfig, root: Path) -> None:
+    memory_dir = root / config.paths.memory_dir
+    vectors = memory_dir / "vectors.db"
+    if vectors.exists():  # connecting to a missing file would create it
+        _copy_database(vectors, tmp_dir / "vectors.db")
+        result = _integrity_check(tmp_dir / "vectors.db")
+        if result != "ok":
+            raise BackupError(f"integrity_check failed: {result}")
+    else:
+        print(f"backup warning: {vectors} does not exist, skipped", file=sys.stderr)
+
+    for name in MEMORY_FILES:
+        if (memory_dir / name).exists():
+            shutil.copy2(memory_dir / name, tmp_dir / name)
+
+    history_dir = root / DEFAULT_HISTORY_DIR
+    if history_dir.is_dir():
+        (tmp_dir / "history").mkdir()
+        for chat in history_dir.glob("*.jsonl"):
+            shutil.copy2(chat, tmp_dir / "history" / chat.name)
+
+    if config.backup.include_config and (root / DEFAULT_CONFIG_PATH).exists():
+        shutil.copy2(root / DEFAULT_CONFIG_PATH, tmp_dir / "config.toml")
+
+
+def _rotate(dest_root: Path, keep: int) -> None:
+    for old in list_backups(dest_root)[max(1, keep):]:  # never delete the backup just made
+        try:
+            shutil.rmtree(old)
+        except OSError as exc:  # e.g. a file in it is open; the new backup is fine, so try again next time
+            print(f"backup warning: could not delete old backup {old.name} ({exc})", file=sys.stderr)
+
+
+def run_backup(
+    dest_root: Path | None = None,
+    now: datetime | None = None,
+    *,
+    config: AppConfig | None = None,
+    root: Path = REPO_ROOT,
+) -> Path:
+    """Make one backup, delete those beyond ``[backup] keep``, and return the new folder.
+
+    ``root`` is where ``memory/``, ``history/`` and ``config.toml`` are. Raises if the backup could not be
+    made; nothing is left behind then.
+    """
+    config = config if config is not None else load_config(root / DEFAULT_CONFIG_PATH)
+    dest_root = Path(dest_root) if dest_root is not None else backup_dir(config, root)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    name = (now or _utc_now()).strftime(NAME_FORMAT)
+    final = dest_root / name
+    if final.exists():
+        raise BackupError(f"backup {name} already exists")
+
+    tmp_dir = dest_root / f".tmp-{name}"
+    tmp_dir.mkdir()  # outside the try: if it exists, another process is building it
+    try:
+        _build(tmp_dir, config, root)
+        os.replace(tmp_dir, final)
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    _rotate(dest_root, config.backup.keep)
+    return final
+
+
+def log_backup(path: Path, log_path: Path, now: datetime | None = None) -> int:
+    """Append ``ts``, ``path`` and ``size_bytes`` to ``log_path`` as one JSON line; returns the size."""
+    size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+    entry = {"ts": (now or _utc_now()).isoformat(), "path": str(path), "size_bytes": size}
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+    return size
