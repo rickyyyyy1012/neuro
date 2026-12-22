@@ -1,4 +1,8 @@
-"""Terminal -> orb launcher: start the orb server, wait for ORB_READY, start Electron.
+"""Terminal -> orb launcher: start the companion service if needed, then Electron.
+
+If the always-on service is already running, ``OrbSession(attach=(port, token))`` only starts
+Electron against it: no second server, no second link, and closing the orb leaves the service
+alone. Otherwise the session spawns its own server, waits for ORB_READY, and stops it on exit.
 
 Usage::
 
@@ -165,6 +169,7 @@ class OrbSession:
         spawn: Spawn | None = None,
         electron_path: Path | None = None,
         electron_args: tuple[str, ...] = (),
+        attach: tuple[int, str] | None = None,
         link_factory: LinkFactory | None = open_orb_link,
     ) -> None:
         self.project_root = Path(project_root)
@@ -174,6 +179,7 @@ class OrbSession:
         self._spawn = spawn
         self._electron_path = electron_path
         self.electron_args = electron_args
+        self._attach = attach  # (port, token) of a service that is already running
         self._link_factory = link_factory
         self.link: Any | None = None
         self.link_error: str | None = None
@@ -190,30 +196,11 @@ class OrbSession:
     # ------------------------------------------------------------- startup
 
     async def __aenter__(self) -> Any:
+        if self._attach is not None:
+            self.port, self.token = self._attach
+        else:
+            await self._start_server()
         spawn = self._spawn_fn()
-        # Watchdog: the server gets a stdin pipe we never write to. If this terminal dies hard,
-        # the OS closes our end, the server sees EOF and exits (--parent-pipe); Electron then
-        # loses its WebSocket and quits on its own (ws_client.js give-up timer).
-        self.server = await spawn(
-            sys.executable,
-            "-m",
-            "core.orb_server",
-            "--parent-pipe",
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=str(self.project_root),
-        )
-        self._drains.append(asyncio.create_task(self._drain(self.server.stderr, self._stderr_tail)))
-        try:
-            self.port, self.token = await asyncio.wait_for(self._read_ready(), self.ready_timeout)
-        except (asyncio.TimeoutError, OrbLaunchError) as exc:
-            await self._stop_all()
-            reason = "did not report ORB_READY in time" if isinstance(exc, asyncio.TimeoutError) else str(exc)
-            raise OrbLaunchError(f"orb server {reason}.\n{self.stderr_text()}".rstrip()) from None
-        # Keep reading stdout so the server never blocks on a full pipe.
-        self._drains.append(asyncio.create_task(self._drain(self.server.stdout, None)))
-
         env = dict(os.environ, ORB_PORT=str(self.port), ORB_TOKEN=self.token)
         try:
             binary = self._electron_path or electron_binary(self.orb_dir)
@@ -230,8 +217,32 @@ class OrbSession:
         except (OSError, OrbLaunchError) as exc:
             await self._stop_all()
             raise OrbLaunchError(f"could not start Electron: {exc}") from None
-        await self._open_link()
+        if self._attach is None:
+            await self._open_link()
         return self.electron
+
+    async def _start_server(self) -> None:
+        # No parent watchdog: if this terminal dies hard, the server lives on until the orb is
+        # closed too, then exits by itself (--shutdown-on-last-client).
+        self.server = await self._spawn_fn()(
+            sys.executable,
+            "-m",
+            "core.companion_service",
+            "--shutdown-on-last-client",
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(self.project_root),
+        )
+        self._drains.append(asyncio.create_task(self._drain(self.server.stderr, self._stderr_tail)))
+        try:
+            self.port, self.token = await asyncio.wait_for(self._read_ready(), self.ready_timeout)
+        except (asyncio.TimeoutError, OrbLaunchError) as exc:
+            await self._stop_all()
+            reason = "did not report ORB_READY in time" if isinstance(exc, asyncio.TimeoutError) else str(exc)
+            raise OrbLaunchError(f"companion service {reason}.\n{self.stderr_text()}".rstrip()) from None
+        # Keep reading stdout so the server never blocks on a full pipe.
+        self._drains.append(asyncio.create_task(self._drain(self.server.stdout, None)))
 
     async def _open_link(self) -> None:
         """Unified chat: the terminal's own WebSocket to the server (fail-soft)."""

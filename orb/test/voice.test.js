@@ -56,6 +56,22 @@ test("display both: voice, screenshot and proactive show a bubble and speak", ()
   assert.deepEqual(p, { bubble: "psst", kind: "proactive", pulse: true, speak: true });
 });
 
+test("display all: screenshot, proactive and Discord turns show a bubble and speak", () => {
+  for (const source of ["screenshot", "discord"]) {
+    const v = Messages.present(reply({ input_source: source, display: "all", speak: true }));
+    assert.deepEqual(v, { bubble: "hello", kind: "", pulse: false, speak: true });
+  }
+  const p = Messages.present({ type: "proactive", id: "p1", reply: "psst", source: "proactive",
+    input_source: "proactive", display: "all", speak: true });
+  assert.deepEqual(p, { bubble: "psst", kind: "proactive", pulse: true, speak: true });
+});
+
+test("router: a Discord user_message is not shown in the orb and does not touch busy", () => {
+  const { deps: d, calls } = deps();
+  Ws.routeMessage({ type: "user_message", text: "hi", source: "discord", request_id: "d1" }, d);
+  assert.deepEqual(calls, []);
+});
+
 test("speak false is never spoken; missing display/speak keep the old behaviour", () => {
   assert.equal(Messages.isSpoken(reply({ display: "both", speak: false })), false);
   assert.deepEqual(Messages.present(reply()), { bubble: "hello", kind: "", pulse: false, speak: true });

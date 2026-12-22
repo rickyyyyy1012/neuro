@@ -1,19 +1,26 @@
-"""Local companion service (aiohttp), bound to 127.0.0.1 only.
+"""Always-on local companion service (aiohttp), bound to loopback only.
+
+One process owns the brain, history writes, TTS, STT and the proactive scheduler; the terminal,
+the desktop orb and the Discord bot are WebSocket clients. It runs until Ctrl+C.
 
 Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 ``Authorization: Bearer <token>``):
 
 - ``GET  /health``                    -> ``{"ok": true}`` (no token)
 - ``GET  /ws?token=...``              -> WebSocket (see "WS messages"). Bad token -> 401 before upgrade.
-                                         ``&client=terminal`` marks the terminal's link (Phase 5):
-                                         it chats like the renderer but is never asked for screenshots.
+                                         ``&client=terminal|orb|discord|other`` tags the client. No
+                                         tag = the orb renderer (it does not tag itself); an unknown
+                                         tag = ``other``, which behaves like a terminal.
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id; 404 if unknown.
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
-- ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood"}``.
+- ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model"}``.
+- ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
+- ``GET  /history/{chat_id}/messages?token=...`` -> ``[{"ts", "role", "content"}]``; 404 if unknown.
 
-WS messages, renderer -> server:
+WS messages, client -> server:
 
-- ``{"type": "chat", "text", "image_b64"?, "image_mime"?, "chat_id"?, "request_id"?}``
+- ``{"type": "chat", "text", "image_b64"?, "image_mime"?, "chat_id"?, "request_id"?, "source"?}``
+  (``source`` is only honoured from ``other`` clients; the tag decides for the rest)
 - ``{"type": "activity", "last_interaction_ms", "cursor_speed", "orb_hovered"}`` every few seconds;
   ``last_interaction_ms`` is how long ago (ms) the user last moved the cursor or used the orb.
 - ``{"type": "screenshot", "id", "ok", "image_b64"?, "image_mime"?}`` answering ``request_screenshot``.
@@ -21,7 +28,7 @@ WS messages, renderer -> server:
 - ``{"type": "playback_started" | "playback_ended", "id"}`` around TTS playback (echo guard).
 - ``{"type": "active_chat", "chat_id"}`` from the terminal link: the chat voice turns go to.
 
-WS messages, server -> renderer:
+WS messages, server -> client:
 
 - ``{"type": "reply", "id", "reply", "emotion", "sfx", "mood", "source": "chat",
   "request_id", "user_text", "has_image", "input_source", "display", "speak"}`` (broadcast to
@@ -30,11 +37,15 @@ WS messages, server -> renderer:
 - ``{"type": "proactive", "id", "reply", "emotion", "sfx", "mood", "source": "proactive",
   "input_source", "display", "speak"}`` (broadcast)
 - ``{"type": "voice_transcript", "text", "input_source": "voice"}`` (broadcast before a voice reply)
+- ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image"}`` before the
+  reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only
 - ``{"type": "orb_state", "state": "listening" | "hearing" | "thinking" | "speaking" | "idle"}``
 - ``{"type": "idle", "state": "awake" | "sleepy" | "asleep"}`` (broadcast on change)
 - ``{"type": "request_screenshot", "id"}`` (only when ``[idle] screen_checkin = true``)
 - ``{"type": "settings", "theme", "muted"}``
-- ``{"type": "error", "error", "request_id"?}`` (to the sender only)
+- ``{"type": "error", "error", "detail"?, "request_id"?}`` (to the sender only; a failed voice turn
+  has no sender, so its error is broadcast with ``"input_source": "voice"``). ``detail`` is our own
+  Gemini error text, e.g. the invalid-JSON snippet.
 
 Proactive scheduler: every ``[idle] scheduler_interval_s`` the server ticks the IdleController
 and, unless a chat is in flight, the orb is hovered/in use, or the last orb chat was less than
@@ -42,9 +53,11 @@ and, unless a chat is in flight, the orb is hovered/in use, or the last orb chat
 (that call enforces not-asleep, cooldown, the per-hour cap and the daily-quota reserve).
 
 Reply routing (every reply/proactive payload): ``input_source`` is ``terminal`` (typed in the
-terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button) or ``proactive``;
-``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble) and ``both``
-otherwise; ``speak`` is always true (the orb plays TTS unless muted).
+terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button), ``proactive`` or
+``discord``; ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
+``both`` (terminal + orb) for voice, and ``all`` (terminal + orb + Discord) otherwise; ``speak``
+is always true (the orb plays TTS unless muted). The Discord bot also mirrors terminal-typed
+turns unless ``[discord] mirror_terminal = false``.
 
 Voice (``[stt]``, sidecar in ``core/stt_sidecar.py``): ready -> listening, speech_start ->
 hearing, transcript -> thinking (a voice turn; ignored while a chat is in flight), reply ->
@@ -53,14 +66,19 @@ paused while the renderer reports playback, and resumes ``[stt] resume_delay_ms`
 ``playback_ended``, or right away if playback has not started within
 ``PLAYBACK_START_TIMEOUT_S`` (the clock is held while ``/tts`` is synthesizing that reply).
 
-Orphan watchdog: once a client has connected, the server sets ``orphaned`` when no client has
-been connected for ``[companion] orphan_timeout_s``. With ``--parent-pipe`` it also sets it when
-its stdin hits EOF (the terminal that launched it died). ``python -m core.orb_server`` exits then.
+Lifetime: the service runs until SIGINT. With ``--shutdown-on-last-client`` (how F6 starts it when
+no service is running) or ``[service] shutdown_on_last_client = true`` / ``persistent = false`` it
+sets ``orphaned`` and exits once no client has been connected for ``[companion] orphan_timeout_s``.
+
+In always-on mode the microphone is only open while an orb is connected: the STT sidecar starts
+with the first orb client and stops ``ORB_GONE_GRACE_S`` after the last one leaves.
 
 ``/tts`` and ``/status`` send ``Access-Control-Allow-Origin: *`` so the Electron page
 (a ``file://`` origin) can ``fetch`` them; the token still gates every response.
 
-Run with ``python -m core.orb_server [--port N] [--fake] [--parent-pipe] [--config PATH]``.
+Run with ``python -m core.companion_service [--port N] [--fake] [--shutdown-on-last-client]
+[--service-file PATH] [--config PATH]``. The port and token are also written to
+``<memory_dir>/service.json`` (gitignored) so local clients can find it; see ``core/service_link.py``.
 Once listening it prints exactly one machine-parseable line to stdout and flushes::
 
     ORB_READY port=<PORT> token=<TOKEN>
@@ -79,10 +97,8 @@ import argparse
 from collections.abc import Callable
 import hmac
 import json
-import os
 import secrets
 import sys
-import threading
 import time
 from typing import Any, Protocol
 import uuid
@@ -92,8 +108,10 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from core.config import AppConfig
+from core.history import ChatHistory
 
 HOST = "127.0.0.1"
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 MAX_REPLIES = 64
 MAX_IMAGE_BYTES = 6 * 1024 * 1024
 ALLOWED_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp"}
@@ -106,7 +124,11 @@ SCREENSHOT_TIMEOUT_S = 10.0
 WATCHDOG_POLL_S = 1.0
 PLAYBACK_START_TIMEOUT_S = 2.0
 ORB_STATES = ("listening", "hearing", "thinking", "speaking", "idle")
-INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive")
+INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive", "discord")
+DISPLAY = {"terminal": "terminal", "voice": "both", "screenshot": "all", "proactive": "all", "discord": "all"}
+CLIENT_KINDS = ("terminal", "orb", "discord", "other")
+SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", "discord")
+ORB_GONE_GRACE_S = 3.0  # an orb that reconnects within this keeps the mic and playback state
 
 
 def ready_line(port: int, token: str) -> str:
@@ -144,9 +166,16 @@ class Stt(Protocol):
 
 
 def routing(input_source: str) -> dict[str, Any]:
-    """Reply visibility: terminal-typed turns stay in the terminal (the orb only speaks them)."""
+    """Where a reply is shown (``DISPLAY``). Terminal-typed turns get no orb bubble, only speech."""
     source = input_source if input_source in INPUT_SOURCES else "terminal"
-    return {"input_source": source, "display": "terminal" if source == "terminal" else "both", "speak": True}
+    return {"input_source": source, "display": DISPLAY[source], "speak": True}
+
+
+def client_kind(tag: str | None) -> str:
+    """``?client=`` -> a client kind. The orb renderer does not tag itself, so no tag means orb."""
+    if not tag:
+        return "orb"
+    return tag if tag in CLIENT_KINDS else "other"
 
 
 def _short_error(exc: BaseException) -> str:
@@ -179,7 +208,7 @@ def _num(value: Any, default: float = 0.0) -> float:
     return out if out == out and out not in (float("inf"), float("-inf")) else default
 
 
-class OrbServer:
+class CompanionService:
     def __init__(
         self,
         config: AppConfig,
@@ -196,6 +225,10 @@ class OrbServer:
         screenshot_timeout_s: float = SCREENSHOT_TIMEOUT_S,
         stt: Stt | None = None,
         playback_start_timeout_s: float = PLAYBACK_START_TIMEOUT_S,
+        history: ChatHistory | None = None,
+        shutdown_on_last_client: bool = False,
+        stt_on_demand: bool = False,
+        orb_gone_grace_s: float = ORB_GONE_GRACE_S,
     ) -> None:
         self.config = config
         self.brain = brain
@@ -212,7 +245,8 @@ class OrbServer:
         self._replies: OrderedDict[str, str] = OrderedDict()
         self._audio: OrderedDict[str, bytes] = OrderedDict()
         self._sockets: set[web.WebSocketResponse] = set()
-        self._terminal_sockets: set[web.WebSocketResponse] = set()  # Phase 5 terminal links
+        self._kinds: dict[web.WebSocketResponse, str] = {}  # socket -> CLIENT_KINDS entry
+        self.history = history if history is not None else ChatHistory()  # read-only here
         self._runner: web.AppRunner | None = None
         self._tasks: list[asyncio.Task[Any]] = []
         self.port: int | None = None
@@ -223,12 +257,18 @@ class OrbServer:
         self._last_chat_at: float | None = None
         self._idle_state: str | None = None
         self._pending_shots: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        # orphan watchdog
+        # last-client watchdog (F6-spawned servers only)
+        self.shutdown_on_last_client = shutdown_on_last_client
         self.orphaned = asyncio.Event()
         self._ever_connected = False
         self._empty_since: float | None = None
         # voice (STT sidecar) + orb state + echo guard
         self.stt = stt
+        self.stt_on_demand = stt_on_demand  # always-on mode: mic only while an orb is connected
+        self.orb_gone_grace_s = orb_gone_grace_s
+        self._orb_lock = asyncio.Lock()
+        self._orb_tasks: set[asyncio.Task[None]] = set()
+        self._stopping = False
         self.playback_start_timeout_s = playback_start_timeout_s
         self._stt_ready = False
         self.orb_state = "idle"
@@ -246,43 +286,53 @@ class OrbServer:
         app.on_response_prepare.append(self._cors)
         app.router.add_get("/health", self.health)
         app.router.add_get("/status", self.status)
+        app.router.add_get("/history/list", self.history_list)
+        app.router.add_get("/history/{chat_id}/messages", self.history_messages)
         app.router.add_get("/ws", self.ws)
         app.router.add_get("/tts/{id}", self.tts_audio)
         app.router.add_post("/proactive/test", self.proactive_test)
         return app
 
     async def start(self, port: int | None = None, *, background: bool = True) -> int:
-        """Bind to 127.0.0.1 (port 0 = ephemeral) and return the bound port.
+        """Bind to ``[service] host`` (port 0 = ephemeral) and return the bound port.
 
-        ``background`` starts the proactive scheduler (when ``idle`` is set) and the orphan
-        watchdog loops; tests drive ``scheduler_tick`` / ``watchdog_check`` directly instead.
+        ``background`` starts the proactive scheduler (when ``idle`` is set) and, with
+        ``shutdown_on_last_client``, the last-client watchdog; tests drive ``scheduler_tick`` / ``watchdog_check`` directly instead.
         """
+        host = self.config.service.host
+        if host not in LOOPBACK_HOSTS:
+            raise ValueError(f"[service] host must be one of {', '.join(LOOPBACK_HOSTS)}, not {host!r}")
         self._runner = web.AppRunner(self.make_app())
         await self._runner.setup()
-        site = web.TCPSite(self._runner, HOST, self.config.companion.port if port is None else port)
+        site = web.TCPSite(self._runner, host, self.config.service.port if port is None else port)
         await site.start()
         server = site._server  # noqa: SLF001
         self.port = server.sockets[0].getsockname()[1] if server and server.sockets else port
-        if self.stt is not None:
+        if self.stt is not None and not self.stt_on_demand:
             await self.stt.start(self.on_stt_event)
         if background:
             if self.idle is not None and self.quota is not None:
                 self._tasks.append(asyncio.create_task(self._scheduler_loop()))
-            if self.config.companion.orphan_timeout_s > 0:
+            if self.shutdown_on_last_client and self.config.companion.orphan_timeout_s > 0:
                 self._tasks.append(asyncio.create_task(self._watchdog_loop()))
         return int(self.port or 0)
 
     async def stop(self) -> None:
+        self._stopping = True
         self._cancel_playback_timer()
         for task in [self._resume_task, *self._voice_tasks]:
             if task is not None:
                 task.cancel()
         self._resume_task = None
+        orb_tasks = list(self._orb_tasks)
+        for task in orb_tasks:
+            task.cancel()
+        await asyncio.gather(*orb_tasks, return_exceptions=True)
         if self.stt is not None:
             try:
                 await self.stt.stop()
             except Exception as exc:  # noqa: BLE001 - shutdown must finish
-                print(f"orb server: STT stop failed ({_short_error(exc)})", file=sys.stderr)
+                print(f"companion service: STT stop failed ({_short_error(exc)})", file=sys.stderr)
         tasks, self._tasks = self._tasks, []
         for task in tasks:
             task.cancel()
@@ -326,9 +376,10 @@ class OrbServer:
         event.update(routing(input_source))
         return event
 
-    async def _broadcast(self, event: dict[str, Any]) -> None:
+    async def _broadcast(self, event: dict[str, Any], *, only: str | None = None) -> None:
+        """Send to every client, or just to clients of kind ``only``."""
         for ws in list(self._sockets):
-            if not ws.closed:
+            if not ws.closed and (only is None or self._kinds.get(ws) == only):
                 try:
                     await ws.send_json(event)
                 except (ConnectionError, RuntimeError):
@@ -352,6 +403,7 @@ class OrbServer:
             "daily_limit": limit,
             "remaining": max(0, limit - ok_count),
             "mood": MoodState.load(Path(self.config.paths.memory_dir) / "mood.json").to_dict(),
+            "model": self.config.model.default,
         }
 
     async def status(self, request: web.Request) -> web.Response:
@@ -362,6 +414,31 @@ class OrbServer:
         except Exception as exc:  # noqa: BLE001
             return web.json_response({"error": _short_error(exc)}, status=500)
 
+    # ``history`` files are read inline, not in a thread: on Windows an open reader would make a
+    # concurrent rename of the same file (ChatHistory.set_title) fail and lose the brain's write.
+    async def history_list(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        return web.json_response(
+            [
+                {
+                    "chat_id": chat.id,
+                    "title": chat.title,
+                    "updated_at": chat.updated_at.isoformat(),
+                    "message_count": chat.message_count,
+                }
+                for chat in self.history.list_chats()
+            ]
+        )
+
+    async def history_messages(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        chat_id = request.match_info["chat_id"]
+        if not self.history.exists(chat_id):  # also rejects ids that are not chat ids
+            return web.json_response({"error": "not_found"}, status=404)
+        return web.json_response(self.history.load_entries(chat_id))
+
     async def health(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True})
 
@@ -371,8 +448,9 @@ class OrbServer:
         ws = web.WebSocketResponse(max_msg_size=MAX_IMAGE_BYTES * 2)
         await ws.prepare(request)
         self._sockets.add(ws)
-        if request.query.get("client") == "terminal":
-            self._terminal_sockets.add(ws)
+        self._kinds[ws] = kind_tag = client_kind(request.query.get("client"))
+        if kind_tag == "orb":
+            self._orb_presence_changed()
         self._ever_connected = True
         self._empty_since = None
         tasks: set[asyncio.Task[None]] = set()
@@ -425,7 +503,9 @@ class OrbServer:
                 await asyncio.sleep(0)  # let the task take the lock before the next message
         finally:
             self._sockets.discard(ws)
-            self._terminal_sockets.discard(ws)
+            self._kinds.pop(ws, None)
+            if kind_tag == "orb":
+                self._orb_presence_changed()
             if not self._sockets:
                 self._empty_since = self.clock()
         return ws
@@ -438,11 +518,12 @@ class OrbServer:
                 await ws.send_json(_error_event(str(exc), data))
                 return
             text = str(data.get("text") or "")
-            from_terminal = ws in self._terminal_sockets
-            input_source = "terminal" if from_terminal else "screenshot"  # the orb only sends screenshots
+            kind = self._kinds.get(ws, "other")
+            input_source = self._input_source(kind, data)
             chat_id = data.get("chat_id")
-            if from_terminal and chat_id:
+            if kind == "terminal" and chat_id:
                 self._active_chat_id = str(chat_id)
+            await self._announce_user_message(input_source, text, data, has_image=image is not None)
             try:
                 result = await self.brain.companion_turn(
                     text, chat_id=chat_id, image=image, input_source=input_source
@@ -458,10 +539,38 @@ class OrbServer:
             event["request_id"] = str(request_id) if request_id else None
             event["user_text"] = text
             event["has_image"] = image is not None
-            # Unified chat: every client gets every turn. ``display`` tells the orb whether
-            # to show a bubble (terminal-typed turns are only spoken there).
+            # Every client gets every turn; ``display`` tells each one whether to show it.
             await self._broadcast(event)
         await self.after_reply(event)
+
+    @staticmethod
+    def _input_source(kind: str, data: dict[str, Any]) -> str:
+        if kind == "orb":
+            return "screenshot"  # the orb only sends screenshots
+        if kind == "other" and data.get("source") in SELF_DECLARED_SOURCES:
+            return str(data["source"])
+        return "discord" if kind == "discord" else "terminal"
+
+    async def _announce_user_message(
+        self, input_source: str, text: str, data: dict[str, Any], *, has_image: bool
+    ) -> None:
+        """Show a typed message to the clients that did not see it being typed.
+
+        Terminals get terminal-typed text from the reply's ``user_text``, so only Discord needs
+        the event for those. The sender recognises its own by ``request_id``.
+        """
+        if input_source not in ("terminal", "discord"):
+            return
+        request_id, chat_id = data.get("request_id"), data.get("chat_id")
+        event = {
+            "type": "user_message",
+            "text": text,
+            "source": input_source,
+            "chat_id": str(chat_id) if chat_id else None,
+            "request_id": str(request_id) if request_id else None,
+            "has_image": has_image,
+        }
+        await self._broadcast(event, only="discord" if input_source == "terminal" else None)
 
     def _decode_image(self, data: dict[str, Any]) -> tuple[bytes, str] | None:
         b64 = data.get("image_b64")
@@ -549,8 +658,39 @@ class OrbServer:
         self.orb_state = state
         await self._broadcast({"type": "orb_state", "state": state})
 
+    def _orb_sockets(self) -> list[web.WebSocketResponse]:
+        return [ws for ws in self._sockets if not ws.closed and self._kinds.get(ws) == "orb"]
+
     def _renderer_connected(self) -> bool:
-        return any(not ws.closed for ws in self._sockets if ws not in self._terminal_sockets)
+        return bool(self._orb_sockets())
+
+    def _orb_presence_changed(self) -> None:
+        """Always-on mode: an orb connected or left; start or release what only it needs."""
+        if not self.stt_on_demand or self._stopping:
+            return
+        delay = 0.0 if self._renderer_connected() else self.orb_gone_grace_s
+        task = asyncio.create_task(self._sync_with_orb(delay))
+        self._orb_tasks.add(task)
+        task.add_done_callback(self._orb_tasks.discard)
+
+    async def _sync_with_orb(self, delay: float) -> None:
+        if delay:
+            await asyncio.sleep(delay)
+        async with self._orb_lock:
+            if self._renderer_connected():
+                if self.stt is not None and not self.stt.running:
+                    self.stt.paused = False
+                    await self.stt.start(self.on_stt_event)
+                return
+            # No orb left: nothing will report playback_ended or orb_hovered any more.
+            self._hovered = False
+            if self.stt is not None and self.stt.running:
+                await self.stt.stop()
+            self._stt_ready = False
+            if self._resume_task is not None:
+                self._resume_task.cancel()
+                self._resume_task = None
+            await self._end_speaking()
 
     async def on_stt_event(self, event: dict[str, Any]) -> None:
         """Called by the STT sidecar's reader for every stdout event (and ``exited``)."""
@@ -575,7 +715,7 @@ class OrbServer:
             task.add_done_callback(self._voice_tasks.discard)
             await asyncio.sleep(0)  # let it take the busy lock before the next event
         elif kind == "error":
-            print(f"orb server: STT error ({event.get('error')})", file=sys.stderr)
+            print(f"companion service: STT error ({event.get('error')})", file=sys.stderr)
         elif kind == "exited":
             self._stt_ready = False
             if self.orb_state in ("listening", "hearing"):
@@ -584,7 +724,7 @@ class OrbServer:
     async def voice_turn(self, text: str) -> dict[str, Any] | None:
         """One spoken turn into the active chat. Returns the broadcast reply, or None."""
         if self._busy.locked():
-            print("orb server: ignoring a voice transcript while a chat is in flight", file=sys.stderr)
+            print("companion service: ignoring a voice transcript while a chat is in flight", file=sys.stderr)
             if self.orb_state == "hearing":
                 await self.set_orb_state(self._rest_state())
             return None
@@ -640,7 +780,7 @@ class OrbServer:
         async def expire() -> None:
             await asyncio.sleep(self.playback_start_timeout_s)
             if self._speaking_id == reply_id and not self._playback_started:
-                print("orb server: playback did not start, resuming the mic", file=sys.stderr)
+                print("companion service: playback did not start, resuming the mic", file=sys.stderr)
                 await self._end_speaking()
 
         self._playback_timer = asyncio.create_task(expire())
@@ -738,7 +878,7 @@ class OrbServer:
             try:
                 result = await self.brain.proactive_turn(seed_text, image=image)
             except Exception as exc:  # noqa: BLE001
-                print(f"orb server: proactive turn failed ({_short_error(exc)})", file=sys.stderr)
+                print(f"companion service: proactive turn failed ({_short_error(exc)})", file=sys.stderr)
                 return None
         event = self._event(result, "proactive", input_source="proactive")
         await self._broadcast(event)
@@ -752,7 +892,7 @@ class OrbServer:
             try:
                 await self.scheduler_tick()
             except Exception as exc:  # noqa: BLE001 - the loop must survive anything
-                print(f"orb server: scheduler error ({_short_error(exc)})", file=sys.stderr)
+                print(f"companion service: scheduler error ({_short_error(exc)})", file=sys.stderr)
 
     # ---------------------------------------------------------- screenshots
 
@@ -760,7 +900,7 @@ class OrbServer:
         """Ask a connected renderer for a screenshot (screen check-in opt-in only)."""
         if not self.config.idle.screen_checkin:
             return None
-        sockets = [ws for ws in self._sockets if not ws.closed and ws not in self._terminal_sockets]
+        sockets = self._orb_sockets()
         if not sockets:
             return None
         shot_id = uuid.uuid4().hex
@@ -829,84 +969,26 @@ class OrbServer:
             self.watchdog_check()
 
 
-PARENT_PIPE_POLL_S = 1.0
-
-
-def parent_pipe_closed(stream: Any) -> bool:
-    """True once the write end of ``stream`` (a pipe) is gone. Never blocks.
-
-    It must not leave a read pending: on Windows a thread blocked in a synchronous
-    ``ReadFile`` on stdin also blocks every ``CreateProcess`` that inherits the std
-    handles, so any ``subprocess`` call in the server (the embedding model's import
-    starts one) hung forever and orb chats never reached the model.
-    """
-    fd = stream.fileno()
-    if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-        import msvcrt
-
-        handle = msvcrt.get_osfhandle(fd)
-        available = wintypes.DWORD(0)
-        ok = ctypes.windll.kernel32.PeekNamedPipe(  # type: ignore[attr-defined]
-            wintypes.HANDLE(handle), None, 0, None, ctypes.byref(available), None
-        )
-        if not ok:
-            return True  # ERROR_BROKEN_PIPE: the launcher (terminal) is gone
-        if available.value:
-            os.read(fd, available.value)  # data is already there, so this does not block
-        return False
-    import select
-
-    readable, _w, _x = select.select([fd], [], [], 0)
-    return bool(readable) and os.read(fd, 4096) == b""
-
-
-def watch_parent_pipe(
-    stream: Any,
-    on_eof: Callable[[], None],
-    *,
-    closed: Callable[[Any], bool] = parent_pipe_closed,
-    poll_s: float = PARENT_PIPE_POLL_S,
-) -> threading.Thread:
-    """Call ``on_eof`` (from a daemon thread) once ``stream`` is closed by the other side.
-
-    The launcher gives the server a stdin pipe it never writes to. If the terminal dies,
-    the OS closes the write end and the server shuts down. The thread polls with
-    ``closed`` instead of blocking in ``read`` (see ``parent_pipe_closed``).
-    """
-
-    def run() -> None:
-        while True:
-            try:
-                if closed(stream):
-                    break
-            except (OSError, ValueError):
-                break
-            time.sleep(poll_s)
-        on_eof()
-
-    thread = threading.Thread(target=run, name="orb-parent-pipe", daemon=True)
-    thread.start()
-    return thread
-
-
 # ------------------------------------------------------------------- main
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="python -m core.orb_server")
-    parser.add_argument("--port", type=int, default=None, help="default: [companion] port; 0 = ephemeral")
+    parser = argparse.ArgumentParser(prog="python -m core.companion_service")
+    parser.add_argument("--port", type=int, default=None, help="default: [service] port; 0 = ephemeral")
     parser.add_argument("--fake", action="store_true", help="FakeBrain + FakeTTS, no model/TTS calls")
-    parser.add_argument("--parent-pipe", action="store_true", help="exit when stdin closes (launcher's pipe)")
+    parser.add_argument("--shutdown-on-last-client", action="store_true",
+                        help="exit once no client has been connected for a while (F6 without a running service)")
+    parser.add_argument("--service-file", default=None,
+                        help="where to publish port + token (default: <memory_dir>/service.json; none with --fake)")
     parser.add_argument("--config", default="config.toml", help="config.toml to read (and write [orb] to)")
     return parser.parse_args(argv)
 
 
-async def _serve(args: argparse.Namespace) -> None:  # pragma: no cover - exercised via subprocess test
+async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercised via subprocess test
     from core.config import load_config
     from core.idle import IdleController
     from core.quota import QuotaGuard
+    from core.service_link import remove_service_file, service_file, write_service_file
 
     config = load_config(args.config)
     memory_dir = Path(config.paths.memory_dir)
@@ -939,19 +1021,34 @@ async def _serve(args: argparse.Namespace) -> None:  # pragma: no cover - exerci
         from core.stt_sidecar import SttSidecar
 
         stt = SttSidecar(config)
-    server = OrbServer(
-        config, brain, tts, seed_source=seed, idle=idle, quota=QuotaGuard(config), config_path=args.config, stt=stt
+    transient = (
+        args.shutdown_on_last_client or config.service.shutdown_on_last_client or not config.service.persistent
     )
-    port = await server.start(args.port)
-    if args.parent_pipe:
-        loop = asyncio.get_running_loop()
-        watch_parent_pipe(sys.stdin.buffer, lambda: loop.call_soon_threadsafe(server.orphaned.set))
-    print(f"orb server listening on http://{HOST}:{port} ({'fake' if args.fake else 'live'})", file=sys.stderr)
-    print(ready_line(port, server.token), flush=True)
+    server = CompanionService(
+        config, brain, tts, seed_source=seed, idle=idle, quota=QuotaGuard(config), config_path=args.config, stt=stt,
+        shutdown_on_last_client=transient, stt_on_demand=not transient,
+    )
+    info_path = Path(args.service_file) if args.service_file else None if args.fake else service_file(config)
     try:
+        try:
+            port = await server.start(args.port)
+        except OSError as exc:
+            wanted = config.service.port if args.port is None else args.port
+            print(f"companion service: cannot listen on port {wanted} ({_short_error(exc)}). "
+                  "Is it already running?", file=sys.stderr)
+            return 1
+        if info_path is not None:
+            write_service_file(info_path, port, server.token)
+        mode = "fake" if args.fake else "live"
+        life = "until its last client leaves" if transient else "until Ctrl+C"
+        print(f"companion service on http://{config.service.host}:{port} ({mode}), runs {life}", file=sys.stderr)
+        print(ready_line(port, server.token), flush=True)
         await server.orphaned.wait()
-        print("orb server: no client / parent gone, shutting down", file=sys.stderr)
+        print("companion service: no client left, shutting down", file=sys.stderr)
+        return 0
     finally:
+        if info_path is not None:
+            remove_service_file(info_path, server.token)
         await server.stop()
         for close in closers:
             result = close()
@@ -961,6 +1058,6 @@ async def _serve(args: argparse.Namespace) -> None:  # pragma: no cover - exerci
 
 if __name__ == "__main__":  # pragma: no cover
     try:
-        asyncio.run(_serve(_parse_args()))
+        sys.exit(asyncio.run(_serve(_parse_args())))
     except KeyboardInterrupt:
         sys.exit(0)

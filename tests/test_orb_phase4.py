@@ -1,7 +1,6 @@
-"""Phase 4: proactive scheduler, activity feed, screen check-in, orphan watchdog, orb settings.
+"""Phase 4: proactive scheduler, activity feed, screen check-in, last-client watchdog, orb settings.
 
-All offline: FakeBrain/FakeTTS, a fake clock, stub quota guards. No wall-clock waiting except
-the short subprocess test for the parent-pipe watchdog.
+All offline: FakeBrain/FakeTTS, a fake clock, stub quota guards. No wall-clock waiting.
 """
 
 from __future__ import annotations
@@ -9,12 +8,9 @@ from __future__ import annotations
 import asyncio
 import base64
 from datetime import datetime, timezone
-import io
 import json
 from pathlib import Path
 import random
-import subprocess
-import sys
 import tomllib
 
 import aiohttp
@@ -32,7 +28,7 @@ from core.config import (
 )
 from core.idle import SEEDS, IdleController
 from core.orb_fakes import FakeBrain, FakeTTS
-from core.orb_server import OrbServer, watch_parent_pipe
+from core.companion_service import CompanionService
 from core.quota import QuotaGuard
 from core.telemetry import log_request
 
@@ -86,7 +82,7 @@ async def _server(tmp_path: Path, *, quota=None, rng=None, brain=None, clock=Non
     cfg = _cfg(tmp_path, **idle)
     clock = clock or Clock()
     ctl = IdleController(cfg, state_path=tmp_path / "memory" / "idle_state.json", rng=rng or PickRng(), start=clock.t)
-    server = OrbServer(
+    server = CompanionService(
         cfg, brain or FakeBrain(), FakeTTS(), idle=ctl, quota=quota or StubQuota(), clock=clock,
         config_path=tmp_path / "config.toml", screenshot_timeout_s=2.0,
     )
@@ -118,7 +114,7 @@ async def test_scheduler_fires_proactive_with_distinct_event_shape(tmp_path: Pat
                 "type", "id", "reply", "emotion", "sfx", "mood", "source", "input_source", "display", "speak"
             }
             assert event["type"] == "proactive" and event["source"] == "proactive"
-            assert (event["input_source"], event["display"], event["speak"]) == ("proactive", "both", True)
+            assert (event["input_source"], event["display"], event["speak"]) == ("proactive", "all", True)
             assert (await _recv_type(ws, "idle"))["state"] == "awake"
             assert await _recv_type(ws, "proactive") == event
         assert brain.calls[0][0] == "proactive" and brain.calls[0][2] is None
@@ -363,7 +359,7 @@ async def test_screen_checkin_timeout_falls_back_to_text(tmp_path: Path) -> None
 async def test_server_watchdog_only_after_first_client(tmp_path: Path) -> None:
     cfg = AppConfig(companion=CompanionSection(orphan_timeout_s=30.0))
     clock = Clock()
-    server = OrbServer(cfg, FakeBrain(), FakeTTS(), clock=clock)
+    server = CompanionService(cfg, FakeBrain(), FakeTTS(), clock=clock)
     port = await server.start(port=0, background=False)
     base = f"http://127.0.0.1:{port}"
     try:
@@ -394,7 +390,7 @@ async def test_server_watchdog_only_after_first_client(tmp_path: Path) -> None:
 
 async def test_server_watchdog_loop_sets_orphaned(tmp_path: Path) -> None:
     cfg = AppConfig(companion=CompanionSection(orphan_timeout_s=0.2))
-    server = OrbServer(cfg, FakeBrain(), FakeTTS())
+    server = CompanionService(cfg, FakeBrain(), FakeTTS(), shutdown_on_last_client=True)
     port = await server.start(port=0)  # background loops on, real clock
     try:
         async with aiohttp.ClientSession() as s:
@@ -403,31 +399,6 @@ async def test_server_watchdog_loop_sets_orphaned(tmp_path: Path) -> None:
         await asyncio.wait_for(server.orphaned.wait(), 5)
     finally:
         await server.stop()
-
-
-def test_watch_parent_pipe_calls_back_on_eof() -> None:
-    called: list[bool] = []
-    checks = iter([False, False, True])
-    thread = watch_parent_pipe(io.BytesIO(), lambda: called.append(True), closed=lambda _s: next(checks), poll_s=0.01)
-    thread.join(5)
-    assert called == [True] and thread.daemon
-
-
-async def test_server_exits_when_parent_pipe_closes() -> None:
-    root = Path(__file__).resolve().parents[1]
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "core.orb_server", "--fake", "--port", "0", "--parent-pipe",
-        cwd=str(root), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
-    try:
-        line = (await asyncio.wait_for(proc.stdout.readline(), 20)).decode()
-        assert line.startswith("ORB_READY ")
-        proc.stdin.close()  # what the OS does when the terminal dies
-        assert await asyncio.wait_for(proc.wait(), 10) == 0
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
 
 
 # ----------------------------------------------------------------- settings
@@ -477,7 +448,7 @@ def test_repo_config_has_phase4_defaults() -> None:
 
 @pytest.mark.parametrize("theme", ["midnight", "mono", "amber"])
 def test_orb_themes_match_terminal_theme_names(theme: str) -> None:
-    from core.orb_server import ORB_THEMES
+    from core.companion_service import ORB_THEMES
     from ui.theme import THEME_NAMES
 
     assert theme in ORB_THEMES and theme in THEME_NAMES

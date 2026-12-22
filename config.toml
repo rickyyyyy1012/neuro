@@ -34,8 +34,21 @@ requests_log = "logs/requests.jsonl"
 enabled = true
 max_reply_chars = 300
 max_output_tokens = 1024
-port = 8765
+port = 8765 # unused since Phase 7a: the live setting is [service] port
 orphan_timeout_s = 30.0
+
+[service]
+host = "127.0.0.1"
+port = 8765
+persistent = true
+shutdown_on_last_client = false
+
+[discord]
+enabled = true
+guild_id = 0
+chat_channel_id = 0
+active_chat_id = "Companion"
+mirror_terminal = true
 
 [tts]
 model = "s3-pro-free"

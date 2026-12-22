@@ -1,4 +1,4 @@
-// Idle/activity feed: tells core/orb_server.py how recently the user did anything, so the
+// Idle/activity feed: tells core/companion_service.py how recently the user did anything, so the
 // server can drive IdleController (awake/sleepy/asleep) and hold back proactive turns while
 // the user is using the orb. One small WS message every INTERVAL_MS, nothing else.
 //

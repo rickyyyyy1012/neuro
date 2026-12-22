@@ -71,8 +71,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── brain.py           # companion single-call JSON turns
 │   ├── idle.py            # idle/sleep + proactive scheduler
 │   ├── tts.py             # Fish Audio TTS client
-│   ├── orb_server.py      # local 127.0.0.1 service for the orb (aiohttp)
-│   ├── orb_launcher.py    # OrbSession: server + Electron subprocesses (F6)
+│   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
+│   ├── service_link.py    # finds/joins the running service (memory/service.json)
+│   ├── orb_launcher.py    # OrbSession: Electron (+ server if none runs) (F6)
 │   ├── stt_sidecar.py     # spawns/reads the local STT sidecar (voice)
 │   └── orb_fakes.py       # FakeBrain / FakeTTS for offline checks
 ├── ui/
@@ -82,6 +83,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── theme.py           # themes + icon sets
 │   ├── widgets.py         # transcript entries + Rich renderers
 │   └── neuro.tcss         # the single stylesheet
+├── discord_bot/           # Discord text bot, a client of the service (see its README.md)
 ├── orb/                   # Electron companion window (Node; `npm test` in orb/)
 ├── assets/sfx/            # orb sound effects (Phase 2)
 ├── stt/                   # STT sidecar: own Python 3.12 venv (stt/setup.ps1), never the main env
@@ -104,6 +106,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ## Running the App & Tests
 
 - **Run the app**: `python -m app`
+- **Run the companion service** (optional, always-on): `python -m core.companion_service`. The terminal attaches
+  to it at startup ("Service: attached"); without it the terminal runs locally as before.
+- **Run the Discord bot**: `python -m discord_bot.bot` (needs the service; setup in `discord_bot/README.md`).
 - **Run tests**: `python -m pytest`
 - **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
 - **Keybindings**: `F6` pop out to the desktop orb (the terminal stays usable and chats through the orb server until the orb closes; F1/F4/new chat wait until then), `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
@@ -118,8 +123,12 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Companion orb**: see PLAN.md "Companion Orb" (Phases 1–4) and HANDOFF.md. Fish Audio key: `FISH_API_KEY`
   or keyring `("fish-audio", "api_key")`. TTS telemetry goes to `logs/tts_requests.jsonl` so it does not
   count against the Gemini quota. The orb server writes only the `[orb]` config section (`save_section`).
+- **Service clients**: `/ws?client=terminal|orb|discord|other`; no tag = the orb renderer. Reply `display` is
+  `terminal`, `both` (voice) or `all`. While attached, the service is the only writer of chat history.
+  Tests must never write `memory/service.json`: `--fake` does not, unless `--service-file` is given.
+- **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
 - **Voice (STT)**: `stt/stt_service.py` runs in `stt/.venv` (Python 3.12, RealtimeSTT + faster-whisper,
-  CPU int8). Never install RealtimeSTT into the main environment. The orb server spawns it while the orb is
+  CPU int8). Never install RealtimeSTT into the main environment. The service spawns it while the orb is
   open (`[stt]` config); missing venv = voice disabled, orb unaffected. Tests never open a mic.
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached
   option-list styles); use `ui.widgets.fade_in_backdrop`.

@@ -1,9 +1,8 @@
 """Regression: orb chat replies stopped arriving after Phase 4 (no bubble, no speech).
 
-Root cause: the --parent-pipe watchdog thread sat in a blocking stdin read. On Windows that
-also blocks every CreateProcess that inherits the std handles, so the first subprocess the
-live server started (the embedding model's import spawns one) hung forever and the chat
-never reached the model. These tests run the server the way core.orb_launcher does.
+Root cause then: a parent-pipe watchdog blocked in a stdin read, which on Windows hangs every
+CreateProcess. That watchdog is gone (Phase 7a). These tests still run the service as a real
+subprocess, the way core.orb_launcher does, and follow one chat to its reply and audio.
 """
 
 from __future__ import annotations
@@ -22,54 +21,17 @@ from core.orb_launcher import electron_binary, parse_ready_line
 
 ROOT = Path(__file__).resolve().parents[1]
 
-CHILD = r"""
-import subprocess, sys, threading
-sys.path.insert(0, sys.argv[1])
-from core.orb_server import watch_parent_pipe
-gone = threading.Event()
-watch_parent_pipe(sys.stdin.buffer, gone.set, poll_s=0.05)
-subprocess.run([sys.executable, "-c", "pass"], check=True)   # hung with the old blocking read
-print("subprocess ok", flush=True)
-print("eof" if gone.wait(10) else "no eof", flush=True)
-"""
-
-
 async def _spawn(*args: str, **kwargs):
     return await asyncio.create_subprocess_exec(
-        *args, cwd=str(ROOT), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
+        *args, cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
     )
 
 
-async def test_parent_pipe_watch_does_not_block_subprocesses() -> None:
-    proc = await _spawn(sys.executable, "-c", CHILD, str(ROOT))
-    try:
-        line = await asyncio.wait_for(proc.stdout.readline(), 20)
-        assert line.decode().strip() == "subprocess ok"
-        proc.stdin.close()  # the terminal goes away
-        line = await asyncio.wait_for(proc.stdout.readline(), 15)
-        assert line.decode().strip() == "eof"
-        assert await asyncio.wait_for(proc.wait(), 10) == 0
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
-
-
-def test_parent_pipe_closed_on_a_real_pipe() -> None:
-    from core.orb_server import parent_pipe_closed
-
-    r, w = os.pipe()
-    with os.fdopen(r, "rb", buffering=0) as reader:
-        assert parent_pipe_closed(reader) is False
-        os.write(w, b"stray")  # data is drained without blocking
-        assert parent_pipe_closed(reader) is False
-        os.close(w)
-        assert parent_pipe_closed(reader) is True
-
-
 async def _launcher_style_server():
-    """`python -m core.orb_server --parent-pipe --fake --port 0` with a stdin pipe, like the launcher."""
-    proc = await _spawn(sys.executable, "-m", "core.orb_server", "--parent-pipe", "--fake", "--port", "0")
+    """`--shutdown-on-last-client`, like the launcher, plus the offline flags."""
+    proc = await _spawn(
+        sys.executable, "-m", "core.companion_service", "--shutdown-on-last-client", "--fake", "--port", "0"
+    )
     raw = await asyncio.wait_for(proc.stdout.readline(), 30)
     parsed = parse_ready_line(raw.decode())
     assert parsed, raw
@@ -78,12 +40,8 @@ async def _launcher_style_server():
 
 async def _stop(proc) -> None:
     if proc.returncode is None:
-        proc.stdin.close()
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+        proc.terminate()
+        await asyncio.wait_for(proc.wait(), 10)
 
 
 async def test_ws_chat_gets_reply_and_tts_from_launcher_style_server() -> None:

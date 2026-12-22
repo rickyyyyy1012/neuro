@@ -144,13 +144,13 @@ async def test_5xx_twice_raises(tmp_path: Path) -> None:
 async def test_orb_voice_error_carries_snippet_detail() -> None:
     """The terminal shows the snippet: the server forwards our GeminiError message as detail."""
     from core.orb_fakes import FakeBrain, FakeTTS
-    from core.orb_server import OrbServer
+    from core.companion_service import CompanionService
 
     class Failing(FakeBrain):
         async def companion_turn(self, *a: Any, **k: Any) -> Any:
             raise GeminiError("Gemini returned a response that is not a JSON object: {\"reply\": \"cut")
 
-    server = OrbServer(AppConfig(), Failing(), FakeTTS())
+    server = CompanionService(AppConfig(), Failing(), FakeTTS())
     sent: list[dict[str, Any]] = []
 
     async def capture(event: dict[str, Any]) -> None:

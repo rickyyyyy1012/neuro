@@ -24,7 +24,7 @@ import pytest
 
 from core.config import AppConfig, OrbSection, SttSection, load_config
 from core.orb_fakes import FakeBrain, FakeTTS
-from core.orb_server import OrbServer, routing
+from core.companion_service import CompanionService, routing
 from core.stt_sidecar import SttSidecar, parse_event, sidecar_command
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -523,15 +523,17 @@ class FakeStt:
 
 def test_routing_rules() -> None:
     assert routing("terminal") == {"input_source": "terminal", "display": "terminal", "speak": True}
-    for source in ("voice", "screenshot", "proactive"):
-        assert routing(source) == {"input_source": source, "display": "both", "speak": True}
+    assert routing("voice") == {"input_source": "voice", "display": "both", "speak": True}
+    for source in ("screenshot", "proactive", "discord"):
+        assert routing(source) == {"input_source": source, "display": "all", "speak": True}
+    assert routing("nonsense")["input_source"] == "terminal"
 
 
-async def _server(**kw: Any) -> tuple[OrbServer, str, FakeStt, FakeBrain]:
+async def _server(**kw: Any) -> tuple[CompanionService, str, FakeStt, FakeBrain]:
     stt = kw.pop("stt", FakeStt())
     brain = kw.pop("brain", FakeBrain())
     config = kw.pop("config", AppConfig())
-    server = OrbServer(config, brain, kw.pop("tts", FakeTTS()), stt=stt, **kw)
+    server = CompanionService(config, brain, kw.pop("tts", FakeTTS()), stt=stt, **kw)
     port = await server.start(port=0, background=False)
     return server, f"http://127.0.0.1:{port}", stt, brain
 
