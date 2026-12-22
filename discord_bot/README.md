@@ -144,7 +144,8 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 | Terminal | `**ricky (terminal)** — text`, reply | reply | spoken only |
 | Orb screenshot | reply | `[screenshot] text`, reply | bubble, spoken |
 | Proactive | message | message | bubble, spoken |
-| Voice | nothing | `[voice] text`, reply | bubble, spoken |
+| Voice (orb microphone) | nothing | `[voice] text`, reply | bubble, spoken |
+| Voice (Discord call) | `**ricky (voice):** text`, reply | `[discord voice] ricky: text`, reply | bubble; spoken in the call |
 
 - `owner_name` is the name on mirrored terminal messages. The bot account posts them.
 - Discord's **Reply** feature works: the companion is told which message you answered (up to 300
@@ -162,10 +163,9 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 - One image per message is sent to the model (png, jpg or webp, up to 5 MB). Other files become
   `[attachment: name]`.
 
-## Voice (Phase 7b)
+## Voice
 
-The bot can join a voice channel and speak Neuro's replies there. It joins deafened and never listens to the
-call. To talk to it, type in Discord, or speak to the orb's microphone while the orb is open.
+The bot can join a voice channel, speak Neuro's replies there, and listen to you (see Talking to Neuro in a call).
 
 1. **Install ffmpeg**, then open a new terminal so that it is on `PATH`:
 
@@ -201,6 +201,34 @@ Good to know:
 - With the orb open, its microphone stays on while the bot speaks. **Use headphones**, or Neuro can hear
   itself through your speakers and answer.
 
+### Talking to Neuro in a call
+
+After `/join`, just talk. A pause of 0.6 seconds ends a sentence; it is transcribed on this PC (faster-whisper
+`base.en`), posted as `**ricky (voice):** text`, and answered in the call. Say one of the
+`screen_trigger_phrases` and Neuro looks at your screen (owner only, as in text).
+
+Settings under `[discord]`; restart the bot after a change:
+
+- `voice_listen`: whom it listens to.
+  - `"owner"` (default): only you, so `owner_user_id` must be set. Nobody else's audio is even decoded.
+  - `"everyone"`: anyone, but only sentences with the wake word. Everyone's speech is then transcribed on this PC
+    to look for it, so tell the people in the call. Without a `voice_wake_word` this counts as `"off"`.
+  - `"off"`: nobody. The bot joins deafened.
+- `voice_wake_word`: if set, a sentence must contain it (upper and lower case do not matter), yours too.
+- `voice_chat_id`: the chat that speech goes to. Transcripts and answers are posted in that chat's channel.
+- `log_voice_transcripts = false` does not post what was said.
+
+Limits:
+
+- You cannot interrupt: while Neuro is speaking, and 0.2 seconds after, it hears nothing.
+- **Do not use the orb's microphone at the same time.** Both would hear you, and one of the two gets "Still
+  answering". Close the orb, or set `voice_listen = "off"`.
+- Something you say while the last answer is still being written gets "Still answering" too.
+- English only. Speech longer than 15 seconds is cut into parts. The first sentence takes a few seconds longer,
+  because the model is loaded then.
+- It works only with the exact discord.py and davey versions in `requirements.txt`: Discord calls are end-to-end
+  encrypted, and the bot reads a private part of discord.py to decrypt them. With other versions it does not listen.
+
 ## Commands
 
 They work in every mapped channel.
@@ -225,4 +253,6 @@ They work in every mapped channel.
 | `slash commands not registered` | check `guild_id`, and invite again with `applications.commands` |
 | `companion service not reachable` | start `python -m core.companion_service` first |
 | none, but the bot lights up green in the call and you hear nothing | wrong discord.py/davey pair: start the bot with `discord_bot\.venv\Scripts\python`, and install only the pinned versions |
+| `not listening in calls: ...` | the log line says what is missing, usually `owner_user_id` or a package |
+| `stopped listening` | `/leave`, then `/join` |
 | `ffmpeg not found or not runnable` | install ffmpeg (see Voice), then restart the bot from a new terminal |

@@ -48,7 +48,8 @@ WS messages, server -> client:
 - ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?,
   "speaker"?}``
   before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only.
-  ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages
+  ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages, and
+  ``discord-voice`` for something said in a Discord call
 - ``{"type": "orb_state", "state": "listening" | "hearing" | "thinking" | "speaking" | "idle"}``
 - ``{"type": "idle", "state": "awake" | "sleepy" | "asleep"}`` (broadcast on change)
 - ``{"type": "request_screenshot", "id"}`` (only when ``[idle] screen_checkin = true``)
@@ -64,7 +65,7 @@ and, unless a chat is in flight, the orb is hovered/in use, or the last orb chat
 
 Reply routing (every reply/proactive payload): ``input_source`` is ``terminal`` (typed in the
 terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button), ``proactive``,
-``discord`` or ``discord-reaction``; ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
+``discord``, ``discord-reaction`` or ``discord-voice`` (said in a Discord call); ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
 ``both`` (terminal + orb) for voice, and ``all`` (terminal + orb + Discord) otherwise; ``speak``
 is true (the orb plays TTS unless muted) except for ``discord-reaction`` and emoji-only replies.
 ``speak_to`` lists who plays the audio, ``orb`` and/or ``discord``, and ``speak`` is just whether it is
@@ -140,14 +141,15 @@ SCREENSHOT_TIMEOUT_S = 10.0
 WATCHDOG_POLL_S = 1.0
 PLAYBACK_START_TIMEOUT_S = 2.0
 ORB_STATES = ("listening", "hearing", "thinking", "speaking", "idle")
-INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive", "discord", "discord-reaction")
+DISCORD_SOURCES = ("discord", "discord-reaction", "discord-voice")  # typed, an emoji, said in a call
+INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive", *DISCORD_SOURCES)
 DISPLAY = {
-    "terminal": "terminal", "voice": "both", "screenshot": "all", "proactive": "all", "discord": "all",
-    "discord-reaction": "all",
+    "terminal": "terminal", "voice": "both", "screenshot": "all", "proactive": "all",
+    **dict.fromkeys(DISCORD_SOURCES, "all"),
 }
 UNSPOKEN_SOURCES = ("discord-reaction",)  # answered in text only
 CLIENT_KINDS = ("terminal", "orb", "discord", "other")
-SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", "discord", "discord-reaction")
+SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", *DISCORD_SOURCES)
 MAX_SPEAKER_NAME_CHARS = 64
 ORB_GONE_GRACE_S = 3.0  # an orb that reconnects within this keeps the mic and playback state
 
@@ -645,12 +647,12 @@ class CompanionService:
         if kind == "other" and data.get("source") in SELF_DECLARED_SOURCES:
             return str(data["source"])
         if kind == "discord":
-            return "discord-reaction" if data.get("source") == "discord-reaction" else "discord"
+            return str(data["source"]) if data.get("source") in DISCORD_SOURCES else "discord"
         return "terminal"
 
     def _speaker(self, input_source: str, data: dict[str, Any]) -> dict[str, Any] | None:
         """Who is talking. Everyone at the PC is the owner; Discord clients say who it is."""
-        if input_source in ("discord", "discord-reaction"):
+        if input_source in DISCORD_SOURCES:
             return _discord_speaker(data)
         return {"id": None, "name": self.config.discord.owner_name, "is_owner": True}
 
@@ -669,7 +671,7 @@ class CompanionService:
         Terminals get terminal-typed text from the reply's ``user_text``, so only Discord needs
         the event for those. The sender recognises its own by ``request_id``.
         """
-        if input_source not in ("terminal", "discord", "discord-reaction"):
+        if input_source not in ("terminal", *DISCORD_SOURCES):
             return
         request_id, chat_id = data.get("request_id"), data.get("chat_id")
         event = {

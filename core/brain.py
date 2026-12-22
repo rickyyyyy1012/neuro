@@ -360,8 +360,9 @@ class CompanionBrain:
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
     ) -> BrainResult:
-        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction) routes the
-        reply's display in the companion service; the schema and saved history are the same for every source.
+        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction | discord-voice)
+        routes the reply's display in the companion service; the schema and saved history are the same for
+        every source.
         For the Discord sources ``chat_id`` may also be a chat title (``[discord] channels``).
         ``reply_to`` is the Discord message being answered: prompt only, never saved.
         ``speaker`` (``{"id", "name", "is_owner"}``, None = the owner) is prompt only too."""

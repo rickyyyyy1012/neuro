@@ -174,6 +174,7 @@ async def test_discord_messages_show_who_wrote_them(rig: Rig) -> None:
                 ({"text": "hello"}, "[discord] Alice: hello"),
                 ({"text": "why", "reply_to": quoted}, '[discord] (replying to Neuro: "hm") Alice: why'),
                 ({"text": "", "image_b64": "aGk=", "image_mime": "image/png"}, "[discord] [image] Alice"),
+                ({"text": "hi", "source": "discord-voice"}, "[discord voice] Alice: hi"),
             ), start=1):
                 await disc.send_json({"type": "chat", "speaker": alice, **extra})
                 await _until(lambda n=n: sum(kind == "assistant" for kind, _ in rig.last(99)) == n)

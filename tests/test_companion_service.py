@@ -172,6 +172,9 @@ async def test_reaction_turns_are_answered_in_text_only() -> None:
     ("discord", True, True, True, ["orb"]),  # the bot is muted: the orb speaks
     ("terminal", True, False, True, ["orb"]),
     ("discord-reaction", True, False, False, []),
+    ("discord-voice", True, False, True, ["discord"]),
+    ("discord-voice", True, False, False, ["orb", "discord"]),
+    ("discord-voice", True, True, True, ["orb"]),
 ])
 def test_speak_to(source: str, in_voice: bool, muted: bool, mute_orb: bool, speak_to: list[str]) -> None:
     config = AppConfig()
@@ -331,6 +334,29 @@ async def test_the_discord_speaker_reaches_the_brain_and_the_terminal() -> None:
                 message, reply = await _events(term, "reply")
                 assert message.get("speaker") == expected == brain.speakers[-1]
                 assert message["chat_id"] == reply["chat_id"] == "Friends"
+    finally:
+        await server.stop()
+
+
+async def test_speech_from_a_discord_call() -> None:
+    brain = FakeBrain()
+    server, base = await _start(brain=brain)
+    q = {"token": server.token}
+    ricky = {"id": "7", "name": "ricky", "is_owner": True}
+    try:
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
+            await disc.send_json({"type": "voice_state", "in_voice": True, "muted": False, "channel_id": 77})
+            await disc.send_json({"type": "chat", "text": "hi", "source": "discord-voice", "speaker": ricky})
+            message, reply = await _events(term, "reply")
+            assert (message["type"], message["source"]) == ("user_message", "discord-voice")
+            assert message["speaker"] == ricky
+            assert (reply["input_source"], reply["display"], reply["speak_to"]) == ("discord-voice", "all", ["discord"])
+            await _until(lambda: not server._busy.locked())  # noqa: SLF001
+            await disc.send_json({"type": "chat", "text": "hi", "source": "proactive"})  # not the bot's to claim
+            assert (await _events(term, "reply"))[-1]["input_source"] == "discord"
+        assert brain.chat_kwargs[0]["input_source"] == "discord-voice" and brain.speakers[0] == ricky
     finally:
         await server.stop()
 

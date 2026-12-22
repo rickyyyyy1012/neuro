@@ -16,6 +16,7 @@ from core.config import (
 
 TOKEN_ENV = "DISCORD_TOKEN"
 KEYRING_SERVICE, KEYRING_USER = "discord", "token"
+LISTEN_MODES = ("owner", "everyone", "off")
 COMPANION_CHAT = "Companion"  # where turns without a chat id go
 
 
@@ -35,8 +36,13 @@ class DiscordConfig:
     owner_user_id: int = 0  # 0 = everyone on Discord is a guest, and nobody can trigger a screenshot
     channels: dict[str, str] = field(default_factory=dict)  # channel id -> chat id or title
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
+    voice_listen: str = "owner"  # one of LISTEN_MODES; see ``listen_mode`` for what it comes down to
+    voice_wake_word: str = ""  # speech must contain this; required for "everyone"
+    voice_chat_id: str = ""  # "" = active_chat_id
+    log_voice_transcripts: bool = True
 
     def __post_init__(self) -> None:
+        self.voice_chat_id = self.voice_chat_id or self.active_chat_id
         if not self.channels and self.chat_channel_id > 0:  # a config from before ``channels``
             self.channels = {str(self.chat_channel_id): self.active_chat_id}
 
@@ -51,6 +57,27 @@ class DiscordConfig:
             return self.chat_channel_id
         return next((int(key) for key, chat in self.channels.items() if chat == wanted), self.chat_channel_id)
 
+    @property
+    def listen_off_reason(self) -> str | None:
+        """Why the bot listens to nobody in a call, or None if it listens to someone."""
+        if self.voice_listen == "owner":
+            return None if self.owner_user_id else 'voice_listen = "owner" needs owner_user_id'
+        if self.voice_listen == "everyone":  # without a wake word it would answer every sentence in the call
+            return None if self.voice_wake_word else 'voice_listen = "everyone" needs a voice_wake_word'
+        return 'voice_listen = "off"'
+
+    @property
+    def listen_mode(self) -> str:
+        return "off" if self.listen_off_reason else self.voice_listen
+
+    def hears(self, user_id: int) -> bool:
+        """Whether this person's audio is looked at at all."""
+        return self.listen_mode == "everyone" or (self.listen_mode == "owner" and user_id == self.owner_user_id)
+
+    def accepts_speech(self, user_id: int, text: str) -> bool:
+        """Whether something said in the call is meant for Neuro."""
+        return self.hears(user_id) and self.voice_wake_word.casefold() in text.casefold()
+
     def triggers_screenshot(self, text: str) -> bool:
         text = text.replace("\u2019", "'").casefold()  # phones type a curly apostrophe
         return any(phrase.casefold() in text for phrase in self.screen_trigger_phrases)
@@ -61,6 +88,8 @@ class DiscordConfig:
             raise BotConfigError(f"set {' and '.join(missing)} under [discord] in config.toml")
         if not all(key.isdecimal() and chat for key, chat in self.channels.items()):
             raise BotConfigError('[discord] channels must map channel ids to chat names, like { "123" = "Friends" }')
+        if self.voice_listen not in LISTEN_MODES:
+            raise BotConfigError(f"[discord] voice_listen must be one of: {', '.join(LISTEN_MODES)}")
 
 
 def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig:
@@ -81,6 +110,10 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         owner_user_id=shared.owner_user_id,
         channels=shared.channels,
         screen_trigger_phrases=shared.screen_trigger_phrases,
+        voice_listen=shared.voice_listen,
+        voice_wake_word=shared.voice_wake_word,
+        voice_chat_id=shared.voice_chat_id,
+        log_voice_transcripts=shared.log_voice_transcripts,
     )
 
 

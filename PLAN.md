@@ -437,12 +437,14 @@ visuals). This belongs with TTS/voice-driven interaction, later.
 - **Voice send (Phase 7b):** `discord_bot/voice.py` (`VoiceController`) joins self-deafened and plays `/tts/<id>`
   through ffmpeg. The bot reports `voice_state`; `CompanionService._speak_to` picks the speaker per reply
   (`speak_to`: `orb` and/or `discord`). Terminal-typed turns always go to the orb. The echo guard only pauses the
-  mic when the orb itself speaks. The bot has its own Python 3.12 venv because of davey (see HANDOFF). Not done:
-  receiving voice (7c).
+  mic when the orb itself speaks. The bot has its own Python 3.12 venv because of davey (see HANDOFF).
 - **Channels and speakers (Phase 8a):** `[discord] channels` maps channel ids to chat titles, resolved in
   `CompanionBrain.companion_turn` for Discord turns. `speaker` travels in the chat payload and becomes the last
   line of the system instruction; it is never saved. `discord_bot/screen.py` captures the primary monitor for
-  `/screenshot` and the trigger phrases, for the owner only. Not done: receiving voice (8b), per-speaker memory.
+  `/screenshot` and the trigger phrases, for the owner only. Not done: per-speaker memory.
+- **Voice receive (Phase 8b):** `discord_bot/voice_receive.py` listens in the call (voice_recv raw frames, own E2EE
+  decrypt, energy segmenter, faster-whisper `base.en` on the CPU) and sends chat turns with source `discord-voice`.
+  Not done: barge-in, per-speaker memory.
 - **One-click launcher:** `neuro.cmd` runs `launcher.py`: the terminal chat with the service and the bot hidden
   behind it, stopped together (see HANDOFF).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the

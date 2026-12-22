@@ -5,7 +5,8 @@ use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
 - master: includes Phases 1–8a and the one-click launcher
-- Python tests: 438 passed (`python -m pytest -q`)
+- feat/discord-8b-voice-receive: Phase 8b, not merged yet
+- Python tests: 470 passed (`python -m pytest -q`)
 - Node tests: 77 passed (`cd orb && npm test`)
 
 ## Phases
@@ -105,8 +106,21 @@ use this to orient, then read only files relevant to the next phase.
     `owner_user_id = 0` makes everyone a guest: the user has to set it.
   - `/screenshot [text]` and `screen_trigger_phrases` capture the primary monitor (`discord_bot/screen.py`, mss).
     Owner only (user decision): with `owner_user_id = 0` nobody can; a guest's phrase is normal text.
-  - Deferred: receiving voice and a voice screenshot trigger (8b), per-speaker memory. Facts and the summary are
+  - Deferred: per-speaker memory. Facts and the summary are
     still shared by all channels, and history does not store who said what.
+- Phase 8b — DISCORD VOICE RECEIVE — DONE (on its branch):
+  - `discord_bot/voice_receive.py`: sink -> decrypt -> 16 kHz mono -> `Segmenter` (energy) -> Whisper -> gate ->
+    `Bridge.on_speech` -> chat turn with source `discord-voice` (display all, spoken like `discord`).
+  - discord-ext-voice-recv 0.5.2a179 does not decrypt Discord's E2EE (its fixes are unmerged PRs). Its sink API gives
+    raw frames, so we call `VoiceClient._connection.dave_session.decrypt(user_id, davey.MediaType.audio, frame)`
+    ourselves; it returns the Opus frame as bytes. No library is patched. This reads discord.py internals, so the
+    bot refuses to listen with other versions than discord.py 2.7.1 + davey 0.1.7.
+  - Never call `VoiceRecvClient.stop()`: it ends the listening too. Use `stop_playing()`.
+  - Discord sends no packets during silence, so a sentence also ends on a timer (`VoiceReceiver.tick`).
+  - Defaults: owner only; `everyone` needs a wake word, else it counts as off. Voice screenshots are owner only.
+  - Decrypting and transcribing were verified in a real call (2026-12-22: 728 frames, no decrypt failure). A full
+    spoken conversation (question and spoken answer) was not tried yet.
+  - Limits: no barge-in; the orb's microphone and the call both hear the owner if both are open.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.

@@ -55,6 +55,10 @@ voice_mute_orb = true
 owner_user_id = 0 # your own Discord user id; 0 = everyone on Discord is a guest
 channels = {} # channel id -> chat; empty = chat_channel_id -> "Companion"
 screen_trigger_phrases = ["look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen"]
+voice_listen = "owner" # whom the bot listens to in a call: "owner" | "everyone" (needs a wake word) | "off"
+voice_wake_word = "" # if set, speech must contain it
+voice_chat_id = "Companion" # chat for speech from a call
+log_voice_transcripts = true # post what was said to the text channel
 
 [tts]
 model = "s3-pro-free"

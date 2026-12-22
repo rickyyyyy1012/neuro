@@ -135,6 +135,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   Tests must never write `memory/service.json`: `--fake` does not, unless `--service-file` is given.
 - **Discord channels**: `[discord] channels` maps channel id -> chat title. Real ids stay out of commits. Tests never
   capture the real screen (mock `capture_primary_png` or `mss`).
+- **Discord voice receive**: only in `discord_bot/.venv` (discord-ext-voice-recv, faster-whisper). It reads discord.py's
+  private DAVE session: keep the exact pins, never patch the libraries. Tests fake voice_recv, davey and Whisper.
 - **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
 - **Voice (STT)**: `stt/stt_service.py` runs in `stt/.venv` (Python 3.12, RealtimeSTT + faster-whisper,
   CPU int8). Never install RealtimeSTT into the main environment. The service spawns it while the orb is

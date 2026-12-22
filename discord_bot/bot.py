@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import logging
+import re
 import sys
 from typing import Any
 from urllib.parse import quote
@@ -24,6 +25,7 @@ from discord_bot.config import BotConfigError, DiscordConfig, load_discord_confi
 from discord_bot.screen import ScreenCaptureError, capture_primary_png
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
 from discord_bot.voice import VoiceController, VoiceError
+from discord_bot.voice_receive import VoiceReceiver
 
 log = logging.getLogger("discord_bot")
 
@@ -110,6 +112,20 @@ def terminal_prefix(owner_name: str) -> str:
     return f"**{owner_name} (terminal)** — "
 
 
+def voice_prefix(name: str) -> str:
+    """Marks a line someone said in the call (posted by the bot account)."""
+    return f"**{name} (voice):** "
+
+
+_POSTED_FOR = re.compile(r"\*\*(.+?) (?:\(terminal\)\*\* — |\(voice\):\*\* )(.*)", re.DOTALL)
+
+
+def posted_for(content: str) -> tuple[str, str] | None:
+    """Whose words a message of the bot account is, and the words, if it only repeats what someone said."""
+    match = _POSTED_FOR.match(content)
+    return (match[1], match[2]) if match else None
+
+
 async def take_screenshot() -> tuple[bytes, str] | None:
     """The owner's primary screen, or None (logged) if it cannot be captured."""
     try:
@@ -131,7 +147,7 @@ class Bridge:
         self._pending: OrderedDict[str, Any] = OrderedDict()  # request id of our own turn -> its channel
         self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
         self._logged_no_message = False
-        self.voice = VoiceController()
+        self.voice = VoiceController(VoiceReceiver(config, self.on_speech))
         self._reported_voice: tuple[bool, bool, int | None] = (False, False, None)  # what the service knows
         self._speech = 0  # counts spoken replies, so that a slow older one cannot cut off a newer one
         self._speech_tasks: set[asyncio.Task[None]] = set()
@@ -145,9 +161,10 @@ class Bridge:
         return {"id": str(user.id), "name": user.display_name, "is_owner": user.id == self.config.owner_user_id}
 
     async def _send_turn(
-        self, text: str, channel: Any, speaker: dict[str, Any], *, message: Any = None, **extra: Any
+        self, text: str, channel: Any, speaker: dict[str, Any], *, message: Any = None, chat_id: str | None = None,
+        **extra: Any,
     ) -> bool:
-        """Send one chat turn into the channel's chat. The answer comes back to ``channel`` through ``on_event``."""
+        """Send one chat turn, into the channel's chat unless ``chat_id`` is given. The answer comes back to ``channel`` through ``on_event``."""
         # Remembered before sending: the service can broadcast the turn before send_chat returns.
         request_id = uuid.uuid4().hex
         self._pending[request_id] = channel
@@ -156,7 +173,7 @@ class Bridge:
         if message is not None:
             self._track(request_id, message)
         sent = await self.service.send_chat(
-            text, chat_id=self.config.chat_for(channel.id), request_id=request_id, speaker=speaker, **extra
+            text, chat_id=chat_id or self.config.chat_for(channel.id), request_id=request_id, speaker=speaker, **extra
         )
         if sent is None:
             self._pending.pop(request_id, None)
@@ -215,8 +232,8 @@ class Bridge:
         if message.author.id != self.bot_user_id:
             return
         owner = self.config.owner_name
-        if message.content.startswith(terminal_prefix(owner)):
-            return  # the owner's own words, only posted by the bot
+        if posted_for(message.content):
+            return  # someone's own words, only posted by the bot
         is_owner = payload.user_id == self.config.owner_user_id
         name = owner if is_owner else payload.member.display_name if payload.member is not None else "someone"
         text = f'[{name} reacted {payload.emoji} to your message: "{message.content[:REACTION_QUOTE_CHARS]}"]'
@@ -263,9 +280,8 @@ class Bridge:
         else:
             author_name, content = referenced.author.display_name, referenced.content
             is_from_bot = referenced.author.id == self.bot_user_id
-            prefix = terminal_prefix(self.config.owner_name)
-            if is_from_bot and content.startswith(prefix):  # the owner's words, posted by the bot
-                author_name, is_from_bot, content = self.config.owner_name, False, content[len(prefix):]
+            if is_from_bot and (said := posted_for(content)):
+                is_from_bot, (author_name, content) = False, said
         return {
             "message_id": str(reference.message_id),
             "author_name": author_name,
@@ -308,7 +324,7 @@ class Bridge:
                 task.add_done_callback(self._speech_tasks.discard)
         elif kind == "user_message":
             source = str(event.get("source") or "other")
-            if source in ("discord", "discord-reaction") or event.get("request_id") in self._pending:
+            if source in ("discord", "discord-reaction", "discord-voice") or event.get("request_id") in self._pending:
                 return  # already in the channel
             if source == "terminal" and not self.config.mirror_terminal:
                 return
@@ -322,6 +338,25 @@ class Bridge:
             await send(self._pending.pop(event["request_id"]), ERROR_TEXT.get(code, f"That didn't work ({code})."))
 
     # ----------------------------------------------------------------- voice
+
+    async def on_speech(self, user_id: int, name: str, text: str) -> None:
+        """Someone who may talk to Neuro said something in the call: a chat turn, answered in the call."""
+        if self.channel is None:
+            return
+        chat_id = self.config.voice_chat_id
+        channel = self._channel(self.config.channel_for(chat_id))
+        speaker = {"id": str(user_id), "name": name, "is_owner": user_id == self.config.owner_user_id}
+        posted: list[Any] = []
+        if self.config.log_voice_transcripts:
+            await send(channel, voice_prefix(name) + text, posted)
+        image = None
+        if speaker["is_owner"] and self.config.triggers_screenshot(text):  # the owner's screen: owner only
+            image = await take_screenshot()
+            if image is None:
+                text = f"{text}\n{SCREENSHOT_FAILED_NOTE}"
+        if not await self._send_turn(text, channel, speaker, message=posted[0] if posted else None, chat_id=chat_id,
+                                     image=image, source="discord-voice"):
+            await send(channel, SERVICE_DOWN)
 
     async def _speak_reply(self, reply_id: str, number: int) -> None:
         try:

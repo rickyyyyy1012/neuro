@@ -754,12 +754,13 @@ class ChatApp(App[None]):
             return
         if kind == "user_message":
             # Typed on another client (Discord); its reply follows as a normal "reply".
-            shown = f"[{event.get('source') or 'other'}]" + _reply_context(event.get("reply_to"))
+            source = event.get("source") or "other"
+            shown = f"[{'discord voice' if source == 'discord-voice' else source}]" + _reply_context(event.get("reply_to"))
             if event.get("has_image"):
                 shown += " [image]"
             text = str(event.get("text") or "")
             speaker = event.get("speaker")
-            if event.get("source") == "discord" and isinstance(speaker, dict) and speaker.get("name"):
+            if source in ("discord", "discord-voice") and isinstance(speaker, dict) and speaker.get("name"):
                 text = f"{speaker['name']}: {text}" if text else str(speaker["name"])
             user_text = f"{shown} {text}".rstrip()
             if event.get("source") == "discord-reaction":
@@ -776,7 +777,9 @@ class ChatApp(App[None]):
             self._orb_pending = None
             self._set_streaming(False)
             self._refresh_chat_title()  # the server titles a new chat from its first message
-        elif kind == "reply" and event.get("input_source") in ("voice", "discord", "discord-reaction"):
+        elif kind == "reply" and event.get("input_source") in (
+            "voice", "discord", "discord-reaction", "discord-voice"
+        ):
             pass  # already shown from "voice_transcript" / "user_message"
         elif kind == "reply":
             # A turn the orb started (the screenshot button): show what was sent too.

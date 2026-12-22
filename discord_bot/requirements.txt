@@ -3,6 +3,10 @@
 # bot is then silent in calls. davey 0.1.7 has no Windows x64 wheel for Python 3.15, hence the venv.
 discord.py[voice]==2.7.1
 davey==0.1.7
+# Do not loosen either pin: voice receive also reads discord.py's private `VoiceClient._connection.dave_session`
+# and calls davey's `DaveSession.decrypt` itself, because discord-ext-voice-recv does not know Discord's E2EE.
+discord-ext-voice-recv==0.5.2a179
+faster-whisper==1.2.1
 # Used by the parts of core/ that the bot shares with the app
 keyring>=25.0.0
 tomli-w>=1.0.0

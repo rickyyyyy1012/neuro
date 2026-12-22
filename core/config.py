@@ -99,6 +99,10 @@ class DiscordSection:
     owner_user_id: int = 0  # the owner's Discord user id; 0 = nobody on Discord counts as the owner
     channels: dict[str, str] = field(default_factory=dict)  # Discord channel id -> chat id or title
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
+    voice_listen: str = "owner"  # whom the bot listens to in a call: owner | everyone | off
+    voice_wake_word: str = ""  # speech must contain this; required for "everyone"
+    voice_chat_id: str = ""  # chat for speech from a call; "" = active_chat_id
+    log_voice_transcripts: bool = True  # post what was said in the call to the text channel
 
 
 @dataclass(slots=True)
@@ -348,6 +352,10 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
                 for raw_phrase in discord_raw.get("screen_trigger_phrases", DEFAULT_SCREEN_TRIGGER_PHRASES)
                 if (phrase := str(raw_phrase).strip())
             ],
+            voice_listen=str(discord_raw.get("voice_listen", "owner")).strip().lower(),
+            voice_wake_word=str(discord_raw.get("voice_wake_word", "")).strip(),
+            voice_chat_id=str(discord_raw.get("voice_chat_id", "")).strip(),
+            log_voice_transcripts=bool(discord_raw.get("log_voice_transcripts", True)),
         ),
         tts=TTSSection(
             model=str(tts_raw.get("model", "s3-pro-free")),
