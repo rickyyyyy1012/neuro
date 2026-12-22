@@ -13,7 +13,7 @@ from typing import Any
 import aiohttp
 import pytest
 
-from core.companion_service import CompanionService, client_kind
+from core.companion_service import INPUT_SOURCES, CompanionService, client_kind
 from core.config import AppConfig, CompanionSection, PathsSection, ServiceSection, load_config, save_config
 from core.history import ChatHistory
 from core.orb_fakes import FakeBrain, FakeTTS
@@ -140,6 +140,39 @@ def test_client_kinds() -> None:
     assert [client_kind(t) for t in ("terminal", "orb", "discord", "other")] == ["terminal", "orb", "discord", "other"]
     assert client_kind(None) == "orb"  # the renderer does not tag itself
     assert client_kind("toaster") == "other"
+
+
+async def test_reaction_turns_are_answered_in_text_only() -> None:
+    assert "discord-reaction" in INPUT_SOURCES
+    stt = FakeStt()
+    server, base = await _start(stt=stt)
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as orb, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
+            await disc.send_json({"type": "chat", "text": "[r]", "source": "discord-reaction"})
+            message, reply = await _events(orb, "reply")
+            assert message["type"] == "user_message" and message["source"] == "discord-reaction"
+            assert (reply["input_source"], reply["display"], reply["speak"]) == ("discord-reaction", "all", False)
+            await _until(lambda: not server._busy.locked())  # noqa: SLF001
+            assert server.orb_state != "speaking" and not stt.paused
+            # a terminal cannot claim the source
+            async with s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term:
+                await term.send_json({"type": "chat", "text": "hi", "source": "discord-reaction"})
+                assert (await _events(term, "reply"))[-1]["input_source"] == "terminal"
+    finally:
+        await server.stop()
+
+
+def test_react_and_emoji_only_replies() -> None:
+    server = CompanionService(AppConfig(), FakeBrain(), FakeTTS())
+    result = FakeBrain()._result("sure \U0001f44d", "chat")  # noqa: SLF001
+    event = server._event(result, input_source="discord")  # noqa: SLF001
+    assert event["speak"] is True and "react" not in event
+    assert event["reply"] == "sure \U0001f44d"  # the text keeps its emoji
+    result.reply, result.react = "\U0001f44d", "\U0001f525"
+    event = server._event(result, input_source="discord")  # noqa: SLF001
+    assert event["speak"] is False and event["react"] == "\U0001f525"
 
 
 async def test_reply_to_reaches_the_brain_and_the_terminal() -> None:

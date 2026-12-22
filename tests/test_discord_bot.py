@@ -30,21 +30,37 @@ def _http_error(status: int, cls: Any = discord.HTTPException) -> Exception:
     return cls(types.SimpleNamespace(status=status, reason="nope"), "nope")
 
 
+class FakePosted:
+    """A message the bot can react to."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.reactions: list[str] = []
+        self.error = error
+
+    async def add_reaction(self, emoji: str) -> None:
+        if self.error is not None:
+            raise self.error
+        self.reactions.append(emoji)
+
+
 class FakeChannel:
     def __init__(self, channel_id: int = CHANNEL_ID) -> None:
         self.id = channel_id
         self.mention = f"<#{channel_id}>"
         self.sent: list[str] = []
+        self.posted: list[FakePosted] = []
         self.threads: list[tuple[str, Any, FakeChannel]] = []
         self.fail_after: int | None = None
         self.error: Exception = _http_error(503, discord.DiscordServerError)
         self.messages: dict[int, Any] = {}  # what fetch_message finds
         self.fetched: list[int] = []
 
-    async def send(self, text: str) -> None:
+    async def send(self, text: str) -> Any:
         if self.fail_after is not None and len(self.sent) >= self.fail_after:
             raise self.error
         self.sent.append(text)
+        self.posted.append(FakePosted())
+        return self.posted[-1]
 
     async def fetch_message(self, message_id: int) -> Any:
         self.fetched.append(message_id)
@@ -92,11 +108,11 @@ class FakeService:
         self.up = True
 
     async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None,
-                        reply_to: Any = None) -> Any:
+                        reply_to: Any = None, source: str = "discord") -> Any:
         if not self.up:
             return None
         self.sent.append({"text": text, "chat_id": chat_id, "image": image, "request_id": request_id,
-                          "reply_to": reply_to})
+                          "reply_to": reply_to, "source": source})
         return request_id
 
     async def get_json(self, path: str) -> Any:
@@ -167,6 +183,59 @@ async def test_service_down_is_said_in_the_channel() -> None:
     service.up = False
     await bridge.on_message(_message("hi", channel=channel))
     assert len(channel.sent) == 1 and "isn't reachable" in channel.sent[0]
+
+
+THUMB = "\U0001f44d"
+
+
+def _reaction(emoji: Any = None, *, user_id: int = 7, channel_id: int = CHANNEL_ID, bot: bool = False) -> Any:
+    return types.SimpleNamespace(
+        user_id=user_id, channel_id=channel_id, message_id=555, emoji=emoji or discord.PartialEmoji(name=THUMB),
+        member=types.SimpleNamespace(bot=bot),
+    )
+
+
+@pytest.mark.parametrize(("emoji", "shown"), [
+    (discord.PartialEmoji(name=THUMB), THUMB), (discord.PartialEmoji(name="kek", id=12), "<:kek:12>"),
+])
+async def test_reaction_on_a_bot_message_is_a_chat_turn(emoji: Any, shown: str) -> None:
+    bridge, channel, service = _bridge(owner_name="sam")
+    channel.messages[555] = _referenced("y" * 300)
+    await bridge.on_reaction(_reaction(emoji))
+    sent, = service.sent
+    assert sent["text"] == f'[sam reacted {shown} to your message: "{"y" * 200}"]'
+    assert sent["source"] == "discord-reaction" and sent["chat_id"] == "Companion" and sent["request_id"]
+    # our own turn is not echoed; its reply is posted
+    await bridge.on_event({"type": "user_message", "source": "discord-reaction", "text": sent["text"],
+                           "request_id": sent["request_id"]})
+    await bridge.on_event({"type": "reply", "reply": "ha", "input_source": "discord-reaction", "display": "all",
+                           "request_id": sent["request_id"]})
+    assert channel.sent == ["ha"]
+
+
+async def test_ignored_reactions() -> None:
+    bridge, channel, service = _bridge()
+    channel.messages[555] = _referenced("hm")
+    await bridge.on_reaction(_reaction(user_id=BOT_ID))  # Neuro's own reaction
+    await bridge.on_reaction(_reaction(bot=True))  # another bot
+    await bridge.on_reaction(_reaction(channel_id=43))
+    assert channel.fetched == []
+    for message in (_referenced("mine", author_id=7), _referenced("**ricky (terminal)** \u2014 my own words")):
+        channel.messages[555] = message
+        await bridge.on_reaction(_reaction())
+    channel.messages.clear()  # deleted meanwhile
+    await bridge.on_reaction(_reaction())
+    assert service.sent == [] and channel.sent == []
+
+
+async def test_gateway_reactions_reach_the_bridge() -> None:
+    bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), FakeService())  # type: ignore[arg-type]
+    await bot.on_raw_reaction_add(_reaction())  # not ready yet: ignored
+    channel = FakeChannel()
+    bot.bridge.channel, bot.bridge.bot_user_id = channel, BOT_ID
+    channel.messages[555] = _referenced("hm")
+    await bot.on_raw_reaction_add(_reaction())
+    assert bot.bridge.service.sent[0]["source"] == "discord-reaction"  # type: ignore[attr-defined]
 
 
 async def _reply_to(reference: Any, channel: FakeChannel | None = None, **config: Any) -> Any:
@@ -244,6 +313,43 @@ async def test_only_terminal_messages_are_attributed_to_the_owner() -> None:
     bridge, channel, _ = _bridge(owner_name="sam")
     await bridge.on_event({"type": "user_message", "text": "test", "source": "terminal", "request_id": "t1"})
     assert channel.sent == ["**sam (terminal)** — test"]
+
+
+def _reply(request_id: Any, react: Any = THUMB, source: str = "discord") -> dict[str, Any]:
+    display = "terminal" if source == "terminal" else "all"
+    return {"type": "reply", "reply": "ok", "input_source": source, "display": display, "request_id": request_id,
+            "react": react}
+
+
+async def test_neuro_reacts_to_the_message_that_started_the_turn() -> None:
+    bridge, channel, service = _bridge()
+    message = _message("hi", channel=channel)
+    message.add_reaction = (target := FakePosted()).add_reaction
+    await bridge.on_message(message)
+    request_id = service.sent[0]["request_id"]
+    await bridge.on_event(_reply(request_id, react=None))
+    assert target.reactions == []
+    await bridge.on_event(_reply(request_id))
+    assert target.reactions == [THUMB] and channel.sent == ["ok", "ok"]
+
+    # typed in the terminal: the reaction goes on the mirrored line
+    await bridge.on_event({"type": "user_message", "text": "yo", "source": "terminal", "request_id": "t1"})
+    mirrored = channel.posted[-1]
+    await bridge.on_event(_reply("t1", source="terminal"))
+    assert mirrored.reactions == [THUMB]
+
+
+async def test_reactions_that_cannot_be_added_are_skipped(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+    bridge, channel, _ = _bridge()
+    await bridge.on_event(_reply("unknown"))
+    await bridge.on_event(_reply(None))
+    assert caplog.text.count("no Discord message to react to") == 1
+    for n in range(21):
+        bridge._track(str(n), FakePosted(_http_error(400)))  # noqa: SLF001
+    assert len(bridge._messages) == 20 and "0" not in bridge._messages  # noqa: SLF001
+    await bridge.on_event(_reply("20"))  # Discord refuses the emoji
+    assert channel.sent == ["ok"] * 3
 
 
 async def test_mirroring_can_be_turned_off() -> None:

@@ -114,6 +114,7 @@ class ServiceClient:
         image: tuple[bytes, str] | None = None,
         request_id: str | None = None,
         reply_to: dict[str, Any] | None = None,
+        source: str = "discord",
     ) -> str | None:
         """Send one chat turn; returns its request id, or None if the service is not connected."""
         request_id = request_id or uuid.uuid4().hex
@@ -121,7 +122,7 @@ class ServiceClient:
             "type": "chat",
             "text": text,
             "chat_id": chat_id,
-            "source": "discord",
+            "source": source,
             "request_id": request_id,
         }
         if image is not None:

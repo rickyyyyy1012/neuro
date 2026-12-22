@@ -526,6 +526,7 @@ def test_routing_rules() -> None:
     assert routing("voice") == {"input_source": "voice", "display": "both", "speak": True}
     for source in ("screenshot", "proactive", "discord"):
         assert routing(source) == {"input_source": source, "display": "all", "speak": True}
+    assert routing("discord-reaction") == {"input_source": "discord-reaction", "display": "all", "speak": False}
     assert routing("nonsense")["input_source"] == "terminal"
 
 

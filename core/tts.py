@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from core.config import AppConfig
+from core.emoji import strip_emoji
 from core.telemetry import log_request
 
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
@@ -120,8 +121,10 @@ class FishTTS:
         )
 
     async def synthesize(self, text: str) -> bytes:
-        """POST the text as-is (inline ``[bracket]`` cues are intended) and return audio bytes."""
+        """POST the text without emoji (inline ``[bracket]`` cues are intended) and return audio bytes."""
         import aiohttp
+
+        text = strip_emoji(text)
 
         key = resolve_fish_key()
         session = await self._get_session()

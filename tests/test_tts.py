@@ -83,6 +83,12 @@ async def test_reference_id_included_when_voice_set(tmp_path: Path, fish_key: No
     assert session.calls[0]["json"]["reference_id"] == "voice-abc"
 
 
+async def test_emoji_are_not_sent_to_fish(tmp_path: Path, fish_key: None) -> None:
+    tts, session, _ = _tts(tmp_path, [_Resp(200, b"mp3")])
+    await tts.synthesize("[sigh] hello \U0001f44b world")
+    assert session.calls[0]["json"]["text"] == "[sigh] hello world"
+
+
 async def test_429_once_then_success(tmp_path: Path, fish_key: None) -> None:
     tts, session, sleeps = _tts(tmp_path, [_Resp(429), _Resp(200, b"ok")])
     assert await tts.synthesize("x") == b"ok"

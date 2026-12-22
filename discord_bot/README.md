@@ -34,7 +34,7 @@ and voice live in the companion service, which must be running first.
 4. **Invite the bot.** On the **OAuth2** page, open **URL Generator**.
    - Scopes: `bot` and `applications.commands`.
    - Bot permissions: **View Channels**, **Send Messages**, **Send Messages in Threads**,
-     **Create Public Threads**, **Read Message History**, **Attach Files**.
+     **Create Public Threads**, **Read Message History**, **Attach Files**, **Add Reactions**.
    - Open the generated URL and add the bot to your server.
 
 5. **Copy the ids.** In Discord, turn on **Settings > Advanced > Developer Mode**. Right-click your
@@ -102,6 +102,11 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 - Discord's **Reply** feature works: the companion is told which message you answered (up to 300
   characters of it), and the terminal shows `[discord] (replying to Neuro: "...") text`. The quote is
   not saved in the chat history.
+- **Your reactions:** an emoji you put on one of Neuro's messages in the channel is a chat turn (and one
+  Gemini request). The answer is text only, never spoken. Every reaction is attributed to `owner_name`.
+- **Neuro's reactions:** Neuro sometimes puts an emoji on your message, or on the mirrored line if you
+  typed it in the terminal. This needs the Add Reactions permission.
+- Emoji in replies are shown but not spoken.
 - `mirror_terminal = false` keeps everything typed in the terminal out of Discord. While it is on,
   terminal messages are posted from **every** chat, not only the Companion one.
 - The orb plays the audio, so replies are only spoken while the orb is open.

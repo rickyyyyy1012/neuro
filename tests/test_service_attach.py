@@ -16,7 +16,7 @@ from core.history import ChatHistory
 from core.orb_fakes import FakeBrain, FakeTTS
 from core.service_link import attach_terminal, service_file, write_service_file
 from providers.fake import FakeProvider
-from ui.chat import ChatApp, PasteInput
+from ui.chat import ChatApp, PasteInput, _reaction_line
 from ui.history import HistoryScreen
 
 
@@ -157,6 +157,28 @@ async def test_discord_messages_show_in_the_terminal(rig: Rig) -> None:
                 shown = f'[discord] (replying to Neuro: "{quote}") why {n}'
                 await _until(lambda shown=shown: rig.last(2)[0] == ("user", shown))
                 await _until(lambda n=n: rig.last(1) == [("assistant", f"you said: why {n}")])
+
+
+def test_reaction_line() -> None:
+    line = '[ricky reacted \U0001f44d to your message: "{}"]'
+    assert _reaction_line(line.format("a\nb")) == '[discord reaction] ricky reacted \U0001f44d to "a b"'
+    assert _reaction_line(line.format("x" * 90)).endswith(f' to "{"x" * 60}..."')
+    assert _reaction_line("something else") == "[discord reaction] something else"
+
+
+async def test_reactions_show_in_the_terminal(rig: Rig) -> None:
+    import aiohttp
+
+    await rig.start_service()
+    async with rig.app.run_test(size=(120, 30)):
+        await _until(lambda: rig.attached)
+        url = f"http://127.0.0.1:{rig.server.port}/ws"
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(url, params={"token": rig.server.token, "client": "discord"}) as disc:
+            text = '[ricky reacted \U0001f44d to your message: "hm"]'
+            await disc.send_json({"type": "chat", "text": text, "source": "discord-reaction"})
+            await _until(lambda: rig.last(1) == [("assistant", f"you said: {text}")])
+            assert rig.last(2)[0] == ("user", '[discord reaction] ricky reacted \U0001f44d to "hm"')
 
 
 async def test_switching_chats_works_and_moves_the_voice_chat(rig: Rig) -> None:

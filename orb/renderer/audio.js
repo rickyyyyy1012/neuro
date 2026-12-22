@@ -1,5 +1,5 @@
 // TTS playback with amplitude-driven visuals.
-// Pure helpers (rms, normalizeAmp, ema, stripCues) load in node for tests; the
+// Pure helpers (rms, normalizeAmp, ema, stripCues, stripEmoji) load in node for tests; the
 // browser player (window.OrbAudio) is initialised by ws_client.js with the server URL + token.
 (function (root, factory) {
   const api = factory();
@@ -35,6 +35,17 @@
   function ema(prev, next, alpha) {
     const a = alpha == null ? EMA_ALPHA : alpha;
     return prev + (next - prev) * a;
+  }
+
+  /** "hello \u{1F44B} world" -> "hello world" (same ranges as core/emoji.py; the system voice reads emoji names). */
+  function stripEmoji(text) {
+    const s = String(text || "");
+    const out = s.replace(
+      /[^\w\s#*]\uFE0F|[\u{1F000}-\u{1FAFF}\u2600-\u27BF\u2B00-\u2BFF\u231A\u231B\u23E9-\u23FA\uFE0E\uFE0F\u200D\u20E3\u{E0020}-\u{E007F}]/gu,
+      "",
+    );
+    if (out === s) return s;
+    return out.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+([.,!?;:\u2026])/g, "$1").trim();
   }
 
   /** "[sigh] fine." -> "fine." (inline cues are for Fish Audio, not the system voice). */
@@ -159,7 +170,7 @@
   }
 
   function speakFallback(text, seq, id) {
-    const spoken = stripCues(text);
+    const spoken = stripEmoji(stripCues(text));
     if (!spoken || !window.speechSynthesis || seq !== P.seq) return;
     const u = new SpeechSynthesisUtterance(spoken);
     const t0 = performance.now();
@@ -236,7 +247,7 @@
   }
 
   return {
-    rms, normalizeAmp, ema, stripCues, createPlaybackTracker, init, stop, play,
+    rms, normalizeAmp, ema, stripCues, stripEmoji, createPlaybackTracker, init, stop, play,
     FFT_SIZE, GAIN, NOISE_GATE, RAMP_DOWN_MS,
   };
 });

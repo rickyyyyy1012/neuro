@@ -5,8 +5,8 @@ use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
 - master: includes Phases 1–7a.5 (Discord text bot merged on top of the STT fixes)
-- Python tests: 343 passed (`python -m pytest -q`)
-- Node tests: 75 passed (`cd orb && npm test`)
+- Python tests: 375 passed (`python -m pytest -q`)
+- Node tests: 76 passed (`cd orb && npm test`)
 
 ## Phases
 - Phase 1 — backend (brain, mood, Fish TTS client, quota, idle, orb_server) — DONE
@@ -76,7 +76,12 @@ use this to orient, then read only files relevant to the next phase.
   - Terminal messages are mirrored as `**<owner_name> (terminal)** — text` (`[discord] owner_name`).
   - Discord replies send `reply_to` to the brain, which prefixes the prompt with the quoted message
     (300 characters, cues stripped, not saved to history). The terminal shows the first 60.
-  - Verified live (2026-12-22). Next: 7b/7c = Discord voice.
+  - Verified live (2026-12-22).
+- Phase 7a.6 — EMOJI — DONE (feat/discord-7a6-emoji):
+  - A reaction on one of Neuro's messages is a chat turn (`discord-reaction`), answered in text only.
+  - Replies may contain emoji; `core/emoji.py` strips them before TTS. JSON schema has a nullable `react`:
+    the emoji Neuro puts on the user's Discord message (needs the Add Reactions permission).
+  - Unverified live. Next: 7b/7c = Discord voice.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ### STT details (from STT branch HANDOFF)
@@ -109,7 +114,7 @@ use this to orient, then read only files relevant to the next phase.
 - History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}
 - Orb uses its own chat titled "Companion" by default
 - Memory: recent buffer scoped per chat; summary.md + vectors.db global
-- JSON brain schema: reply, emotion, sfx, mood_delta, new_memory
+- JSON brain schema: reply, emotion, sfx, mood_delta, new_memory, react
 - Telemetry log_request has optional source field ("chat" | "proactive")
 - Orb wake-up: F6 in terminal
 

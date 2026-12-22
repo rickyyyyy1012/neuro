@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+import re
 import time
 import tomllib
 from typing import Any
@@ -39,6 +40,7 @@ DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
 REPLY_QUOTE_CHARS = 60  # how much of a replied-to Discord message is shown
+_REACTION = re.compile(r'\[(.+? reacted \S+) to your message: "(.*)"\]')  # built by discord_bot.bot
 KEY_HINTS = "F6 orb  ·  F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
 ORB_BANNER = "Orb open — chat here goes through the orb  ·  close the orb to return"
 ORB_ERROR_TEXT = {
@@ -68,6 +70,17 @@ def _reply_context(reply_to: Any) -> str:
     if len(quote) > REPLY_QUOTE_CHARS:
         quote = quote[:REPLY_QUOTE_CHARS] + "..."
     return f' (replying to {reply_to.get("author_name") or "unknown"}: "{quote}")'
+
+
+def _reaction_line(text: str) -> str:
+    """The bot's ``[NAME reacted EMOJI to your message: "..."]`` as a line for the terminal."""
+    match = _REACTION.fullmatch(" ".join(text.split()))
+    if match is None:
+        return f"[discord reaction] {text}"
+    who, quote = match.groups()
+    if len(quote) > REPLY_QUOTE_CHARS:
+        quote = quote[:REPLY_QUOTE_CHARS] + "..."
+    return f'[discord reaction] {who} to "{quote}"'
 
 
 def persist_ui_theme(path: Path, theme_name: str) -> None:
@@ -745,6 +758,8 @@ class ChatApp(App[None]):
             if event.get("has_image"):
                 shown += " [image]"
             user_text = f"{shown} {event.get('text') or ''}".rstrip()
+            if event.get("source") == "discord-reaction":
+                user_text = _reaction_line(str(event.get("text") or ""))
             self._add_entry("user", user_text)
             self.messages.append({"role": "user", "content": user_text})
             self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
@@ -757,7 +772,7 @@ class ChatApp(App[None]):
             self._orb_pending = None
             self._set_streaming(False)
             self._refresh_chat_title()  # the server titles a new chat from its first message
-        elif kind == "reply" and event.get("input_source") in ("voice", "discord"):
+        elif kind == "reply" and event.get("input_source") in ("voice", "discord", "discord-reaction"):
             pass  # already shown from "voice_transcript" / "user_message"
         elif kind == "reply":
             # A turn the orb started (the screenshot button): show what was sent too.

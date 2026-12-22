@@ -33,14 +33,15 @@ WS messages, client -> server:
 WS messages, server -> client:
 
 - ``{"type": "reply", "id", "reply", "emotion", "sfx", "mood", "source": "chat",
-  "request_id", "user_text", "has_image", "input_source", "display", "speak"}`` (broadcast to
+  "request_id", "user_text", "has_image", "input_source", "display", "speak", "react"?}`` (broadcast to
   every client, so the terminal and the orb both see every turn; ``request_id`` echoes the
-  sender's, else null)
+  sender's, else null; ``react`` is an emoji the Discord bot puts on the user's message)
 - ``{"type": "proactive", "id", "reply", "emotion", "sfx", "mood", "source": "proactive",
   "input_source", "display", "speak"}`` (broadcast)
 - ``{"type": "voice_transcript", "text", "input_source": "voice"}`` (broadcast before a voice reply)
 - ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?}``
-  before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only
+  before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only.
+  ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages
 - ``{"type": "orb_state", "state": "listening" | "hearing" | "thinking" | "speaking" | "idle"}``
 - ``{"type": "idle", "state": "awake" | "sleepy" | "asleep"}`` (broadcast on change)
 - ``{"type": "request_screenshot", "id"}`` (only when ``[idle] screen_checkin = true``)
@@ -55,10 +56,11 @@ and, unless a chat is in flight, the orb is hovered/in use, or the last orb chat
 (that call enforces not-asleep, cooldown, the per-hour cap and the daily-quota reserve).
 
 Reply routing (every reply/proactive payload): ``input_source`` is ``terminal`` (typed in the
-terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button), ``proactive`` or
-``discord``; ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
+terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button), ``proactive``,
+``discord`` or ``discord-reaction``; ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
 ``both`` (terminal + orb) for voice, and ``all`` (terminal + orb + Discord) otherwise; ``speak``
-is always true (the orb plays TTS unless muted). The Discord bot also mirrors terminal-typed
+is true (the orb plays TTS unless muted) except for ``discord-reaction`` and emoji-only replies.
+The Discord bot also mirrors terminal-typed
 turns unless ``[discord] mirror_terminal = false``.
 
 Voice (``[stt]``, sidecar in ``core/stt_sidecar.py``): ready -> listening, speech_start ->
@@ -110,6 +112,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from core.config import AppConfig
+from core.emoji import strip_emoji
 from core.history import ChatHistory
 
 HOST = "127.0.0.1"
@@ -126,10 +129,14 @@ SCREENSHOT_TIMEOUT_S = 10.0
 WATCHDOG_POLL_S = 1.0
 PLAYBACK_START_TIMEOUT_S = 2.0
 ORB_STATES = ("listening", "hearing", "thinking", "speaking", "idle")
-INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive", "discord")
-DISPLAY = {"terminal": "terminal", "voice": "both", "screenshot": "all", "proactive": "all", "discord": "all"}
+INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive", "discord", "discord-reaction")
+DISPLAY = {
+    "terminal": "terminal", "voice": "both", "screenshot": "all", "proactive": "all", "discord": "all",
+    "discord-reaction": "all",
+}
+UNSPOKEN_SOURCES = ("discord-reaction",)  # answered in text only
 CLIENT_KINDS = ("terminal", "orb", "discord", "other")
-SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", "discord")
+SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", "discord", "discord-reaction")
 ORB_GONE_GRACE_S = 3.0  # an orb that reconnects within this keeps the mic and playback state
 
 
@@ -175,7 +182,7 @@ class Stt(Protocol):
 def routing(input_source: str) -> dict[str, Any]:
     """Where a reply is shown (``DISPLAY``). Terminal-typed turns get no orb bubble, only speech."""
     source = input_source if input_source in INPUT_SOURCES else "terminal"
-    return {"input_source": source, "display": DISPLAY[source], "speak": True}
+    return {"input_source": source, "display": DISPLAY[source], "speak": source not in UNSPOKEN_SOURCES}
 
 
 def client_kind(tag: str | None) -> str:
@@ -394,6 +401,10 @@ class CompanionService:
             "source": result.source,
         }
         event.update(routing(input_source))
+        if not strip_emoji(result.reply):
+            event["speak"] = False  # emoji only: nothing to say aloud
+        if result.react is not None:
+            event["react"] = result.react
         return event
 
     async def _broadcast(self, event: dict[str, Any], *, only: str | None = None) -> None:
@@ -572,7 +583,9 @@ class CompanionService:
             return "screenshot"  # the orb only sends screenshots
         if kind == "other" and data.get("source") in SELF_DECLARED_SOURCES:
             return str(data["source"])
-        return "discord" if kind == "discord" else "terminal"
+        if kind == "discord":
+            return "discord-reaction" if data.get("source") == "discord-reaction" else "discord"
+        return "terminal"
 
     async def _announce_user_message(
         self,
@@ -588,7 +601,7 @@ class CompanionService:
         Terminals get terminal-typed text from the reply's ``user_text``, so only Discord needs
         the event for those. The sender recognises its own by ``request_id``.
         """
-        if input_source not in ("terminal", "discord"):
+        if input_source not in ("terminal", "discord", "discord-reaction"):
             return
         request_id, chat_id = data.get("request_id"), data.get("chat_id")
         event = {

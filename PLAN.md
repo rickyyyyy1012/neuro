@@ -430,5 +430,9 @@ visuals). This belongs with TTS/voice-driven interaction, later.
 - **Replies:** a Discord Reply sends `reply_to` = `{message_id, author_name, is_from_bot, content}` in the chat
   payload. `core.brain.reply_prefix` puts it in front of the user's text in the prompt; history stores only the
   text. A reply to a mirrored terminal line counts as the owner's message, not the bot's.
+- **Emoji (Phase 7a.6):** `core/emoji.py` strips emoji by code point range before Fish Audio; `orb/renderer/audio.js`
+  has the same ranges for the system voice. A user reaction is a chat turn with source `discord-reaction`
+  (`display` all, `speak` false). The brain's `react` field (nullable) becomes a Discord reaction on the user's
+  message; the bot remembers the last 20 by request id.
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the
   Manage Webhooks permission, and `Bridge.on_message` / `_reply_to` must recognise our own webhook.

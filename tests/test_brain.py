@@ -81,11 +81,12 @@ def _brain(tmp_path: Path, model: Any, memory: MemoryStore | None = None) -> Com
 def test_schema_shape() -> None:
     s = build_schema()
     assert isinstance(s, types.Schema) and s.type == types.Type.OBJECT
-    assert s.required == ["reply", "emotion", "sfx", "mood_delta", "new_memory"]
+    assert s.required == ["reply", "emotion", "sfx", "mood_delta", "new_memory", "react"]
     assert s.properties["emotion"].enum == list(EMOTIONS) and len(EMOTIONS) == 7
     assert s.properties["sfx"].enum == list(SFX) == ["none", "pop", "blip", "vine_boom"]
     assert s.properties["new_memory"].nullable is True
     assert s.properties["new_memory"].type == types.Type.STRING
+    assert s.properties["react"].nullable is True and s.properties["react"].type == types.Type.STRING
     delta = s.properties["mood_delta"]
     assert delta.type == types.Type.OBJECT and set(delta.properties) == {"energy", "mischief"}
     # SDK accepts it in a JSON-mode config.
@@ -131,6 +132,16 @@ def test_validate_coerces_enums_and_clamps_delta() -> None:
 @pytest.mark.parametrize("mem", [None, "", "   ", "null", 42])
 def test_validate_new_memory_empty_becomes_none(mem: Any) -> None:
     assert parse_and_validate({**GOOD, "new_memory": mem}).new_memory is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "react"),
+    [(None, None), ("\U0001f44d", "\U0001f44d"), (" \u2764\ufe0f ", "\u2764\ufe0f"), ("too long string here", None),
+     ("\U0001f44d" * 9, None), ("lol", None), (":fire:", None), ("null", None), ("", None), (7, None)],
+)
+def test_validate_react(raw: Any, react: str | None) -> None:
+    assert parse_and_validate({**GOOD, "react": raw}).react == react
+    assert parse_and_validate(GOOD).react is None  # the field may be missing
 
 
 # -------------------------------------------------------------- prompting
@@ -478,6 +489,20 @@ def test_persona_keeps_vocal_cues_off_by_default() -> None:
 
 def test_persona_allows_at_most_one_cue_per_reply() -> None:
     assert "AT MOST ONE" in COMPANION_SYSTEM_PROMPT
+
+
+def test_persona_emoji_and_react_rules() -> None:
+    assert "no emoji" not in COMPANION_SYSTEM_PROMPT
+    assert "up to 2 unicode emojis per reply" in COMPANION_SYSTEM_PROMPT
+    assert "Never :shortcode: syntax" in COMPANION_SYSTEM_PROMPT
+    assert "- react: optional single emoji" in COMPANION_SYSTEM_PROMPT
+
+
+async def test_reaction_turn_hides_quoted_cues_from_the_model(tmp_path: Path) -> None:
+    model = _FakeModel()
+    text = '[ricky reacted \U0001f44d to your message: "[sigh] fine"]'
+    await _brain(tmp_path, model).companion_turn(text, input_source="discord-reaction")
+    assert model.calls[0]["contents"][-1]["parts"][0]["text"] == '[ricky reacted \U0001f44d to your message: "fine"]'
 
 
 def _inline_parts(contents: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:

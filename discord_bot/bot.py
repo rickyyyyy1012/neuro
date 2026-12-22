@@ -8,7 +8,7 @@ gateway, so tests drive it with fakes; ``NeuroBot`` wires it to discord.py.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 import logging
 import sys
 from typing import Any
@@ -30,6 +30,8 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp")
 REMEMBERED_REQUESTS = 200
 CHATS_SHOWN = 15
+REMEMBERED_MESSAGES = 20  # user messages the bot can still react to
+REACTION_QUOTE_CHARS = 200  # how much of a reacted-to message is sent along
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 IMPORT_FOOTER = "imported from terminal history"
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
@@ -53,11 +55,16 @@ def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
     return [*pieces, text] if text else pieces
 
 
-async def send(target: Any, text: str) -> bool:
-    """Post to a channel or thread. A Discord failure is logged and returns False."""
+async def send(target: Any, text: str, posted: list[Any] | None = None) -> bool:
+    """Post to a channel or thread. A Discord failure is logged and returns False.
+
+    The messages that were posted are added to ``posted``.
+    """
     try:
         for piece in split_message(text):
-            await target.send(piece)
+            message = await target.send(piece)
+            if posted is not None:
+                posted.append(message)
     except discord.HTTPException as exc:  # includes Forbidden (403) and server errors (5xx)
         log.error("Discord refused a message (HTTP %s)", exc.status)
         return False
@@ -102,6 +109,8 @@ class Bridge:
         self.channel: Any | None = None  # set once the bot is ready
         self.bot_user_id: int | None = None
         self._sent: deque[str] = deque(maxlen=REMEMBERED_REQUESTS)  # request ids of our own turns
+        self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
+        self._logged_no_message = False
 
     # ---------------------------------------------------- Discord -> service
 
@@ -118,11 +127,61 @@ class Bridge:
         # Remembered before sending: the service can broadcast the turn before send_chat returns.
         request_id = uuid.uuid4().hex
         self._sent.append(request_id)
+        self._track(request_id, message)
         sent = await self.service.send_chat(
             text, chat_id=self.config.active_chat_id, image=image, request_id=request_id, reply_to=reply_to
         )
         if sent is None:
             await send(message.channel, SERVICE_DOWN)
+
+    async def on_reaction(self, payload: Any) -> None:
+        """Someone put an emoji on a message: if it is one of Neuro's, that is a chat turn."""
+        if payload.user_id == self.bot_user_id or payload.channel_id != self.config.chat_channel_id:
+            return
+        if payload.member is not None and payload.member.bot:
+            return
+        try:
+            message = await self.channel.fetch_message(payload.message_id)
+        except Exception as exc:  # noqa: BLE001 - a reaction is never worth an error in the channel
+            log.warning("could not fetch a message someone reacted to (%s)", type(exc).__name__)
+            return
+        if message.author.id != self.bot_user_id:
+            return
+        owner = self.config.owner_name
+        if message.content.startswith(terminal_prefix(owner)):
+            return  # the owner's own words, only posted by the bot
+        request_id = uuid.uuid4().hex
+        self._sent.append(request_id)
+        quote_text = message.content[:REACTION_QUOTE_CHARS]
+        sent = await self.service.send_chat(
+            f'[{owner} reacted {payload.emoji} to your message: "{quote_text}"]',
+            chat_id=self.config.active_chat_id, request_id=request_id, source="discord-reaction",
+        )
+        if sent is None:
+            await send(self.channel, SERVICE_DOWN)
+
+    def _track(self, request_id: str, message: Any) -> None:
+        self._messages[request_id] = message
+        while len(self._messages) > REMEMBERED_MESSAGES:
+            self._messages.popitem(last=False)
+
+    async def _react(self, event: dict[str, Any]) -> None:
+        """Put the emoji Neuro picked on the user's message."""
+        emoji = event.get("react")
+        if not emoji:
+            return
+        message = self._messages.get(str(event.get("request_id")))
+        if message is None:
+            if not self._logged_no_message:
+                self._logged_no_message = True
+                log.info("no Discord message to react to for this turn (logged once)")
+            return
+        try:
+            await message.add_reaction(emoji)
+        except discord.HTTPException as exc:  # not an emoji Discord knows, or no permission
+            log.warning("could not add a reaction (HTTP %s)", exc.status)
+        except (OSError, asyncio.TimeoutError) as exc:
+            log.warning("could not add a reaction (%s)", type(exc).__name__)
 
     async def _reply_to(self, message: Any) -> dict[str, Any] | None:
         """The message this one answers with Discord's Reply feature, or None if it is not a reply."""
@@ -165,14 +224,18 @@ class Bridge:
             reply = str(event.get("reply") or "")
             if reply and self._shows(event):
                 await send(self.channel, reply)
+                await self._react(event)
         elif kind == "user_message":
             source = str(event.get("source") or "other")
-            if source == "discord" or event.get("request_id") in self._sent:
+            if source in ("discord", "discord-reaction") or event.get("request_id") in self._sent:
                 return  # already in the channel
             if source == "terminal" and not self.config.mirror_terminal:
                 return
             prefix = terminal_prefix(self.config.owner_name) if source == "terminal" else f"[{source}] "
-            await send(self.channel, f"{prefix}{event.get('text') or ''}")
+            posted: list[Any] = []
+            await send(self.channel, f"{prefix}{event.get('text') or ''}", posted)
+            if posted and event.get("request_id"):
+                self._track(str(event["request_id"]), posted[0])
         elif kind == "error" and event.get("request_id") in self._sent:
             code = str(event.get("error") or "error")
             await send(self.channel, ERROR_TEXT.get(code, f"That didn't work ({code})."))
@@ -324,6 +387,10 @@ class NeuroBot(discord.Client):
     async def on_message(self, message: discord.Message) -> None:
         if self.bridge.channel is not None:
             await self.bridge.on_message(message)
+
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        if self.bridge.channel is not None:
+            await self.bridge.on_reaction(payload)
 
     async def close(self) -> None:
         if self._service_task is not None:

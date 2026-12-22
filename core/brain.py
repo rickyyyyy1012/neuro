@@ -16,6 +16,7 @@ import sys
 from typing import Any, Protocol
 
 from core.config import AppConfig
+from core.emoji import is_emoji
 from core.history import ChatHistory
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import EMOTIONS, SFX, build_system_instruction
@@ -27,6 +28,7 @@ COMPANION_CHAT_TITLE = "Companion"
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
 EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
+MAX_REACT_CHARS = 8  # one emoji; joined sequences such as families need several code points
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
@@ -56,6 +58,7 @@ class BrainResult:
     new_memory: str | None
     source: str = "chat"
     mood: dict[str, Any] = field(default_factory=dict)
+    react: str | None = None  # emoji to put on the user's message (Discord only)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -85,9 +88,12 @@ def build_schema() -> Any:
                 property_ordering=["energy", "mischief"],
             ),
             "new_memory": types.Schema(type=T.STRING, nullable=True),
+            "react": types.Schema(
+                type=T.STRING, nullable=True, description="One emoji to react with. Usually null."
+            ),
         },
-        required=["reply", "emotion", "sfx", "mood_delta", "new_memory"],
-        property_ordering=["reply", "emotion", "sfx", "mood_delta", "new_memory"],
+        required=["reply", "emotion", "sfx", "mood_delta", "new_memory", "react"],
+        property_ordering=["reply", "emotion", "sfx", "mood_delta", "new_memory", "react"],
     )
 
 
@@ -169,6 +175,7 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     - ``sfx``: one of ``SFX`` else ``"none"``.
     - ``mood_delta``: ``energy``/``mischief`` each clamped to +/-0.2 (missing/invalid -> 0).
     - ``new_memory``: trimmed string, or None if absent/empty.
+    - ``react``: an emoji of at most ``MAX_REACT_CHARS``; anything else (text, a shortcode, too long) -> None.
     """
     if not isinstance(raw, dict):
         raise BrainValidationError("model output is not a JSON object")
@@ -196,8 +203,14 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     if not new_memory or new_memory.lower() in ("null", "none"):
         new_memory = None
 
+    react = raw.get("react")
+    react = react.strip() if isinstance(react, str) else ""
+    if len(react) > MAX_REACT_CHARS or not is_emoji(react):
+        react = None
+
     return BrainResult(
-        reply=reply, emotion=emotion, sfx=sfx, mood_delta=mood_delta, new_memory=new_memory, source=source
+        reply=reply, emotion=emotion, sfx=sfx, mood_delta=mood_delta, new_memory=new_memory, source=source,
+        react=react,
     )
 
 
@@ -340,13 +353,16 @@ class CompanionBrain:
         input_source: str = "terminal",
         reply_to: dict[str, Any] | None = None,
     ) -> BrainResult:
-        """``input_source`` (terminal | voice | screenshot) only routes the reply's display in
-        the orb server; the prompt, schema and saved history are the same for every source.
+        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction) only routes
+        the reply's display in the companion service; the prompt, schema and saved history are the
+        same for every source.
         ``reply_to`` is the Discord message being answered: prompt only, never saved."""
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")
         saved = text or "[image]"
+        if input_source == "discord-reaction":
+            text = _strip_cues(text)  # it quotes one of our own past replies
         return await self._turn(
             prompt_text=text or "(look at this)",
             query=text,

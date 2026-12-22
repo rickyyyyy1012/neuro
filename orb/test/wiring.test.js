@@ -163,6 +163,13 @@ test("ema smooths toward the target", () => {
   assert.ok(v > 0.999);
 });
 
+test("stripEmoji keeps the system voice from reading emoji, and keeps other symbols", () => {
+  assert.equal(Audio.stripEmoji("hello \u{1F44B} world"), "hello world");
+  assert.equal(Audio.stripEmoji("Nice \u{1F44D}\u{1F3FD}."), "Nice.");
+  assert.equal(Audio.stripEmoji("\u2764\uFE0F"), "");
+  assert.equal(Audio.stripEmoji("20\u00B0C \u2014 ok"), "20\u00B0C \u2014 ok");
+});
+
 test("stripCues removes inline delivery cues for the system voice", () => {
   assert.equal(Audio.stripCues("[sigh] You said [whispers] later."), "You said later.");
   assert.equal(Audio.stripCues("no cues"), "no cues");
