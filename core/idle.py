@@ -34,8 +34,6 @@ class Seed:
 
 
 SEEDS: tuple[Seed, ...] = (
-    Seed("tod-greet", "time_of_day", "Comment on the time of day and what the user might be up to."),
-    Seed("tod-break", "time_of_day", "Given the time of day, suggest a tiny break (water, stretch, snack)."),
     Seed("tod-vibe", "time_of_day", "Say something playful about how the day is going so far."),
     Seed("mem-callback", "memory_callback", "Bring up something you remember about the user and ask a follow-up."),
     Seed("mem-project", "memory_callback", "Ask how an ongoing project or plan of the user's is going."),

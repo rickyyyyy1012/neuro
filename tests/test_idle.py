@@ -92,3 +92,8 @@ def test_seed_picker_is_used(tmp_path: Path) -> None:
         return cands[-1]
 
     assert c.maybe_proactive(10, _Quota(), seed_picker=pick) == seen[-1].text
+
+
+def test_no_seed_asks_for_a_remark_on_the_time_of_day() -> None:
+    """It would contradict the persona's time awareness rule."""
+    assert not [s.id for s in SEEDS if "time of day" in s.text.lower()]
