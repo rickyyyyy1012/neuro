@@ -68,7 +68,6 @@ and voice live in the companion service, which must be running first.
 - talks to your companion, which uses your Gemini quota and one memory shared by all channels, so things you
   told Neuro can come up when a guest asks
 - can use `/import` on any of your saved chats
-- **can make the bot capture your screen**, with `/screenshot` or a trigger phrase (see Screenshots)
 
 ## Channels
 
@@ -89,10 +88,10 @@ The bot can show Neuro the primary monitor of the PC it runs on:
 - a message that contains one of the `screen_trigger_phrases` (upper and lower case do not matter). If you
   attach a picture yourself, that one is used instead.
 
-**Anyone in a mapped channel can do this, guests too.** The picture goes to Gemini, and the answer, which can
-describe what is on your screen, goes to the channel. It is not posted in Discord or saved to disk.
-`screen_trigger_phrases = []` turns the phrases off. To limit `/screenshot`, use **Server Settings >
-Integrations > (the bot)** in Discord.
+**Only you can do this**, so `owner_user_id` must be set; with `0` screenshots are off. A guest's phrase is
+answered as normal text. The picture goes to Gemini, and is not posted in Discord or saved to disk, but the answer
+goes to the channel: everyone there can read what Neuro says about your screen.
+`screen_trigger_phrases = []` turns the phrases off.
 
 ## Run
 
@@ -205,7 +204,7 @@ They work in every mapped channel.
 - `/import <chat_id>` replays a chat into a new public thread of the current channel, oldest first. It takes an id or a
   title. Discord limits how fast bots post, so long chats take a while. Messages you write in the
   thread are not sent to the companion.
-- `/screenshot [text]` shows Neuro your screen (see Screenshots).
+- `/screenshot [text]` shows Neuro your screen (owner only, see Screenshots).
 - `/status` shows requests today, the model and the mood.
 
 ## Problems

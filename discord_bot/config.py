@@ -32,7 +32,7 @@ class DiscordConfig:
     mirror_terminal: bool = True  # post terminal-typed messages and their replies to Discord
     owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed messages are attributed to
     voice_enabled: bool = True  # false: /join is refused
-    owner_user_id: int = 0  # 0 = everyone on Discord is a guest
+    owner_user_id: int = 0  # 0 = everyone on Discord is a guest, and nobody can trigger a screenshot
     channels: dict[str, str] = field(default_factory=dict)  # channel id -> chat id or title
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
 

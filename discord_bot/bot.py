@@ -38,6 +38,8 @@ REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 VOICE_SETTLE_S = 1.0  # discord.py updates its voice connection shortly after the gateway event
 SCREENSHOT_TEXT = "Look at my screen."  # what /screenshot says when no text is given
 SCREENSHOT_FAILED = "I couldn't take a screenshot. The bot's log says why."
+SCREENSHOT_OWNER_ONLY = "Only my owner can show me the screen."
+SCREENSHOT_NO_OWNER = "Screenshots are off until `owner_user_id` is set under [discord] in config.toml."
 SCREENSHOT_FAILED_NOTE = "[the screenshot could not be taken]"  # goes to the model instead of the image
 IMPORT_FOOTER = "imported from terminal history"
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
@@ -168,8 +170,9 @@ class Bridge:
             return
         image, notes = await read_attachments(message.attachments)
         typed = message.clean_content.strip()
-        # A turn carries one image, and one the user attached is the one they mean.
-        if image is None and self.config.triggers_screenshot(typed):
+        # A turn carries one image, and one the user attached is the one they mean. It is the owner's
+        # screen, so a guest's phrase is just text.
+        if image is None and message.author.id == self.config.owner_user_id and self.config.triggers_screenshot(typed):
             image = await take_screenshot()
             if image is None:
                 notes.append(SCREENSHOT_FAILED_NOTE)
@@ -182,7 +185,10 @@ class Bridge:
             await send(message.channel, SERVICE_DOWN)
 
     async def screenshot(self, user: Any, channel: Any, text: str | None, respond: Any) -> None:
-        """``/screenshot``: a chat turn with a fresh capture of the owner's screen."""
+        """``/screenshot``: a chat turn with a fresh capture of the owner's screen. Owner only."""
+        if user.id != self.config.owner_user_id:
+            await respond(SCREENSHOT_OWNER_ONLY if self.config.owner_user_id else SCREENSHOT_NO_OWNER)
+            return
         text = (text or "").strip() or SCREENSHOT_TEXT
         image = await take_screenshot()
         if image is None:
@@ -440,7 +446,7 @@ class NeuroBot(discord.Client):
                 ),
             )
 
-        @self.tree.command(name="screenshot", description="Show me what is on the owner's screen right now")
+        @self.tree.command(name="screenshot", description="Show me your screen (owner only)")
         @app_commands.describe(text="What to say about it")
         async def screenshot(interaction: discord.Interaction, text: str | None = None) -> None:
             await self._answer(
@@ -579,6 +585,8 @@ async def run(config_path: str = str(DEFAULT_CONFIG_PATH)) -> int:
     except BotConfigError as exc:
         log.error("%s", exc)
         return 1
+    if not config.owner_user_id:
+        log.warning("owner_user_id is not set under [discord]: everyone is a guest, and screenshots are off")
     bot = NeuroBot(config, ServiceClient(load_config(config_path)))
     try:
         async with bot:

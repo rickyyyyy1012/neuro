@@ -442,6 +442,6 @@ visuals). This belongs with TTS/voice-driven interaction, later.
 - **Channels and speakers (Phase 8a):** `[discord] channels` maps channel ids to chat titles, resolved in
   `CompanionBrain.companion_turn` for Discord turns. `speaker` travels in the chat payload and becomes the last
   line of the system instruction; it is never saved. `discord_bot/screen.py` captures the primary monitor for
-  `/screenshot` and the trigger phrases. Not done: receiving voice (8b), per-speaker memory.
+  `/screenshot` and the trigger phrases, for the owner only. Not done: receiving voice (8b), per-speaker memory.
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the
   Manage Webhooks permission, and `Bridge.on_message` / `_reply_to` must recognise our own webhook.

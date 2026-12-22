@@ -650,10 +650,28 @@ async def test_ready_opens_every_mapped_channel(caplog: pytest.LogCaptureFixture
 @pytest.mark.parametrize("text", ["LOOK at my Screen please", "hey, what\u2019s on my screen?"])
 async def test_a_trigger_phrase_attaches_a_screenshot(shots: list[bytes], text: str) -> None:
     bridge, _main, friends, service = _two_channels()
-    await bridge.on_message(_message(text, channel=friends, author_id=8, name="Alice"))
+    await bridge.on_message(_message(text, channel=friends))
     sent, = service.sent
     assert sent["image"] == (shots[0], "image/png") and sent["text"] == text
-    assert sent["chat_id"] == "Friends" and sent["speaker"]["name"] == "Alice"
+    assert sent["chat_id"] == "Friends" and sent["speaker"] == {"id": "7", "name": "Ric", "is_owner": True}
+
+
+@pytest.mark.parametrize(("owner_id", "user_id", "answer"), [
+    (OWNER_ID, 8, "Only my owner"), (0, OWNER_ID, "`owner_user_id`"),  # not set: nobody, the owner included
+])
+async def test_only_the_owner_can_trigger_a_screenshot(shots: list[bytes], owner_id: int, user_id: int,
+                                                       answer: str) -> None:
+    bridge, channel, service = _bridge(owner_user_id=owner_id)
+    message = _message("look at my screen", channel=channel, author_id=user_id)
+    await bridge.on_message(message)
+    assert service.sent[0]["text"] == "look at my screen" and service.sent[0]["image"] is None  # still a normal turn
+    answers: list[str] = []
+
+    async def respond(text: str) -> None:
+        answers.append(text)
+
+    await bridge.screenshot(message.author, channel, "peek", respond)
+    assert answer in answers[0] and len(service.sent) == 1 and shots == []
 
 
 async def test_no_screenshot_without_a_phrase_in_a_mapped_channel(shots: list[bytes]) -> None:
@@ -670,7 +688,7 @@ async def test_a_failed_capture_is_said_and_never_loses_the_message(monkeypatch:
         raise screen_module.ScreenCaptureError("ScreenShotError")
 
     monkeypatch.setattr(bot_module, "capture_primary_png", broken)
-    bridge, channel, service = _bridge()
+    bridge, channel, service = _bridge(owner_user_id=OWNER_ID)
     await bridge.on_message(_message("look at my screen", channel=channel))
     assert service.sent[0]["image"] is None
     assert service.sent[0]["text"] == "look at my screen\n[the screenshot could not be taken]"

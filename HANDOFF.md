@@ -6,7 +6,7 @@ use this to orient, then read only files relevant to the next phase.
 ## Repo state
 - master: includes Phases 1–7b (Discord text bot merged on top of the STT fixes)
 - feat/discord-8a-channels-identity-screen: Phase 8a, not merged yet
-- Python tests: 430 passed (`python -m pytest -q`)
+- Python tests: 432 passed (`python -m pytest -q`)
 - Node tests: 77 passed (`cd orb && npm test`)
 
 ## Phases
@@ -105,7 +105,7 @@ use this to orient, then read only files relevant to the next phase.
     "You are talking to Alice (guest) via Discord." ("... ricky (owner)." for everything at the PC).
     `owner_user_id = 0` makes everyone a guest: the user has to set it.
   - `/screenshot [text]` and `screen_trigger_phrases` capture the primary monitor (`discord_bot/screen.py`, mss).
-    Anyone in a mapped channel can trigger them (as specified).
+    Owner only (user decision): with `owner_user_id = 0` nobody can; a guest's phrase is normal text.
   - Deferred: receiving voice and a voice screenshot trigger (8b), per-speaker memory. Facts and the summary are
     still shared by all channels, and history does not store who said what.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
