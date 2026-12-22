@@ -5,10 +5,15 @@ and voice live in the companion service, which must be running first.
 
 ## Set up
 
-1. **Install the library** into the main Python environment (not the STT one):
+1. **Create the bot's own environment** (Python 3.12) from the repo root. The main Python 3.15 environment
+   cannot run the voice part, see the note in `requirements.txt`:
 
    ```powershell
-   python -m pip install -r discord_bot/requirements.txt
+   py -3.12 -m venv discord_bot/.venv
+   ```
+
+   ```powershell
+   discord_bot\.venv\Scripts\python -m pip install -r discord_bot/requirements.txt
    ```
 
 2. **Create the bot.** Open <https://discord.com/developers/applications>, choose
@@ -65,7 +70,7 @@ python -m core.companion_service
 ```
 
 ```powershell
-python -m discord_bot.bot
+discord_bot\.venv\Scripts\python -m discord_bot.bot
 ```
 
 If the service is not running, the bot says so and exits with code 1. If the service stops later,
@@ -77,9 +82,13 @@ This puts a minimized shortcut for each in your Startup folder. Run it from the 
 
 ```powershell
 $shell = New-Object -ComObject WScript.Shell
-foreach ($module in 'core.companion_service', 'discord_bot.bot') {
+$pythons = @{
+    'core.companion_service' = (Get-Command python).Source
+    'discord_bot.bot' = (Resolve-Path 'discord_bot\.venv\Scripts\python.exe').Path
+}
+foreach ($module in $pythons.Keys) {
     $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) "neuro $module.lnk"))
-    $link.TargetPath = (Get-Command python).Source
+    $link.TargetPath = $pythons[$module]
     $link.Arguments = "-m $module"
     $link.WorkingDirectory = (Get-Location).Path
     $link.WindowStyle = 7
@@ -132,7 +141,7 @@ call. To talk to it, type in Discord, or speak to the orb's microphone while the
    ffmpeg -version
    ```
 
-   The Python side (PyNaCl) comes with `discord_bot/requirements.txt`.
+   The Python side (PyNaCl, davey) comes with `discord_bot/requirements.txt`.
 
 2. **Give the bot Connect and Speak** (and View Channel, if the voice channel is private), either way:
    - invite it again from **URL Generator** with **Connect** and **Speak** added to the permissions above, or
@@ -176,4 +185,5 @@ They work only in the companion channel.
 | `cannot open chat_channel_id` | check the id, and that the bot can see the channel |
 | `slash commands not registered` | check `guild_id`, and invite again with `applications.commands` |
 | `companion service not reachable` | start `python -m core.companion_service` first |
+| none, but the bot lights up green in the call and you hear nothing | wrong discord.py/davey pair: start the bot with `discord_bot\.venv\Scripts\python`, and install only the pinned versions |
 | `ffmpeg not found or not runnable` | install ffmpeg (see Voice), then restart the bot from a new terminal |

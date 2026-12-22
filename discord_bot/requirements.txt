@@ -1,1 +1,8 @@
-discord.py[voice]>=2.4
+# The Discord bot's own environment (Python 3.12 venv in discord_bot/.venv, see README.md).
+# These two are pinned as a pair: discord.py 2.7.1 does not finish davey 0.2's key exchange, and the
+# bot is then silent in calls. davey 0.1.7 has no Windows x64 wheel for Python 3.15, hence the venv.
+discord.py[voice]==2.7.1
+davey==0.1.7
+# Used by the parts of core/ that the bot shares with the app
+keyring>=25.0.0
+tomli-w>=1.0.0

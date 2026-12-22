@@ -1,4 +1,4 @@
-"""Discord text bot for the companion. Run: ``python -m discord_bot.bot``.
+"""Discord bot for the companion. Run: ``discord_bot\\.venv\\Scripts\\python -m discord_bot.bot``.
 
 The bot has no brain of its own. It forwards messages from one channel to the companion
 service and posts what the service broadcasts. ``Bridge`` holds that logic without touching the

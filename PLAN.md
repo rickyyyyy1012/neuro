@@ -437,6 +437,7 @@ visuals). This belongs with TTS/voice-driven interaction, later.
 - **Voice send (Phase 7b):** `discord_bot/voice.py` (`VoiceController`) joins self-deafened and plays `/tts/<id>`
   through ffmpeg. The bot reports `voice_state`; `CompanionService._speak_to` picks the speaker per reply
   (`speak_to`: `orb` and/or `discord`). Terminal-typed turns always go to the orb. The echo guard only pauses the
-  mic when the orb itself speaks. Not done: receiving voice (7c).
+  mic when the orb itself speaks. The bot has its own Python 3.12 venv because of davey (see HANDOFF). Not done:
+  receiving voice (7c).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the
   Manage Webhooks permission, and `Bridge.on_message` / `_reply_to` must recognise our own webhook.

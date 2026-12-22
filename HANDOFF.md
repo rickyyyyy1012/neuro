@@ -65,7 +65,7 @@ use this to orient, then read only files relevant to the next phase.
     its own with `--shutdown-on-last-client`. No parent-pipe watchdog any more.
   - Port + token are published in `memory/service.json`; `core/service_link.py` finds the service.
   - The terminal attaches at startup ("Service: attached"). Ctrl+Q never stops the service.
-  - `python -m discord_bot.bot`: one channel <-> the Companion chat, `/import`, `/chats`, `/status`.
+  - `discord_bot\.venv\Scripts\python -m discord_bot.bot`: one channel <-> the Companion chat, `/import`, `/chats`, `/status`.
     Setup in `discord_bot/README.md`. Terminal messages are mirrored to Discord unless
     `[discord] mirror_terminal = false`.
   - In always-on mode the mic is open only while an orb is connected.
@@ -86,7 +86,11 @@ use this to orient, then read only files relevant to the next phase.
   - `/join <channel>`, `/leave`, `/vmute`, `/vcstatus`. The bot joins deafened and speaks replies in the call.
   - Replies carry `speak_to` (`orb` and/or `discord`); `speak` = it is non-empty. In a call the bot speaks and
     the orb is silent (`[discord] voice_mute_orb`); terminal-typed turns are always spoken by the orb.
-  - Needs ffmpeg on PATH and the Connect + Speak permissions. PyNaCl 1.5.0 works on Python 3.15.
+  - Needs ffmpeg on PATH and the Connect + Speak permissions.
+  - The bot runs in its own Python 3.12 venv (`discord_bot/.venv`) with discord.py 2.7.1 + davey 0.1.7.
+    With davey 0.2 the bot lights up green but is silent: discord.py 2.7.1 never calls `prepare_transition` /
+    `execute_transition` (fix not released: Rapptz/discord.py PR 10548). davey 0.1.7 has no Windows x64 wheel
+    for Python 3.15. Do not patch discord.py for this (user decision).
   - Known limit: the orb's mic stays open while the bot speaks, so use headphones.
   - Unverified live. Next: 7c = receiving voice.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).

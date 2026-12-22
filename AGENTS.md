@@ -108,7 +108,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Run the app**: `python -m app`
 - **Run the companion service** (optional, always-on): `python -m core.companion_service`. The terminal attaches
   to it at startup ("Service: attached"); without it the terminal runs locally as before.
-- **Run the Discord bot**: `python -m discord_bot.bot` (needs the service; setup in `discord_bot/README.md`).
+- **Run the Discord bot**: `discord_bot\.venv\Scripts\python -m discord_bot.bot` (needs the service; setup in `discord_bot/README.md`).
+  It runs in its own Python 3.12 venv: discord.py 2.7.1 + davey 0.1.7 are pinned as a pair (davey 0.2 = silent
+  calls). The main environment only needs discord.py for the tests.
 - **Run tests**: `python -m pytest`
 - **Default test/dev provider**: `FakeProvider` (configured via `[app] provider = "fake"` in `config.toml`).
 - **Keybindings**: `F6` pop out to the desktop orb (the terminal stays usable and chats through the orb server until the orb closes; F1/F4/new chat wait until then), `F1` settings modal, `F2` copy last assistant response, `F3` cycle theme (persisted), `F4` chat history popup, `Ctrl+N` / `Ctrl+L` new chat (same action; the old chat stays in history), `Ctrl+C` copy selection (does **not** quit), `Ctrl+V` / right-click paste, `Ctrl+Q` quit.
