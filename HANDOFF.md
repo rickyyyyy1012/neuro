@@ -10,7 +10,7 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 11 (daily backups) came after that, see "Phases".
 - Phase 14 (hosted mode, fastembed) is on master, see "Phases".
 - Phase 15 (the service in its own Python 3.12 venv) is on master, see "Phases".
-- Phase 16 (auto voice follow) is on `feat/auto-voice-follow`, not merged, see "Phases".
+- Phase 16 (auto voice follow) is on master, see "Phases".
 - Tests: 573 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
@@ -245,7 +245,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     ("Thinking…"). If the service stops later, the model is loaded by the first local message, which then takes about 15 s.
   - Whisper gets `cpu_threads=1` only when hosted: a 6 s sentence takes 0.7 s on the PC again, not 1.5 s.
   - `[memory] model_cache_dir = ".cache/fastembed"`: the default is the Temp folder, which Windows cleans up.
-- Phase 16 — AUTO VOICE FOLLOW — DONE (on `feat/auto-voice-follow`, not checked live):
+- Phase 16 — AUTO VOICE FOLLOW — DONE (merged, not checked live):
   - `[discord] auto_voice = true` (needs `voice_enabled` and `owner_user_id`). The bot joins, changes and leaves voice with the
     owner, on `guild_id` only. `/autovoice on|off` (owner only) changes it until the bot restarts; `/vcstatus` shows it.
   - It mirrors the owner: when the owner leaves, the bot leaves, also if friends are still in the channel or it came by `/join`.
