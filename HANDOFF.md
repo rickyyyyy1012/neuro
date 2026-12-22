@@ -4,7 +4,7 @@ Read this first in a fresh Claude Code session. Do NOT re-read every file —
 use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
-- master: includes Phases 1–7a.5 (Discord text bot merged on top of the STT fixes)
+- master: includes Phases 1–7a.6 (Discord text bot merged on top of the STT fixes)
 - Python tests: 375 passed (`python -m pytest -q`)
 - Node tests: 76 passed (`cd orb && npm test`)
 
@@ -77,11 +77,12 @@ use this to orient, then read only files relevant to the next phase.
   - Discord replies send `reply_to` to the brain, which prefixes the prompt with the quoted message
     (300 characters, cues stripped, not saved to history). The terminal shows the first 60.
   - Verified live (2026-12-22).
-- Phase 7a.6 — EMOJI — DONE (feat/discord-7a6-emoji):
+- Phase 7a.6 — EMOJI — DONE (merged):
   - A reaction on one of Neuro's messages is a chat turn (`discord-reaction`), answered in text only.
   - Replies may contain emoji; `core/emoji.py` strips them before TTS. JSON schema has a nullable `react`:
     the emoji Neuro puts on the user's Discord message (needs the Add Reactions permission).
-  - Unverified live. Next: 7b/7c = Discord voice.
+  - Verified live in Discord (2026-12-22). Not checked by ear: emoji being left out of speech.
+    Next: 7b/7c = Discord voice.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ### STT details (from STT branch HANDOFF)
