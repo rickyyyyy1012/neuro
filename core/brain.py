@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 from core.config import AppConfig
 from core.emoji import is_emoji
-from core.history import ChatHistory
+from core.history import ChatHistory, parse_ts
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction
@@ -106,6 +106,14 @@ def speaker_key(speaker: dict[str, Any] | None) -> str:
 def _strip_cues(text: str) -> str:
     """Drop vocal cue tags so the model does not imitate its own past cues."""
     return _CUE_TAG.sub("", text).strip()
+
+
+def last_reply_at(history_entries: Sequence[dict[str, str]]) -> datetime | None:
+    """When the chat's last assistant message was stored; None if there is none or its ``ts`` is unreadable."""
+    for entry in reversed(history_entries):
+        if entry.get("role") == "assistant":
+            return parse_ts(entry.get("ts"))
+    return None
 
 
 def reply_prefix(reply_to: dict[str, Any]) -> str:
@@ -294,9 +302,9 @@ class CompanionBrain:
         return self.memory.read_summary()
 
     def _load_messages(self, chat_id: str) -> list[dict[str, str]]:
-        """Stored messages, or none (with a warning) if the chat file is missing or unreadable."""
+        """Stored messages with their ``ts``, or none (with a warning) if the chat file is missing or unreadable."""
         try:
-            return self.history.load_messages(chat_id)
+            return self.history.load_entries(chat_id)
         except (OSError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not read chat history ({type(exc).__name__})", file=sys.stderr)
             return []
@@ -332,6 +340,7 @@ class CompanionBrain:
         system = build_system_instruction(
             mood, now, self._summary(memory_of), max_reply_chars=self.config.companion.max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
+            last_reply_at=last_reply_at(history_messages),
         )
 
         raw = await self.model.generate_json(system, contents, self.schema, source=source)

@@ -190,8 +190,8 @@ class ChatHistory:
         items = self._read_lines(chat_id)
         meta = items[0] if items and items[0].get("type") == "meta" else {}
         messages = [i for i in items if i.get("type") != "meta"]
-        created = _parse_ts(meta.get("created_at")) or _mtime(self._path(chat_id))
-        updated = _parse_ts(messages[-1].get("ts")) if messages else None
+        created = parse_ts(meta.get("created_at")) or _mtime(self._path(chat_id))
+        updated = parse_ts(messages[-1].get("ts")) if messages else None
         return ChatInfo(
             id=chat_id,
             title=str(meta.get("title") or DEFAULT_TITLE),
@@ -237,7 +237,7 @@ class ChatHistory:
         return chats[0].id if chats else None
 
 
-def _parse_ts(raw: object) -> datetime | None:
+def parse_ts(raw: object) -> datetime | None:
     if not isinstance(raw, str):
         return None
     try:

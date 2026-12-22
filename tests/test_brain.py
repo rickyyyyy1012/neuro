@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -19,6 +19,7 @@ from core.brain import (
     build_contents,
     build_schema,
     enforce_cues,
+    last_reply_at,
     parse_and_validate,
     speaker_key,
 )
@@ -236,7 +237,87 @@ async def test_history_cues_hidden_from_model_but_fresh_reply_keeps_them(tmp_pat
 def test_system_instruction_includes_mood_time_summary() -> None:
     text = build_system_instruction(MoodState(energy=0.9, mischief=0.1), NOW, "User is Ric.", max_reply_chars=123)
     assert "123 characters" in text and "energy high" in text
-    assert "[Local time]" in text and "[Memory Summary]\nUser is Ric." in text
+    assert "Current time:" in text and "[Memory Summary]\nUser is Ric." in text
+
+
+# --------------------------------------------------------- time awareness
+
+LONDON = timezone(timedelta(0), "Europe/London")
+FROZEN = datetime(2026, 12, 22, 21, 47, tzinfo=LONDON)
+
+
+def test_system_instruction_time_line() -> None:
+    text = build_system_instruction(MoodState(), FROZEN)
+    line = "Current time: Tuesday, 22 December 2026, 21:47 (Europe/London). Time of day: late evening."
+    assert line in text.splitlines()
+    assert "[Your mood]" in text and "[Local time]" not in text
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "label"),
+    [(4, 59, "night"), (5, 0, "morning"), (11, 59, "morning"), (12, 0, "afternoon"), (16, 59, "afternoon"),
+     (17, 0, "evening"), (20, 59, "evening"), (21, 0, "late evening"), (23, 59, "late evening"), (0, 0, "night")],
+)
+def test_time_of_day_boundaries(hour: int, minute: int, label: str) -> None:
+    text = build_system_instruction(MoodState(), FROZEN.replace(hour=hour, minute=minute))
+    assert f"{hour:02}:{minute:02} (Europe/London). Time of day: {label}." in text
+
+
+@pytest.mark.parametrize(
+    ("gap", "words"),
+    [(timedelta(seconds=-5), "just now"), (timedelta(seconds=30), "just now"), (timedelta(seconds=60), "1 minute ago"),
+     (timedelta(minutes=5), "5 minutes ago"), (timedelta(minutes=59, seconds=59), "59 minutes ago"),
+     (timedelta(hours=1), "1 hour ago"), (timedelta(hours=2), "2 hours ago"), (timedelta(hours=23, minutes=59), "23 hours ago"),
+     (timedelta(days=1), "1 day ago"), (timedelta(days=3), "3 days ago")],
+)
+def test_gap_since_last_reply(gap: timedelta, words: str) -> None:
+    text = build_system_instruction(MoodState(), FROZEN, last_reply_at=(FROZEN - gap).astimezone(timezone.utc))
+    assert f"\nYour last message to this user was {words}." in text
+
+
+def test_last_reply_at_uses_the_last_assistant_entry() -> None:
+    entries = [
+        {"ts": "2026-12-22T10:00:00+00:00", "role": "assistant", "content": "a"},
+        {"ts": "2026-12-22T11:00:00+00:00", "role": "assistant", "content": "b"},
+        {"ts": "2026-12-22T12:00:00+00:00", "role": "user", "content": "c"},
+    ]
+    assert last_reply_at(entries) == datetime(2026, 12, 22, 11, tzinfo=timezone.utc)
+    assert last_reply_at(entries[2:]) is None and last_reply_at([]) is None
+    assert last_reply_at([{"ts": "", "role": "assistant", "content": "a"}]) is None
+
+
+async def test_time_and_gap_are_rebuilt_every_turn_and_never_stored(tmp_path: Path) -> None:
+    now = FROZEN
+    model = _FakeModel()
+    brain = CompanionBrain(
+        _config(), model, ChatHistory(tmp_path / "history", clock=lambda: now),
+        mood_path=tmp_path / "mood.json", clock=lambda: now,
+    )
+    await brain.companion_turn("hi")
+    now += timedelta(hours=4)
+    await brain.companion_turn("hey")
+
+    first, second = (call["system"] for call in model.calls)
+    assert "22 December 2026, 21:47" in first and "Your last message to this user was" not in first
+    assert "Wednesday, 23 December 2026, 01:47 (Europe/London). Time of day: night." in second
+    assert "Your last message to this user was 4 hours ago." in second
+    # Neither the prompt's messages nor the stored ones carry a time.
+    assert [c["parts"][0]["text"] for c in model.calls[1]["contents"]] == ["hi", GOOD["reply"], "hey"]
+    path = tmp_path / "history" / f"{brain.companion_chat_id()}.jsonl"
+    stored = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()[1:]]
+    assert [m["content"] for m in stored] == ["hi", GOOD["reply"], "hey", GOOD["reply"]]
+    assert all(set(m) == {"ts", "role", "content"} for m in stored)
+
+
+def test_default_clock_is_local_time_with_a_timezone_name(tmp_path: Path) -> None:
+    brain = CompanionBrain(_config(), _FakeModel(), ChatHistory(tmp_path / "history"))
+    now = brain._clock()
+    assert now.utcoffset() == datetime.now().astimezone().utcoffset() and now.tzname()
+
+
+def test_persona_time_rule() -> None:
+    assert "Do NOT open a reply by stating the time" in COMPANION_SYSTEM_PROMPT
+    assert "Most replies should not mention the time" in COMPANION_SYSTEM_PROMPT
 
 
 # ------------------------------------------------------------------ brain

@@ -34,6 +34,14 @@ Output rules:
 - react: optional single emoji to react to the user's message. Rarely: only when
   a reaction speaks louder than words. Usually null.
 - If a screenshot is attached, react briefly to something visibly on screen.
+- Time awareness: You always know the current time and how long it has been
+  since your last reply. Do NOT open a reply by stating the time, date, or day.
+  Do NOT remark on the time of day unless the user asks (e.g. "what time is
+  it?"), or it is directly relevant to what they said (e.g. they say they're
+  going to bed — you can acknowledge the late hour), or a long gap
+  (hours/days) genuinely makes a comment natural.
+  Most replies should not mention the time at all. Use the time to shape your
+  tone subtly (don't be peppy at 3 AM) but never announce it.
 """
 
 
@@ -43,9 +51,29 @@ def _part_of_day(now: datetime) -> str:
         return "morning"
     if 12 <= h < 17:
         return "afternoon"
-    if 17 <= h < 22:
+    if 17 <= h < 21:
         return "evening"
-    return "late night"
+    if h >= 21:
+        return "late evening"
+    return "night"
+
+
+def _time_line(now: datetime) -> str:
+    """``now`` in its own timezone, labelled with the name the OS gives it (on Windows not an IANA name)."""
+    date = f"{now:%A}, {now.day} {now:%B %Y}"
+    return f"Current time: {date}, {now:%H:%M} ({now.tzname()}). Time of day: {_part_of_day(now)}."
+
+
+def _gap(now: datetime, then: datetime) -> str:
+    """How long ago ``then`` was, in the largest whole unit up to days."""
+    seconds = (now - then).total_seconds()
+    if seconds < 60:
+        return "just now"
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            n = int(seconds // size)
+            break
+    return f"{n} {unit}{'' if n == 1 else 's'} ago"
 
 
 def build_system_instruction(
@@ -55,16 +83,22 @@ def build_system_instruction(
     *,
     max_reply_chars: int = 300,
     speaker: dict[str, Any] | None = None,
+    last_reply_at: datetime | None = None,
 ) -> str:
-    """Persona + current mood + local time + rolling summary (if any) + who is talking (if given).
+    """Persona + current mood + time + rolling summary (if any) + who is talking (if given).
 
+    ``now`` must be timezone-aware local time. ``last_reply_at`` is when this chat's last assistant
+    message was stored; None (no such message) leaves the gap line out.
     ``speaker`` is ``{"id", "name", "is_owner"}``; only Discord speakers have an id.
     """
+    time_block = _time_line(now)
+    if last_reply_at is not None:
+        time_block += f"\nYour last message to this user was {_gap(now, last_reply_at)}."
     parts = [
         COMPANION_SYSTEM_PROMPT.rstrip(),
         f"[Limits] reply is at most {max_reply_chars} characters.",
         f"[Your mood] {mood.describe()}",
-        f"[Local time] {now.strftime('%A %Y-%m-%d %H:%M')} ({_part_of_day(now)})",
+        time_block,
     ]
     if summary.strip():
         parts.append(f"[Memory Summary]\n{summary.strip()}")
