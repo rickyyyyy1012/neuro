@@ -75,6 +75,16 @@ use this to orient, then read only files relevant to the next phase.
   - Next: 7b/7c = Discord voice.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
+### STT details (from STT branch HANDOFF)
+- Silent STT root cause: `silero-vad` was not in the STT venv, so RealtimeSTT fell back to
+  `torch.hub`, whose "trust this repository? (y/N)" prompt read the sidecar's stdin command pipe and
+  crashed it (never `ready`). Fix: `silero-vad` is in `stt/requirements.txt`, and the sidecar swaps
+  `sys.stdin` for devnull (`claim_stdin`; commands use the saved pipe).
+- State colours, first version: thinking violet (150,95,255), listening cyan (0,200,255), hearing aqua
+  (30,255,245). Softened in d5ab3ca; the current values in `orb/renderer/states.js` are thinking
+  (112,62,196), hearing (58,176,200), and listening = idle (dim neutral, no colour or pulse).
+- Visual check (cwd `orb/`): `electron e2e/state_capture.js <OUT_DIR>` writes `state_sheet.png`.
+
 ## Key decisions (do NOT re-litigate)
 - Electron for orb: click-through via setIgnoreMouseEvents(true, { forward: true })
   + renderer hit-test sends over:bool to main
