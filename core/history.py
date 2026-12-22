@@ -16,6 +16,9 @@ Each chat file starts with a metadata line, followed by one message per line::
 ``updated_at`` is the timestamp of the last message (or ``created_at`` for an
 empty chat) and ``message_count`` is derived by scanning the file, so appending
 never rewrites existing lines. Renaming rewrites the file's first line.
+
+A roleplay chat has two more metadata fields, ``"mode": "roleplay"`` and ``"scenario": "..."``; a chat
+without ``mode`` is a normal one.
 """
 
 from __future__ import annotations
@@ -33,6 +36,10 @@ DEFAULT_HISTORY_DIR = Path("history")
 DEFAULT_TITLE = "New chat"
 LEGACY_TITLE = "Legacy"
 TITLE_MAX_CHARS = 50
+ROLEPLAY_MODE = "roleplay"
+ROLEPLAY_TITLE_MAX_CHARS = 100  # Discord's limit for a thread name
+SCENARIO_MAX_CHARS = 2000
+SCENARIO_PREVIEW_CHARS = 120
 _LAST_FILE = "last.json"
 _ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}(?:-\d+)?$")
 
@@ -55,6 +62,11 @@ def default_title(text: str, limit: int = TITLE_MAX_CHARS) -> str:
     if space >= limit // 2:
         cut = cut[:space]
     return cut.rstrip(" .,;:-") + "…"
+
+
+def one_line(text: str, limit: int) -> str:
+    """``text`` on one line, cut hard at ``limit`` characters."""
+    return " ".join(text.split())[:limit].rstrip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,19 +127,31 @@ class ChatHistory:
                 f.write(json.dumps(item, ensure_ascii=False) + "\n")
         os.replace(tmp, path)
 
-    def _meta(self, chat_id: str) -> dict[str, Any]:
-        with self._path(chat_id).open("r", encoding="utf-8") as f:
-            first = f.readline().strip()
+    # ------------------------------------------------------------------ api
+
+    def get_meta(self, chat_id: str) -> dict[str, Any]:
+        """The chat's metadata line, or ``{}`` if there is no such chat or no readable metadata."""
         try:
-            meta = json.loads(first) if first else {}
-        except json.JSONDecodeError:
-            meta = {}
+            with self._path(chat_id).open("r", encoding="utf-8") as f:
+                meta = json.loads(f.readline())
+        except (OSError, ValueError):  # ValueError: not a chat id, not JSON, or not UTF-8
+            return {}
         return meta if isinstance(meta, dict) and meta.get("type") == "meta" else {}
 
-    # ------------------------------------------------------------------ api
+    def roleplay_scenario(self, chat_id: str) -> str | None:
+        """The scenario of a roleplay chat; None for a normal (or missing) chat."""
+        meta = self.get_meta(chat_id)
+        return str(meta.get("scenario") or "") if meta.get("mode") == ROLEPLAY_MODE else None
 
     def create_chat(self, title: str = DEFAULT_TITLE) -> str:
         """Create an empty chat and return its id (``YYYY-MM-DD-HHMM[-N]``)."""
+        return self._create(title)
+
+    def create_roleplay_chat(self, title: str, scenario: str) -> str:
+        """Like ``create_chat``, for a chat that is a roleplay of ``scenario``."""
+        return self._create(title, mode=ROLEPLAY_MODE, scenario=scenario)
+
+    def _create(self, title: str, **extra: str) -> str:
         self.base_dir.mkdir(parents=True, exist_ok=True)
         now = self._now()
         base = now.strftime("%Y-%m-%d-%H%M")
@@ -136,7 +160,7 @@ class ChatHistory:
             try:
                 # "x" mode makes the uniqueness check atomic.
                 with self._path(chat_id).open("x", encoding="utf-8") as f:
-                    meta = {"type": "meta", "id": chat_id, "title": title, "created_at": now.isoformat()}
+                    meta = {"type": "meta", "id": chat_id, "title": title, "created_at": now.isoformat(), **extra}
                     f.write(json.dumps(meta, ensure_ascii=False) + "\n")
                 return chat_id
             except FileExistsError:
@@ -153,7 +177,7 @@ class ChatHistory:
         entry = {"ts": self._now().isoformat(), "role": role, "content": content}
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        if role == "user" and self._meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
+        if role == "user" and self.get_meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
             self.set_title(chat_id, default_title(content))
 
     def load_messages(self, chat_id: str) -> list[dict[str, str]]:
@@ -180,6 +204,19 @@ class ChatHistory:
         else:
             items.insert(0, {"type": "meta", "id": chat_id, "title": title, "created_at": self._now().isoformat()})
         self._write_lines(chat_id, items)
+
+    def update_title(self, chat_id: str, new_title: str) -> None:
+        """Rewrite the metadata line only: the message lines are kept byte for byte (``set_title`` re-encodes them)."""
+        meta = self.get_meta(chat_id)
+        if not meta:
+            self.set_title(chat_id, new_title)
+            return
+        path = self._path(chat_id)
+        _old, newline, messages = path.read_bytes().partition(b"\n")
+        meta["title"] = " ".join(new_title.split()) or DEFAULT_TITLE
+        tmp = path.with_suffix(".jsonl.tmp")
+        tmp.write_bytes(json.dumps(meta, ensure_ascii=False).encode("utf-8") + newline + messages)
+        os.replace(tmp, path)
 
     def delete_chat(self, chat_id: str) -> None:
         self._path(chat_id).unlink(missing_ok=True)

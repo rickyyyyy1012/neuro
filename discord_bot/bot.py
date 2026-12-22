@@ -3,6 +3,10 @@
 The bot has no brain of its own. It forwards messages from the ``[discord] channels`` to the companion
 service, each channel into its own chat, and posts what the service broadcasts. ``Bridge`` holds that
 logic without touching the gateway, so tests drive it with fakes; ``NeuroBot`` wires it to discord.py.
+
+A roleplay (``/rp start``) is a thread with a chat of its own; ``discord_bot.rp`` remembers which. That the chat is
+a roleplay is written in the chat itself, so the bot only has to send the right chat id. Messages in any
+other thread are ignored.
 """
 
 from __future__ import annotations
@@ -21,8 +25,10 @@ import discord
 from discord import app_commands
 
 from core.config import DEFAULT_CONFIG_PATH, load_config
+from core.history import ROLEPLAY_TITLE_MAX_CHARS, SCENARIO_MAX_CHARS, SCENARIO_PREVIEW_CHARS, one_line
 from core.process_control import BOT_LOCK_NAME, claim_single_instance, pid_file, stop_on_ctrl_break
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token
+from discord_bot.rp import REGISTRY_PATH, Entry, ThreadRegistry
 from discord_bot.screen import ScreenCaptureError, capture_primary_png
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
 from discord_bot.voice import VoiceController, VoiceError
@@ -48,6 +54,13 @@ SCREENSHOT_FAILED = "I couldn't take a screenshot. The bot's log says why."
 SCREENSHOT_OWNER_ONLY = "Only my owner can show me the screen."
 SCREENSHOT_NO_OWNER = "Screenshots are off until `owner_user_id` is set under [discord] in config.toml."
 SCREENSHOT_FAILED_NOTE = "[the screenshot could not be taken]"  # goes to the model instead of the image
+THREAD_TYPES = (
+    discord.ChannelType.public_thread, discord.ChannelType.private_thread, discord.ChannelType.news_thread
+)
+RP_ARCHIVE_MINUTES = 10080  # Discord archives a roleplay thread after a week of silence
+RP_NOT_A_THREAD = "Not a roleplay thread."
+RP_SCENARIO_SIZE = f"A scenario needs 1 to {SCENARIO_MAX_CHARS} characters."
+NO_THREAD = "I couldn't create a thread here. Check my Create Public Threads permission."
 IMPORT_FOOTER = "imported from terminal history"
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
 ERROR_TEXT = {
@@ -138,12 +151,17 @@ async def take_screenshot() -> tuple[bytes, str] | None:
         return None
 
 
+def is_thread(channel: Any) -> bool:
+    return getattr(channel, "type", None) in THREAD_TYPES
+
+
 class Bridge:
     """Routes between the mapped Discord channels and the companion service."""
 
-    def __init__(self, config: DiscordConfig, service: Any) -> None:
+    def __init__(self, config: DiscordConfig, service: Any, registry: ThreadRegistry | None = None) -> None:
         self.config = config
         self.service = service
+        self.roleplays = registry or ThreadRegistry()  # thread id -> roleplay chat
         self.channel: Any | None = None  # the main channel (chat_channel_id); set once the bot is ready
         self.channels: dict[int, Any] = {}  # the other mapped channels, by id
         self.bot_user_id: int | None = None
@@ -181,7 +199,8 @@ class Bridge:
             self._track(request_id, message)
         self._start_typing(request_id, channel)
         sent = await self.service.send_chat(
-            text, chat_id=chat_id or self.config.chat_for(channel.id), request_id=request_id, speaker=speaker, **extra
+            text, chat_id=chat_id or self.config.chat_for(channel.id), request_id=request_id, speaker=speaker,
+            channel_id=channel.id, **extra
         )
         if sent is None:
             self._pending.pop(request_id, None)
@@ -221,11 +240,15 @@ class Bridge:
     async def on_message(self, message: Any) -> None:
         if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
             return
-        if self.config.chat_for(message.channel.id) is None:
-            log.debug("ignoring a message in channel %s: not in [discord] channels", message.channel.id)
+        roleplay = self.roleplays.get(message.channel.id)
+        if roleplay is None and self.config.chat_for(message.channel.id) is None:
+            log.debug("ignoring a message in channel %s: not in [discord] channels, and no roleplay thread",
+                      message.channel.id)
             return
         if message.is_system():
             return
+        if roleplay is not None:
+            await self._unarchive(message.channel)
         image, notes = await read_attachments(message.attachments)
         typed = message.clean_content.strip()
         # A turn carries one image, and one the user attached is the one they mean. It is the owner's
@@ -239,8 +262,19 @@ class Bridge:
             return  # a sticker, an embed, ...
         reply_to = await self._reply_to(message)
         speaker = self._speaker(message.author)
-        if not await self._send_turn(text, message.channel, speaker, message=message, image=image, reply_to=reply_to):
+        chat_id = roleplay["chat_id"] if roleplay is not None else None  # None = the channel's own chat
+        if not await self._send_turn(text, message.channel, speaker, message=message, chat_id=chat_id, image=image,
+                                     reply_to=reply_to):
             await send(message.channel, SERVICE_DOWN)
+
+    async def _unarchive(self, thread: Any) -> None:
+        """Discord archives a quiet thread; it must be open before we answer in it."""
+        if not getattr(thread, "archived", False):
+            return
+        try:
+            await thread.edit(archived=False)
+        except (discord.DiscordException, OSError, asyncio.TimeoutError) as exc:  # posting reopens it as well
+            log.warning("could not unarchive a roleplay thread (%s)", type(exc).__name__)
 
     async def _refuses_screen(self, user: Any, respond: Any) -> bool:
         """The screen is the owner's: tell anyone else so, and return True."""
@@ -520,7 +554,7 @@ class Bridge:
             thread = await channel.create_thread(name=name, type=discord.ChannelType.public_thread)
         except discord.HTTPException as exc:
             log.error("could not create a thread (HTTP %s)", exc.status)
-            await respond("I couldn't create a thread here. Check my Create Public Threads permission.")
+            await respond(NO_THREAD)
             return
         # Answer now: a long replay is rate limited and can outlast the interaction (15 minutes).
         await respond(f"Importing {len(messages)} messages into {thread.mention}.")
@@ -533,16 +567,107 @@ class Bridge:
                 return
         await send(thread, f"*{IMPORT_FOOTER}*")
 
+    # -------------------------------------------------------------- roleplay
+
+    async def rp_start(self, user: Any, channel: Any, scenario: str, title: str | None, respond: Any) -> None:
+        """``/rp start``: a new thread of ``channel`` with a roleplay chat of its own. Owner only."""
+        if user.id != self.config.owner_user_id:
+            await respond("Only my owner can start roleplay.")
+            return
+        if is_thread(channel):
+            await respond("You can't start roleplay from inside a thread — use the main channel.")
+            return
+        if not hasattr(channel, "create_thread"):  # the text chat of a voice channel
+            await respond("This channel can't have threads. Use a text channel.")
+            return
+        scenario = scenario.strip()
+        if not 0 < len(scenario) <= SCENARIO_MAX_CHARS:
+            await respond(RP_SCENARIO_SIZE)
+            return
+        chat = await self.service.post_json("/rp/start", {"scenario": scenario, "title": title or ""})
+        if chat is None:  # a service from before /rp
+            raise ServiceUnavailable("no /rp/start")
+        title = chat["title"]
+        try:
+            thread = await channel.create_thread(
+                name=title, type=discord.ChannelType.public_thread, auto_archive_duration=RP_ARCHIVE_MINUTES
+            )
+        except discord.HTTPException as exc:
+            log.error("could not create a thread (HTTP %s)", exc.status)
+            await respond(NO_THREAD)
+            return
+        self.roleplays.add(
+            thread.id, chat_id=chat["chat_id"], title=title, scenario_preview=one_line(scenario, SCENARIO_PREVIEW_CHARS)
+        )
+        await send(thread, f"**{title}**\n_{scenario}_\n\nSet the scene — or I can open it for you.")
+        await respond(f"Roleplay started → {thread.mention}")
+
+    async def rp_status(self, channel: Any, respond: Any) -> None:
+        roleplay = self.roleplays.get(channel.id)
+        if roleplay is not None:
+            await respond(f"Roleplay: {roleplay['title']} (chat {roleplay['chat_id']})")
+        else:
+            await respond("This thread isn't a roleplay." if is_thread(channel) else "Not in roleplay.")
+
+    async def rp_list_text(self) -> str:
+        lines = [f"<#{thread_id}> — {rp['title']} (chat {rp['chat_id']})" for thread_id, rp in self.roleplays.newest_first()]
+        while len("\n".join(lines)) > MESSAGE_LIMIT:
+            lines.pop()  # the oldest ones that do not fit
+        return "\n".join(lines) or "No roleplays yet."
+
+    async def _owned_roleplay(self, user: Any, channel: Any, respond: Any) -> Entry | None:
+        """The roleplay of this thread, or None (and the user is told why) if there is none or it is not theirs to change."""
+        if user.id != self.config.owner_user_id:
+            await respond("Only my owner can change a roleplay.")
+            return None
+        roleplay = self.roleplays.get(channel.id)
+        if roleplay is None:
+            await respond(RP_NOT_A_THREAD)
+        return roleplay
+
+    async def rp_rename(self, user: Any, channel: Any, new_title: str, respond: Any) -> None:
+        """``/rp rename``: the chat, the registry and the thread. The chat goes first: if the service is down, nothing changes."""
+        roleplay = await self._owned_roleplay(user, channel, respond)
+        if roleplay is None:
+            return
+        title = one_line(new_title, ROLEPLAY_TITLE_MAX_CHARS)
+        if not title:
+            await respond("A title can't be empty.")
+            return
+        if await self.service.post_json("/rp/rename", {"chat_id": roleplay["chat_id"], "new_title": title}) is None:
+            await respond("The chat of this roleplay is gone.")
+            return
+        self.roleplays.rename(channel.id, title)
+        try:
+            await channel.edit(name=title)
+        except discord.HTTPException as exc:
+            log.error("could not rename a thread (HTTP %s)", exc.status)
+            await respond("Renamed the chat, but Discord refused to rename the thread.")
+            return
+        await respond("Renamed.")
+
+    async def rp_end(self, user: Any, channel: Any, respond: Any) -> None:
+        """``/rp end``: forget the thread and archive it. The chat stays in history."""
+        roleplay = await self._owned_roleplay(user, channel, respond)
+        if roleplay is None:
+            return
+        self.roleplays.remove(channel.id)
+        await respond(f"Roleplay ended. History kept as chat {roleplay['chat_id']}.")  # first: a post reopens a thread
+        try:
+            await channel.edit(archived=True)
+        except discord.HTTPException as exc:
+            log.error("could not archive a thread (HTTP %s)", exc.status)
+
 
 class NeuroBot(discord.Client):
-    def __init__(self, config: DiscordConfig, service: ServiceClient) -> None:
+    def __init__(self, config: DiscordConfig, service: ServiceClient, registry: ThreadRegistry | None = None) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
         # The model's text must never ping anyone.
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.config = config
         self.service = service
-        self.bridge = Bridge(config, service)
+        self.bridge = Bridge(config, service, registry)
         self.exit_code = 0
         self._started = False
         self._service_task: asyncio.Task[None] | None = None
@@ -587,6 +712,47 @@ class NeuroBot(discord.Client):
 
         self.tree.add_command(watch)
 
+        rp = app_commands.Group(name="rp", description="Roleplay, each one in a thread of its own")
+
+        # ``anywhere``: these are used in roleplay threads, which are not mapped channels, and show nothing but
+        # that thread's own roleplay. Not so ``list``.
+        @rp.command(name="start", description="Start a roleplay in a new thread (owner only)")
+        @app_commands.describe(scenario="Who, where and when", title="Name of the thread; I make one up if you leave it out")
+        async def rp_start(interaction: discord.Interaction, scenario: str, title: str | None = None) -> None:
+            await self._answer(
+                interaction,
+                lambda respond: self.bridge.rp_start(interaction.user, interaction.channel, scenario, title, respond),
+                anywhere=True,
+            )
+
+        @rp.command(name="status", description="Which roleplay this thread is")
+        async def rp_status(interaction: discord.Interaction) -> None:
+            await self._answer(
+                interaction, lambda respond: self.bridge.rp_status(interaction.channel, respond), anywhere=True
+            )
+
+        @rp.command(name="list", description="List the running roleplays")
+        async def rp_list(interaction: discord.Interaction) -> None:
+            await self._answer(interaction, self._text_reply(self.bridge.rp_list_text))
+
+        @rp.command(name="rename", description="Rename this roleplay (owner only)")
+        @app_commands.describe(new_title="The new name of the thread and the chat")
+        async def rp_rename(interaction: discord.Interaction, new_title: str) -> None:
+            await self._answer(
+                interaction,
+                lambda respond: self.bridge.rp_rename(interaction.user, interaction.channel, new_title, respond),
+                anywhere=True,
+            )
+
+        @rp.command(name="end", description="End this roleplay and archive the thread (owner only)")
+        async def rp_end(interaction: discord.Interaction) -> None:
+            await self._answer(
+                interaction, lambda respond: self.bridge.rp_end(interaction.user, interaction.channel, respond),
+                anywhere=True,
+            )
+
+        self.tree.add_command(rp)
+
         @self.tree.command(name="chats", description="List recent chats")
         async def chats(interaction: discord.Interaction) -> None:
             await self._answer(interaction, self._text_reply(self.bridge.chats_text))
@@ -619,9 +785,9 @@ class NeuroBot(discord.Client):
 
         return run
 
-    async def _answer(self, interaction: discord.Interaction, run: Any) -> None:
+    async def _answer(self, interaction: discord.Interaction, run: Any, *, anywhere: bool = False) -> None:
         # History is private: only people who can read a mapped channel may ask for it.
-        if self.config.chat_for(interaction.channel_id) is None:
+        if not anywhere and self.config.chat_for(interaction.channel_id) is None:
             await interaction.response.send_message("Use this in the companion channel.", ephemeral=True)
             return
         await interaction.response.defer(thinking=True)
@@ -730,7 +896,7 @@ async def run(config_path: str = str(DEFAULT_CONFIG_PATH)) -> int:
         return 1
     if not config.owner_user_id:
         log.warning("owner_user_id is not set under [discord]: everyone is a guest, and screenshots are off")
-    bot = NeuroBot(config, ServiceClient(load_config(config_path)))
+    bot = NeuroBot(config, ServiceClient(load_config(config_path)), ThreadRegistry(REGISTRY_PATH))
     try:
         async with bot:
             await bot.start(token)

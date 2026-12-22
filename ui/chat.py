@@ -27,6 +27,7 @@ from core.clipboard import get_clipboard, set_clipboard
 from core.config import DEFAULT_CONFIG_PATH, AppConfig
 from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
+from core.persona import roleplay_block
 from core.telemetry import today_ok_count
 from providers.base import LLMProvider
 from ui.history import HistoryResult, HistoryScreen
@@ -408,8 +409,18 @@ class ChatApp(App[None]):
             parts.append(chunk)
         return "".join(parts)
 
+    def _scenario(self) -> str | None:
+        """The open chat's scenario if it is a roleplay (Discord ``/rp``), else None."""
+        if self.history is None or self.chat_id is None:
+            return None
+        return self.history.roleplay_scenario(self.chat_id)
+
     def _build_request(self, user_text: str) -> tuple[list[dict[str, str]], str]:
-        """Assemble outgoing messages and system instruction (memory folded in)."""
+        """Assemble outgoing messages and system instruction (memory folded in, except in a roleplay)."""
+        scenario = self._scenario()
+        if scenario is not None:
+            recent = self.messages[-self.config.memory.recent_buffer_size:]
+            return list(recent), f"{self.system_prompt}\n\n{roleplay_block(scenario)}"
         if self._memory_enabled():
             assert self.memory is not None
             ctx = self.memory.get_context(user_text, system_prompt=self.system_prompt)
@@ -447,7 +458,7 @@ class ChatApp(App[None]):
                 self.messages.pop()
                 self._add_entry("info", "(empty response)")
 
-            if self._memory_enabled() and full_response:
+            if self._memory_enabled() and full_response and self._scenario() is None:
                 assert self.memory is not None
                 self.memory.add_turn("user", user_text)
                 self.memory.add_turn("assistant", full_response)
@@ -725,8 +736,12 @@ class ChatApp(App[None]):
         write_recent_buffer(self.memory.recent_path, self.messages, self.memory.recent_buffer_size)
 
     def _drop_if_empty(self, chat_id: str | None) -> None:
-        """Delete an abandoned chat that never got a message, so history stays tidy."""
+        """Delete an abandoned chat that never got a message, so history stays tidy.
+
+        Not a roleplay: its Discord thread is waiting for the first message."""
         assert self.history is not None
+        if chat_id and self.history.roleplay_scenario(chat_id) is not None:
+            return
         if chat_id and self.history.exists(chat_id) and self.history.get_chat(chat_id).message_count == 0:
             self.history.delete_chat(chat_id)
 

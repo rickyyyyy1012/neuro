@@ -15,16 +15,23 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 - ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model"}``.
 - ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
 - ``GET  /history/{chat_id}/messages?token=...`` -> ``[{"ts", "role", "content"}]``; 404 if unknown.
+- ``POST /rp/start``  ``{"scenario", "title"?}`` -> ``{"ok", "chat_id", "title", "scenario"}``: a new roleplay chat.
+                                         Without a title the model makes one. 400 for a bad scenario.
+- ``POST /rp/rename`` ``{"chat_id", "new_title"}`` -> ``{"ok"}``; 404 if unknown, 400 without a title.
+- ``GET  /rp/meta/{chat_id}``         -> ``{"mode", "scenario_preview", "title"}``; ``mode`` is null for a
+                                         normal chat; 404 if unknown.
 
 WS messages, client -> server:
 
 - ``{"type": "chat", "text", "image_b64"?, "image_mime"?, "chat_id"?, "request_id"?, "source"?,
-  "reply_to"?, "speaker"?}`` (``source`` is only honoured from ``other`` clients; the tag decides for the rest).
+  "reply_to"?, "speaker"?, "channel_id"?}`` (``source`` is only honoured from ``other`` clients; the tag decides for the rest).
   ``reply_to`` = ``{"message_id", "author_name", "is_from_bot", "content"}``: the Discord message
   this one answers; it goes into the prompt, not into the saved history.
   ``speaker`` = ``{"id", "name", "is_owner"}``: who wrote it, honoured for Discord turns only (every
   other turn is the owner's). It goes into the system instruction, not into the saved history.
   For Discord and ``watch`` turns ``chat_id`` may be a chat title; the brain creates that chat on first use.
+  ``channel_id`` is the Discord channel or thread it was written in: for the log only, ``chat_id`` decides.
+  Whether a turn is roleplay follows from the chat's own metadata, whichever client sends it.
 - ``{"type": "voice_state", "in_voice", "muted", "channel_id"}`` from the Discord bot: whether it is in a
   voice call (forgotten when that socket closes).
 
@@ -51,6 +58,7 @@ server ticks it and, unless a chat is in flight or the last turn (``watch`` incl
 ``[idle] quiet_after_s`` ago, asks ``IdleController.maybe_proactive(now, QuotaGuard)`` for a seed (that
 call enforces not-asleep, cooldown, the per-hour cap and the daily-quota reserve). So Neuro may speak up
 between ``quiet_after_s`` and ``asleep_after_s`` after the last message, then stays quiet until the next one.
+Proactive turns go to ``[discord] active_chat_id``; none are made while that is a roleplay chat.
 
 Reply routing (every reply/proactive payload): ``input_source`` is ``terminal`` (typed in the
 terminal), ``screenshot``, ``proactive``, ``discord``, ``discord-reaction``, ``discord-voice`` (said in a
@@ -103,7 +111,13 @@ from aiohttp import WSMsgType, web
 from core.backups import REPO_ROOT, backup_dir, backup_due, log_backup, run_backup
 from core.config import AppConfig
 from core.emoji import strip_emoji
-from core.history import ChatHistory
+from core.history import (
+    ROLEPLAY_TITLE_MAX_CHARS,
+    SCENARIO_MAX_CHARS,
+    SCENARIO_PREVIEW_CHARS,
+    ChatHistory,
+    one_line,
+)
 from core.process_control import stop_on_ctrl_break
 
 HOST = "127.0.0.1"
@@ -123,6 +137,8 @@ UNSPOKEN_SOURCES = ("terminal", "discord-reaction")  # answered in text only, al
 CLIENT_KINDS = ("terminal", "discord", "other")
 SELF_DECLARED_SOURCES = ("terminal", "screenshot", *BOT_SOURCES)
 MAX_SPEAKER_NAME_CHARS = 64
+TITLE_TIMEOUT_S = 20.0  # /rp/start then falls back to the start of the scenario
+FALLBACK_TITLE_CHARS = 40
 
 
 def ready_line(port: int, token: str) -> str:
@@ -141,6 +157,7 @@ class Brain(Protocol):
         speaker: dict[str, Any] | None = None,
     ) -> Any: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
+    async def roleplay_title(self, scenario: str) -> str: ...
 
 
 class TTS(Protocol):
@@ -182,6 +199,15 @@ def _error_event(code: str, data: dict[str, Any], exc: BaseException | None = No
     if request_id:
         event["request_id"] = str(request_id)
     return event
+
+
+async def _json_body(request: web.Request) -> dict[str, Any]:
+    """The request's JSON object; ``{}`` if it is not one."""
+    try:
+        data = await request.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _reply_to(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -249,7 +275,7 @@ class CompanionService:
         self.bot_voice_muted = False
         self.bot_voice_channel_id: int | None = None
         self._voice_ws: web.WebSocketResponse | None = None
-        self.history = history if history is not None else ChatHistory()  # read-only here
+        self.history = history if history is not None else ChatHistory()  # only /rp/* writes here
         self._runner: web.AppRunner | None = None
         self._tasks: list[asyncio.Task[Any]] = []
         self.port: int | None = None
@@ -272,6 +298,9 @@ class CompanionService:
         app.router.add_get("/status", self.status)
         app.router.add_get("/history/list", self.history_list)
         app.router.add_get("/history/{chat_id}/messages", self.history_messages)
+        app.router.add_post("/rp/start", self.rp_start)
+        app.router.add_post("/rp/rename", self.rp_rename)
+        app.router.add_get("/rp/meta/{chat_id}", self.rp_meta)
         app.router.add_get("/ws", self.ws)
         app.router.add_get("/tts/{id}", self.tts_audio)
         app.router.add_post("/proactive/test", self.proactive_test)
@@ -416,6 +445,54 @@ class CompanionService:
             return web.json_response({"error": "not_found"}, status=404)
         return web.json_response(self.history.load_entries(chat_id))
 
+    async def rp_start(self, request: web.Request) -> web.Response:
+        """Create a roleplay chat. Nothing is said in it yet."""
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        data = await _json_body(request)
+        scenario = str(data.get("scenario") or "").strip()
+        if not scenario or len(scenario) > SCENARIO_MAX_CHARS:
+            return web.json_response({"error": "invalid_scenario"}, status=400)
+        title = one_line(str(data.get("title") or ""), ROLEPLAY_TITLE_MAX_CHARS) or await self._title_for(scenario)
+        chat_id = self.history.create_roleplay_chat(title, scenario)
+        return web.json_response({"ok": True, "chat_id": chat_id, "title": title, "scenario": scenario})
+
+    async def _title_for(self, scenario: str) -> str:
+        try:
+            title = await asyncio.wait_for(self.brain.roleplay_title(scenario), TITLE_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 - a title is not worth failing for
+            print(f"companion service: no title for a roleplay ({_short_error(exc)})", file=sys.stderr)
+            title = ""
+        return one_line(title, ROLEPLAY_TITLE_MAX_CHARS) or one_line(scenario, FALLBACK_TITLE_CHARS)
+
+    async def rp_rename(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        data = await _json_body(request)
+        chat_id = str(data.get("chat_id") or "")
+        title = one_line(str(data.get("new_title") or ""), ROLEPLAY_TITLE_MAX_CHARS)
+        if not self.history.exists(chat_id):
+            return web.json_response({"error": "not_found"}, status=404)
+        if not title:
+            return web.json_response({"error": "invalid_title"}, status=400)
+        self.history.update_title(chat_id, title)
+        return web.json_response({"ok": True})
+
+    async def rp_meta(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        chat_id = request.match_info["chat_id"]
+        if not self.history.exists(chat_id):
+            return web.json_response({"error": "not_found"}, status=404)
+        meta = self.history.get_meta(chat_id)
+        return web.json_response(
+            {
+                "mode": meta.get("mode"),
+                "scenario_preview": one_line(str(meta.get("scenario") or ""), SCENARIO_PREVIEW_CHARS),
+                "title": meta.get("title"),
+            }
+        )
+
     async def health(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True})
 
@@ -479,6 +556,9 @@ class CompanionService:
             chat_id = data.get("chat_id")
             reply_to = _reply_to(data)
             speaker = self._speaker(input_source, data)
+            if data.get("channel_id"):
+                print(f"companion service: {input_source} turn, chat {chat_id!r}, channel {data['channel_id']!r}",
+                      file=sys.stderr)
             await self._announce_user_message(
                 input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
             )
@@ -625,13 +705,21 @@ class CompanionService:
         last_chat = self._last_chat_at
         return last_chat is not None and now - last_chat < self.config.idle.quiet_after_s
 
+    def _proactive_chat_is_roleplay(self) -> bool:
+        """Whether an unprompted remark would land in a roleplay.
+
+        A proactive turn names no chat, so it goes to ``[discord] active_chat_id``. That is a roleplay only if it
+        is the id of one: a title never resolves to a roleplay chat (``CompanionBrain._chat_titled``).
+        """
+        return self.history.roleplay_scenario(self.config.discord.active_chat_id) is not None
+
     async def scheduler_tick(self, now: float | None = None) -> dict[str, Any] | None:
         """One scheduler step. Returns the broadcast proactive event, or None."""
         if self.idle is None or self.quota is None or not self._sockets:
             return None
         now = self.clock() if now is None else now
         self.idle.tick(now, self._last_user_message_at)
-        if self._proactive_blocked(now):
+        if self._proactive_blocked(now) or self._proactive_chat_is_roleplay():
             return None
         seed_text = self.idle.maybe_proactive(now, self.quota)  # not-asleep, cooldown, cap, quota
         if not seed_text:

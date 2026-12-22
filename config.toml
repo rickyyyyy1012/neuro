@@ -36,6 +36,9 @@ max_reply_chars = 300
 max_output_tokens = 1024
 orphan_timeout_s = 30.0
 
+[roleplay] # Discord /rp
+reply_max_chars = 600 # replaces max_reply_chars in a roleplay chat
+
 [service]
 host = "127.0.0.1"
 port = 8765

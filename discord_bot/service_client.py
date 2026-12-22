@@ -1,4 +1,4 @@
-"""The bot's connection to the companion service: ``/ws?client=discord`` plus a few GETs.
+"""The bot's connection to the companion service: ``/ws?client=discord`` plus a few HTTP requests.
 
 Mirrors ``core.service_link.TerminalLink``, with image attachments and automatic reconnect. The
 service file is read again on every attempt because a restarted service has a new token.
@@ -24,6 +24,7 @@ log = logging.getLogger("discord_bot.service")
 BACKOFF_BASE_S = 1.0
 BACKOFF_MAX_S = 10.0
 REQUEST_TIMEOUT_S = 10.0
+POST_TIMEOUT_S = 30.0  # /rp/start may wait for a title from the model (at most 20 s)
 AUDIO_TIMEOUT_S = 45.0  # the service synthesizes on demand, with one retry
 MAX_MSG_BYTES = 16 * 1024 * 1024
 
@@ -127,6 +128,7 @@ class ServiceClient:
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
         source: str = "discord",
+        channel_id: int | None = None,
     ) -> str | None:
         """Send one chat turn; returns its request id, or None if the service is not connected."""
         request_id = request_id or uuid.uuid4().hex
@@ -144,6 +146,8 @@ class ServiceClient:
             payload["reply_to"] = reply_to
         if speaker is not None:
             payload["speaker"] = speaker
+        if channel_id is not None:
+            payload["channel_id"] = channel_id
         return request_id if await self._send(payload) else None
 
     async def send_voice_state(self, in_voice: bool, muted: bool, channel_id: int | None) -> bool:
@@ -163,18 +167,27 @@ class ServiceClient:
 
     async def get_json(self, path: str) -> Any:
         """GET a service endpoint; None on 404. Raises ``ServiceUnavailable`` on any other failure."""
-        return await self._get(path, REQUEST_TIMEOUT_S, lambda response: response.json())
+        return await self._request("GET", path, REQUEST_TIMEOUT_S, lambda response: response.json())
+
+    async def post_json(self, path: str, body: dict[str, Any]) -> Any:
+        """POST to a service endpoint; the results are as for ``get_json``."""
+        return await self._request("POST", path, POST_TIMEOUT_S, lambda response: response.json(), body)
 
     async def get_audio(self, reply_id: str) -> bytes | None:
         """A reply's TTS audio (MP3); None if the service no longer knows the reply."""
-        return await self._get(f"/tts/{reply_id}", AUDIO_TIMEOUT_S, lambda response: response.read())
+        return await self._request("GET", f"/tts/{reply_id}", AUDIO_TIMEOUT_S, lambda response: response.read())
 
-    async def _get(self, path: str, timeout_s: float, read: Callable[[Any], Awaitable[Any]]) -> Any:
+    async def _request(
+        self, method: str, path: str, timeout_s: float, read: Callable[[Any], Awaitable[Any]],
+        body: dict[str, Any] | None = None,
+    ) -> Any:
         if self._http is None or self._info is None:
             raise ServiceUnavailable("not connected")
         timeout = aiohttp.ClientTimeout(total=timeout_s)
         try:
-            async with self._http.get(self._info.base_url + path, headers=self._info.auth, timeout=timeout) as r:
+            async with self._http.request(
+                method, self._info.base_url + path, headers=self._info.auth, timeout=timeout, json=body
+            ) as r:
                 if r.status == 404:
                     return None
                 if r.status != 200:

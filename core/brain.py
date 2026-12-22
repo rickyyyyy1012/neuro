@@ -3,6 +3,10 @@
 Each turn: load chat history -> retrieve facts -> build prompt -> ``generate_json``
 -> validate -> enforce vocal cue limits -> append to history -> store new fact
 -> update mood.
+
+A roleplay chat (``mode`` in its metadata, see ``core.history``) gets the roleplay block in its prompt and
+is kept apart from everything else: no summary, no retrieved facts, no gap line, and the turn changes
+neither memory nor mood.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from core.emoji import is_emoji
 from core.history import ChatHistory, parse_ts
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
-from core.persona import build_system_instruction
+from core.persona import build_system_instruction, roleplay_block
 from providers.gemini import attach_image
 
 HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
@@ -30,6 +34,9 @@ LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one 
 EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
 MAX_REACT_CHARS = 8  # one emoji; joined sequences such as families need several code points
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
+TITLE_PROMPT = (
+    "Give this roleplay scenario a short title of 3-6 words. Return ONLY the title, no quotes, no trailing punctuation."
+)
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -90,6 +97,14 @@ def build_schema() -> Any:
         },
         required=["reply", "mood_delta", "new_memory", "react"],
         property_ordering=["reply", "mood_delta", "new_memory", "react"],
+    )
+
+
+def build_title_schema() -> Any:
+    from google.genai import types
+
+    return types.Schema(
+        type=types.Type.OBJECT, properties={"title": types.Schema(type=types.Type.STRING)}, required=["title"]
     )
 
 
@@ -268,9 +283,10 @@ class CompanionBrain:
         return self._schema
 
     def _chat_titled(self, title: str) -> str:
-        """Most recent chat with this title, created on first use."""
+        """Most recent chat with this title, created on first use. Never a roleplay: those go by id only,
+        so one that happens to be called like a channel's chat cannot take the channel over."""
         for info in self.history.list_chats():
-            if info.title == title:
+            if info.title == title and self.history.roleplay_scenario(info.id) is None:
                 return info.id
         return self.history.create_chat(title=title)
 
@@ -335,24 +351,34 @@ class CompanionBrain:
 
         history_messages = self._load_messages(chat_id)
         memory_of = speaker_key(speaker)
-        facts = await self._facts(query, memory_of)
+        scenario = self.history.roleplay_scenario(chat_id)
+        in_roleplay = scenario is not None
+        max_reply_chars = (
+            self.config.roleplay.reply_max_chars if in_roleplay else self.config.companion.max_reply_chars
+        )
+        facts = [] if in_roleplay else await self._facts(query, memory_of)
         contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
         system = build_system_instruction(
-            mood, now, self._summary(memory_of), max_reply_chars=self.config.companion.max_reply_chars,
+            mood, now, "" if in_roleplay else self._summary(memory_of), max_reply_chars=max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
-            last_reply_at=last_reply_at(history_messages),
+            last_reply_at=None if in_roleplay else last_reply_at(history_messages),
         )
+        if scenario is not None:
+            system += "\n\n" + roleplay_block(scenario)
 
         raw = await self.model.generate_json(system, contents, self.schema, source=source)
-        result = parse_and_validate(raw, self.config.companion.max_reply_chars, source=source)
+        result = parse_and_validate(raw, max_reply_chars, source=source)
         result.reply = enforce_cues(result.reply, history_messages)
 
         if user_text_to_save is not None:
             self._save_message(chat_id, "user", user_text_to_save)
         self._save_message(chat_id, "assistant", result.reply)
-        await self._store_fact(result.new_memory, memory_of)
-        mood.apply_delta(result.mood_delta)
-        mood.save(self.mood_path)
+        if in_roleplay:  # what happens in a scene is not true of the user, nor of Neuro's day
+            result.new_memory = None
+        else:
+            await self._store_fact(result.new_memory, memory_of)
+            mood.apply_delta(result.mood_delta)
+            mood.save(self.mood_path)
         result.mood = mood.to_dict()
         return result
 
@@ -391,6 +417,12 @@ class CompanionBrain:
             reply_to=reply_to,
             speaker=speaker,
         )
+
+    async def roleplay_title(self, scenario: str) -> str:
+        """A short title for a new roleplay: one small model call, which may fail or return an empty title."""
+        contents = [{"role": "user", "parts": [{"text": scenario}]}]
+        raw = await self.model.generate_json(TITLE_PROMPT, contents, build_title_schema(), source="title")
+        return str(raw.get("title") or "").strip(" \"'")
 
     async def proactive_turn(
         self,

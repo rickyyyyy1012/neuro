@@ -77,6 +77,13 @@ class CompanionSection:
 
 
 @dataclass(slots=True)
+class RoleplaySection:
+    """Roleplay chats (Discord ``/rp``). Edited by hand only, so ``to_dict`` leaves it out."""
+
+    reply_max_chars: int = 600  # instead of [companion] max_reply_chars
+
+
+@dataclass(slots=True)
 class ServiceSection:
     """Always-on companion service (``python -m core.companion_service``)."""
 
@@ -161,6 +168,7 @@ class AppConfig:
     ui: UISection = field(default_factory=UISection)
     paths: PathsSection = field(default_factory=PathsSection)
     companion: CompanionSection = field(default_factory=CompanionSection)
+    roleplay: RoleplaySection = field(default_factory=RoleplaySection)
     service: ServiceSection = field(default_factory=ServiceSection)
     discord: DiscordSection = field(default_factory=DiscordSection)
     watch: WatchSection = field(default_factory=WatchSection)
@@ -258,6 +266,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     ui_raw = raw.get("ui", {})
     paths_raw = raw.get("paths", {})
     companion_raw = raw.get("companion", {})
+    roleplay_raw = raw.get("roleplay", {})
     service_raw = raw.get("service", {})
     discord_raw = raw.get("discord", {})
     watch_raw = raw.get("watch", {})
@@ -305,6 +314,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             max_output_tokens=int(companion_raw.get("max_output_tokens", 1024)),
             orphan_timeout_s=float(companion_raw.get("orphan_timeout_s", 30)),
         ),
+        roleplay=RoleplaySection(reply_max_chars=int(roleplay_raw.get("reply_max_chars", 600))),
         service=ServiceSection(
             host=str(service_raw.get("host", "127.0.0.1")),
             port=int(service_raw.get("port", 8765)),

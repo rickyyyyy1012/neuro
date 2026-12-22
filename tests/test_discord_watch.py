@@ -115,6 +115,7 @@ async def test_the_first_capture_comes_after_one_interval(shots: list[bytes], wa
     assert sent.pop("request_id") and sent == {
         "text": "Look at my screen.", "chat_id": "Friends", "image": (shots[0], "image/png"), "reply_to": None,
         "speaker": {"id": "7", "name": "Ric", "is_owner": True}, "source": "watch",
+        "channel_id": FRIENDS_ID,
     }
     await clock.advance(600)
     assert len(service.sent) == 2

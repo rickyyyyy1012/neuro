@@ -133,11 +133,12 @@ class FakeService:
         self.up = True
 
     async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None,
-                        reply_to: Any = None, speaker: Any = None, source: str = "discord") -> Any:
+                        reply_to: Any = None, speaker: Any = None, source: str = "discord",
+                        channel_id: int | None = None) -> Any:
         if not self.up:
             return None
         self.sent.append({"text": text, "chat_id": chat_id, "image": image, "request_id": request_id,
-                          "reply_to": reply_to, "speaker": speaker, "source": source})
+                          "reply_to": reply_to, "speaker": speaker, "source": source, "channel_id": channel_id})
         return request_id
 
     async def get_json(self, path: str) -> Any:
@@ -533,7 +534,7 @@ async def test_registered_commands_answer_in_the_chat_channel_only() -> None:
     bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), FakeService(RESPONSES))  # type: ignore[arg-type]
     commands = {c.name: c for c in bot.tree.get_commands()}
     assert set(commands) == {"import", "chats", "status", "join", "leave", "vmute", "vcstatus", "screenshot",
-                             "watch"}
+                             "watch", "rp"}
     assert bot.intents.message_content and bot.allowed_mentions.everyone is False
 
     here = FakeInteraction()
