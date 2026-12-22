@@ -33,6 +33,7 @@ from discord_bot.rp import REGISTRY_PATH, Entry, ThreadRegistry
 from discord_bot.screen import ScreenCaptureError, capture_primary_png
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
 from discord_bot.voice import VoiceController, VoiceError
+from discord_bot.voice_follow import VoiceFollow
 from discord_bot.voice_receive import VoiceReceiver
 from discord_bot.watch import ScreenWatch
 
@@ -174,6 +175,7 @@ class Bridge:
         self._done_events: dict[str, asyncio.Event] = {}  # request id -> set once the turn is answered
         self._logged_no_message = False
         self.voice = VoiceController(VoiceReceiver(config, self.on_speech))
+        self.follow = VoiceFollow(config, self.voice, self.report_voice)
         self._reported_voice: tuple[bool, bool, int | None] = (False, False, None)  # what the service knows
         self._speech = 0  # counts spoken replies, so that a slow older one cannot cut off a newer one
         self._speech_tasks: set[asyncio.Task[None]] = set()
@@ -505,17 +507,33 @@ class Bridge:
     async def join_voice(self, channel: Any) -> str:
         if not self.config.voice_enabled:
             return "voice disabled"
-        try:
-            await self.voice.join(channel)
-        except VoiceError as exc:
-            return str(exc)
-        await self.report_voice()
+        async with self.follow.lock:
+            try:
+                await self.voice.join(channel)
+            except VoiceError as exc:
+                return str(exc)
+            self.follow.joined_by_hand(channel)
+            await self.report_voice()
         return f"joined {channel.name}"
 
     async def leave_voice(self) -> str:
-        await self.voice.leave()
-        await self.report_voice()
+        self.follow.left_by_hand()
+        async with self.follow.lock:
+            await self.voice.leave()
+            await self.report_voice()
         return "left voice"
+
+    async def set_auto_voice(self, user: Any, on: bool, respond: Any) -> None:
+        """``/autovoice on|off``, until the bot restarts. Owner only."""
+        if user.id != self.config.owner_user_id:
+            await respond("Only my owner can change auto voice.")
+            return
+        if on and not self.config.voice_enabled:
+            await respond("voice disabled")
+            return
+        self.follow.enabled = on
+        await respond(self.follow.status_text())
+        await self.follow.reconcile()  # they may already be in a call
 
     async def toggle_voice_mute(self) -> str:
         muted = self.voice.toggle_mute()
@@ -525,7 +543,8 @@ class Bridge:
     async def voice_status_text(self) -> str:
         channel = self.voice.channel
         where = f"in {channel.name}" if channel is not None else "not in a call"
-        return f"{where} (muted)" if self.voice.muted else where
+        where = f"{where} (muted)" if self.voice.muted else where
+        return f"{where}; {self.follow.status_text()}" if self.config.owner_user_id else where
 
     # -------------------------------------------------------------- commands
 
@@ -676,7 +695,7 @@ class Bridge:
 
 class NeuroBot(discord.Client):
     def __init__(self, config: DiscordConfig, service: ServiceClient, registry: ThreadRegistry | None = None) -> None:
-        intents = discord.Intents.default()
+        intents = discord.Intents.default()  # includes voice_states, which auto voice needs
         intents.message_content = True
         # The model's text must never ping anyone.
         super().__init__(
@@ -685,6 +704,7 @@ class NeuroBot(discord.Client):
         self.config = config
         self.service = service
         self.bridge = Bridge(config, service, registry)
+        self.bridge.follow.find_owner = self._owner_channel
         self.exit_code = 0
         self._started = False
         self._service_task: asyncio.Task[None] | None = None
@@ -795,6 +815,22 @@ class NeuroBot(discord.Client):
         async def vcstatus(interaction: discord.Interaction) -> None:
             await self._answer(interaction, self._text_reply(self.bridge.voice_status_text))
 
+        autovoice = app_commands.Group(name="autovoice", description="Whether I follow my owner in and out of voice")
+
+        @autovoice.command(name="on", description="Join, change and leave voice channels with you (owner only)")
+        async def autovoice_on(interaction: discord.Interaction) -> None:
+            await self._answer(
+                interaction, lambda respond: self.bridge.set_auto_voice(interaction.user, True, respond)
+            )
+
+        @autovoice.command(name="off", description="Stop following you in and out of voice (owner only)")
+        async def autovoice_off(interaction: discord.Interaction) -> None:
+            await self._answer(
+                interaction, lambda respond: self.bridge.set_auto_voice(interaction.user, False, respond)
+            )
+
+        self.tree.add_command(autovoice)
+
     @staticmethod
     def _text_reply(build: Any) -> Any:
         async def run(respond: Any) -> None:
@@ -857,6 +893,7 @@ class NeuroBot(discord.Client):
         self._service_task = asyncio.create_task(
             self.service.run(self.bridge.on_event, self.bridge.report_voice, self.bridge.stop_all_typing)
         )
+        self.bridge.follow.start()
         log.info("bridging the companion service and #%s, plus %d more channel(s)", channel, len(self.bridge.channels))
 
     async def _other_channels(self) -> dict[int, Any]:
@@ -885,8 +922,25 @@ class NeuroBot(discord.Client):
         if member.id == self.bridge.bot_user_id and before.channel != after.channel:
             await asyncio.sleep(VOICE_SETTLE_S)
             await self.bridge.report_voice(only_changes=True)
+            return
+        if self.bridge.channel is None or member.id != self.config.owner_user_id or before.channel == after.channel:
+            return  # before.channel == after.channel: only muted, deafened, streaming, ...
+        if self._follows_in((after.channel or before.channel).guild):
+            await self.bridge.follow.owner_moved(before.channel, after.channel)
+
+    def _follows_in(self, guild: Any) -> bool:
+        return self.config.guild_id in (0, guild.id)
+
+    def _owner_channel(self) -> Any | None:
+        """The voice channel the owner is in now, or None. Members in voice are cached without the members intent."""
+        for guild in filter(self._follows_in, self.guilds):
+            member = guild.get_member(self.config.owner_user_id)
+            if member is not None and member.voice is not None and member.voice.channel is not None:
+                return member.voice.channel
+        return None
 
     async def close(self) -> None:
+        await self.bridge.follow.stop()
         await self.bridge.watch.stop()
         for task in (self._sync_task, self._service_task):
             if task is not None:

@@ -104,11 +104,12 @@ class ServiceSection:
 class DiscordSection:
     """Discord settings shared with the service. ``discord_bot.config`` adds the bot's own (guild, main channel).
 
-    Only the ``voice_*`` keys are written back by ``to_dict``: the others are edited by hand, and a save
+    Only ``voice_enabled`` is written back by ``to_dict``: the others are edited by hand, and a save
     from a running terminal must not undo an edit made since it started (``save_config`` keeps them).
     """
 
     voice_enabled: bool = True  # false: /join is refused
+    auto_voice: bool = True  # the bot joins, changes and leaves voice channels with the owner
     active_chat_id: str = DEFAULT_CHAT  # chat title (or id) for turns that name no chat, e.g. proactive ones
     owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed messages come from
     owner_user_id: int = 0  # the owner's Discord user id; 0 = nobody on Discord counts as the owner
@@ -378,6 +379,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
         ),
         discord=DiscordSection(
             voice_enabled=bool(discord_raw.get("voice_enabled", True)),
+            auto_voice=bool(discord_raw.get("auto_voice", True)),
             active_chat_id=str(discord_raw.get("active_chat_id", "")).strip() or DEFAULT_CHAT,
             owner_name=str(discord_raw.get("owner_name", "")).strip() or DEFAULT_OWNER_NAME,
             owner_user_id=int(discord_raw.get("owner_user_id", 0)),

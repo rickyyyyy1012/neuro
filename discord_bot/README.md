@@ -223,19 +223,34 @@ The bot can join a voice channel, speak Neuro's replies there, and listen to you
    - `/leave` leaves it and clears the mute.
    - `/vmute` turns the bot's voice off or on. It stays in the call.
    - `/vcstatus` shows which channel it is in.
+   - `/autovoice on` and `/autovoice off` (owner only): see The bot follows you.
 
 Settings under `[discord]`; restart the service and the bot after a change:
 
-- `voice_enabled = false` refuses `/join`.
+- `voice_enabled = false` refuses `/join`, and the bot does not follow you.
+- `auto_voice = false`: the bot does not follow you.
 
 Good to know:
 
 - Answers to messages typed in the terminal are not spoken.
 - A new reply cuts off the one that is still playing.
 
+### The bot follows you
+
+With `auto_voice = true` (the default) and your `owner_user_id`, the bot joins the voice channel you join, moves when you
+move, and leaves when you leave, also if friends are still in the channel. It posts nothing about it. With
+`voice_listen = "owner"` it also listens to you from then on, as after `/join`.
+
+- `/leave` while you are in the call: the bot stays out until you leave or change channel, or until `/join`.
+- `/join` to another channel than yours: the bot stays there until you leave or change channel.
+- `/autovoice off` stops the following until the bot restarts, `/autovoice on` turns it on again.
+- It does not join the AFK channel or a stage. If you go there, it stays where it was.
+- If it is thrown out of the call, or cannot join (for example without Connect), it tries again: after at most 25 seconds,
+  or 60 seconds if joining failed. The bot's log says why.
+
 ### Talking to Neuro in a call
 
-After `/join`, just talk. A pause of 0.6 seconds ends a sentence; it is transcribed on this PC (faster-whisper
+Once the bot is in your call, just talk. A pause of 0.6 seconds ends a sentence; it is transcribed on this PC (faster-whisper
 `base.en`), posted as `**ricky (voice):** text`, and answered in the call. Say one of the
 `screen_trigger_phrases` and Neuro looks at your screen (owner only, as in text).
 
@@ -291,4 +306,5 @@ They work in every mapped channel. All of `/rp` except `list` also works elsewhe
 | none, but the bot lights up green in the call and you hear nothing | wrong discord.py/davey pair: start the bot with `discord_bot\.venv\Scripts\python`, and install only the pinned versions |
 | `not listening in calls: ...` | the log line says what is missing, usually `owner_user_id` or a package |
 | `stopped listening` | `/leave`, then `/join` |
+| `could not follow the owner` | the log line says why, usually the Connect or Speak permission |
 | `ffmpeg not found or not runnable` | install ffmpeg (see Voice), then restart the bot from a new terminal |

@@ -157,6 +157,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   capture the real screen (mock `capture_primary_png` or `mss`).
 - **Discord voice receive**: only in `discord_bot/.venv` (discord-ext-voice-recv, faster-whisper). It reads discord.py's
   private DAVE session: keep the exact pins, never patch the libraries. Tests fake voice_recv, davey and Whisper.
+- **Auto voice follow**: `discord_bot/voice_follow.py`, `[discord] auto_voice` (default true). Every join and leave, by hand or
+  automatic, holds `VoiceFollow.lock`. It only logs, it never posts in a channel.
 - **Hosted mode**: `[deployment] mode = "hosted"`, or `NEURO_HOSTED=1` (wins). `load_config` applies its settings; the bot
   sees `DiscordConfig.hosted`. No screenshots, no keyring. Local behaviour must not depend on it. Read secrets with
   `core.keys.stored_secret`, never `keyring` directly. `*.sh` files keep LF line endings.

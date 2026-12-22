@@ -10,7 +10,8 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 11 (daily backups) came after that, see "Phases".
 - Phase 14 (hosted mode, fastembed) is on master, see "Phases".
 - Phase 15 (the service in its own Python 3.12 venv) is on master, see "Phases".
-- Tests: 552 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
+- Phase 16 (auto voice follow) is on `feat/auto-voice-follow`, not merged, see "Phases".
+- Tests: 573 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -244,6 +245,17 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     ("Thinking…"). If the service stops later, the model is loaded by the first local message, which then takes about 15 s.
   - Whisper gets `cpu_threads=1` only when hosted: a 6 s sentence takes 0.7 s on the PC again, not 1.5 s.
   - `[memory] model_cache_dir = ".cache/fastembed"`: the default is the Temp folder, which Windows cleans up.
+- Phase 16 — AUTO VOICE FOLLOW — DONE (on `feat/auto-voice-follow`, not checked live):
+  - `[discord] auto_voice = true` (needs `voice_enabled` and `owner_user_id`). The bot joins, changes and leaves voice with the
+    owner, on `guild_id` only. `/autovoice on|off` (owner only) changes it until the bot restarts; `/vcstatus` shows it.
+  - It mirrors the owner: when the owner leaves, the bot leaves, also if friends are still in the channel or it came by `/join`.
+  - `discord_bot/voice_follow.py`: the owner's voice events, plus a check at the start and every 25 s for what was missed (also
+    the bot being kicked). The check only joins, it never leaves: a bot sent to friends by `/join` stays. So if the event
+    of the owner leaving is ever lost, the bot stays in the call until `/leave`.
+  - Suppression: after `/leave` it stays out until the owner leaves or changes channel, or `/join`. A `/join` to another channel
+    than the owner's holds it there in the same way; otherwise the next check would undo the `/join`.
+  - AFK and stage channels are not joined; the bot stays where it was. `/vmute` survives a move, but not leaving.
+  - A channel it cannot join is tried again after 60 s at the earliest. The same problem is logged once as a warning.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -286,6 +298,7 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
+- Phase 16: everything in a real call (join, move, leave, `/leave` while you stay, `/autovoice off`).
 - Phase 14: everything on Linux (the packages resolve for it; the start script ran under Git Bash only), and `/join` + `/leave`
   with the new Whisper loading in a real call.
 - Phase 13: everything in Discord (`/rp`, threads, how well the model plays along).

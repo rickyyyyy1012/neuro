@@ -461,6 +461,7 @@ The orb, its microphone, F6, `speak_to` and `--shutdown-on-last-client` mentione
 - **Phase 15:** the service runs in its own Python 3.12 venv (`service/setup.ps1`), because fastembed does not install on 3.15.
 - **Phase 14:** `fastembed` replaces sentence-transformers (not on Python 3.15, see HANDOFF), Whisper is loaded only during
   a call, and hosted mode (`deploy/hosted.md`, `start_hosted.sh`, `requirements-hosted.txt`). Not tried on a real host yet.
+- **Phase 16:** auto voice follow (`discord_bot/voice_follow.py`, `[discord] auto_voice`, `/autovoice`). Not checked in a real call.
 - **One-click launcher:** `neuro.cmd` runs `launcher.py`: the terminal chat with the service and the bot hidden
   behind it, stopped together (see HANDOFF).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the

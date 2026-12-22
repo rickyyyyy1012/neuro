@@ -54,6 +54,7 @@ active_chat_id = "Companion"
 mirror_terminal = true
 owner_name = "ricky"
 voice_enabled = true
+auto_voice = true # the bot joins, changes and leaves voice channels with you (needs owner_user_id)
 owner_user_id = 0 # your own Discord user id; 0 = everyone on Discord is a guest
 channels = {} # channel id -> chat; empty = chat_channel_id -> "Companion"
 screen_trigger_phrases = ["look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen"]
