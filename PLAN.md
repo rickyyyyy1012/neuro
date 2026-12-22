@@ -422,3 +422,13 @@ visuals). This belongs with TTS/voice-driven interaction, later.
 - **Terminal:** attached at startup or at F6 if a service is found. F1 / F4 / Ctrl+N work while attached and are
   refused only while the orb is open. If the service stops, the terminal goes back to local mode.
 - **Bot:** `discord_bot/` (`Bridge` = logic, `NeuroBot` = discord.py wiring, `ServiceClient` = WS + reconnect).
+
+### Phase 7a.5: attribution and replies (2026-12-22)
+
+- **Attribution:** terminal-typed messages are posted as `**<owner_name> (terminal)** — text`
+  (`[discord] owner_name`, loaded in `discord_bot/config.py`).
+- **Replies:** a Discord Reply sends `reply_to` = `{message_id, author_name, is_from_bot, content}` in the chat
+  payload. `core.brain.reply_prefix` puts it in front of the user's text in the prompt; history stores only the
+  text. A reply to a mirrored terminal line counts as the owner's message, not the bot's.
+- **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the
+  Manage Webhooks permission, and `Bridge.on_message` / `_reply_to` must recognise our own webhook.

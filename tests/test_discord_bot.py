@@ -38,11 +38,19 @@ class FakeChannel:
         self.threads: list[tuple[str, Any, FakeChannel]] = []
         self.fail_after: int | None = None
         self.error: Exception = _http_error(503, discord.DiscordServerError)
+        self.messages: dict[int, Any] = {}  # what fetch_message finds
+        self.fetched: list[int] = []
 
     async def send(self, text: str) -> None:
         if self.fail_after is not None and len(self.sent) >= self.fail_after:
             raise self.error
         self.sent.append(text)
+
+    async def fetch_message(self, message_id: int) -> Any:
+        self.fetched.append(message_id)
+        if message_id not in self.messages:
+            raise _http_error(404, discord.NotFound)
+        return self.messages[message_id]
 
     async def create_thread(self, *, name: str, type: Any) -> FakeChannel:
         thread = FakeChannel(1000 + len(self.threads))
@@ -60,11 +68,21 @@ class FakeAttachment:
 
 
 def _message(text: str = "hi", *, channel: FakeChannel | None = None, author_id: int = 7, bot: bool = False,
-             attachments: tuple[FakeAttachment, ...] = (), webhook_id: int | None = None, system: bool = False) -> Any:
+             attachments: tuple[FakeAttachment, ...] = (), webhook_id: int | None = None, system: bool = False,
+             reference: Any = None) -> Any:
     return types.SimpleNamespace(
         author=types.SimpleNamespace(id=author_id, bot=bot), channel=channel or FakeChannel(), clean_content=text,
         attachments=list(attachments), webhook_id=webhook_id, is_system=lambda: system,
+        reference=reference,
     )
+
+
+def _reference(resolved: Any = None, message_id: int | None = 555) -> Any:
+    return types.SimpleNamespace(message_id=message_id, resolved=resolved)
+
+
+def _referenced(content: str, *, author_id: int = BOT_ID, name: str = "Neuro") -> Any:
+    return types.SimpleNamespace(content=content, author=types.SimpleNamespace(id=author_id, display_name=name))
 
 
 class FakeService:
@@ -73,10 +91,12 @@ class FakeService:
         self.responses = responses or {}
         self.up = True
 
-    async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None) -> Any:
+    async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None,
+                        reply_to: Any = None) -> Any:
         if not self.up:
             return None
-        self.sent.append({"text": text, "chat_id": chat_id, "image": image, "request_id": request_id})
+        self.sent.append({"text": text, "chat_id": chat_id, "image": image, "request_id": request_id,
+                          "reply_to": reply_to})
         return request_id
 
     async def get_json(self, path: str) -> Any:
@@ -149,6 +169,48 @@ async def test_service_down_is_said_in_the_channel() -> None:
     assert len(channel.sent) == 1 and "isn't reachable" in channel.sent[0]
 
 
+async def _reply_to(reference: Any, channel: FakeChannel | None = None, **config: Any) -> Any:
+    bridge, _, service = _bridge(**config)
+    await bridge.on_message(_message("about that...", channel=channel, reference=reference))
+    assert service.sent[0]["text"] == "about that..."  # the context travels separately
+    return service.sent[0]["reply_to"]
+
+
+async def test_reply_to_a_resolved_message() -> None:
+    channel = FakeChannel()
+    assert await _reply_to(_reference(_referenced("x" * 400)), channel) == {
+        "message_id": "555", "author_name": "Neuro", "is_from_bot": True, "content": "x" * 300,
+    }
+    assert channel.fetched == []
+    other = await _reply_to(_reference(_referenced("mine", author_id=7, name="Ric")))
+    assert other["author_name"] == "Ric" and other["is_from_bot"] is False
+
+
+async def test_reply_to_an_unresolved_message_fetches_it() -> None:
+    channel = FakeChannel()
+    channel.messages[555] = _referenced("from the archive")
+    reply_to = await _reply_to(_reference(), channel)
+    assert channel.fetched == [555]
+    assert reply_to["content"] == "from the archive" and reply_to["is_from_bot"] is True
+
+
+@pytest.mark.parametrize("resolved", [None, discord.DeletedReferencedMessage(_reference())])
+async def test_reply_to_a_message_that_is_gone(resolved: Any) -> None:
+    assert await _reply_to(_reference(resolved)) == {
+        "message_id": "555", "author_name": "unknown", "is_from_bot": False, "content": "(could not fetch)",
+    }
+
+
+async def test_reply_to_a_mirrored_terminal_line_is_the_owners_not_the_bots() -> None:
+    reply_to = await _reply_to(_reference(_referenced("**sam (terminal)** — fix it")), owner_name="sam")
+    assert reply_to["author_name"] == "sam" and reply_to["is_from_bot"] is False and reply_to["content"] == "fix it"
+
+
+async def test_messages_that_are_not_replies_carry_no_reply_to() -> None:
+    assert await _reply_to(None) is None
+    assert await _reply_to(_reference(message_id=None)) is None
+
+
 # ------------------------------------------------------- service -> Discord
 
 
@@ -165,13 +227,23 @@ async def test_replies_are_posted_by_display() -> None:
 async def test_user_messages_are_mirrored_except_our_own() -> None:
     bridge, channel, service = _bridge()
     await bridge.on_event({"type": "user_message", "text": "hello", "source": "terminal", "request_id": "t1"})
-    assert channel.sent == ["[terminal] hello"]
+    assert channel.sent == ["**ricky (terminal)** — hello"]
     await bridge.on_message(_message("mine", channel=channel))
     own = service.sent[0]["request_id"]
     await bridge.on_event({"type": "user_message", "text": "mine", "source": "discord", "request_id": own})
     await bridge.on_event({"type": "user_message", "text": "mine", "source": "other", "request_id": own})
     await bridge.on_event({"type": "user_message", "text": "mine", "source": "discord", "request_id": None})
-    assert channel.sent == ["[terminal] hello"]
+    assert channel.sent == ["**ricky (terminal)** — hello"]
+
+
+async def test_only_terminal_messages_are_attributed_to_the_owner() -> None:
+    bridge, channel, _ = _bridge()
+    for source in ("terminal", "other"):
+        await bridge.on_event({"type": "user_message", "text": "test", "source": source, "request_id": "t1"})
+    assert channel.sent == ["**ricky (terminal)** — test", "[other] test"]
+    bridge, channel, _ = _bridge(owner_name="sam")
+    await bridge.on_event({"type": "user_message", "text": "test", "source": "terminal", "request_id": "t1"})
+    assert channel.sent == ["**sam (terminal)** — test"]
 
 
 async def test_mirroring_can_be_turned_off() -> None:
@@ -404,6 +476,9 @@ async def test_chat_payload_shape() -> None:
         "type": "chat", "text": "look", "chat_id": "Companion", "source": "discord", "request_id": rid,
         "image_b64": base64.b64encode(b"img").decode(), "image_mime": "image/png",
     }]
+    reply_to = {"message_id": "5", "author_name": "Neuro", "is_from_bot": True, "content": "hm"}
+    await client.send_chat("why", chat_id="Companion", reply_to=reply_to)
+    assert ws.sent[1]["reply_to"] == reply_to
 
 
 def test_backoff() -> None:
@@ -475,6 +550,12 @@ async def test_ready_without_a_service_exits_non_zero(tmp_path: Path, monkeypatc
     monkeypatch.setenv("DISCORD_TOKEN", "t")
     assert await run(_config_file(tmp_path, "guild_id = 1\nchat_channel_id = 2")) == 1
     assert "start `python -m core.companion_service` first" in caplog.text
+
+
+def test_owner_name_defaults_to_ricky(tmp_path: Path) -> None:
+    assert load_discord_config(_config_file(tmp_path, "guild_id = 1")).owner_name == "ricky"
+    assert load_discord_config(_config_file(tmp_path, 'owner_name = " "')).owner_name == "ricky"
+    assert load_discord_config(_config_file(tmp_path, 'owner_name = "sam"')).owner_name == "sam"
 
 
 def test_repo_config_has_a_discord_section() -> None:

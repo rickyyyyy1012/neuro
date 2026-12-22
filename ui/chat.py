@@ -38,6 +38,7 @@ __all__ = ["ChatApp", "PasteInput", "DAILY_REQUEST_LIMIT"]
 DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
+REPLY_QUOTE_CHARS = 60  # how much of a replied-to Discord message is shown
 KEY_HINTS = "F6 orb  ·  F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
 ORB_BANNER = "Orb open — chat here goes through the orb  ·  close the orb to return"
 ORB_ERROR_TEXT = {
@@ -57,6 +58,16 @@ def _default_orb_session(attach: tuple[int, str] | None = None) -> Any:
     from core.orb_launcher import OrbSession
 
     return OrbSession(attach=attach)
+
+
+def _reply_context(reply_to: Any) -> str:
+    """`` (replying to NAME: "...")`` for a Discord reply, on one line; empty if it is not one."""
+    if not isinstance(reply_to, dict):
+        return ""
+    quote = " ".join(str(reply_to.get("content") or "").split())
+    if len(quote) > REPLY_QUOTE_CHARS:
+        quote = quote[:REPLY_QUOTE_CHARS] + "..."
+    return f' (replying to {reply_to.get("author_name") or "unknown"}: "{quote}")'
 
 
 def persist_ui_theme(path: Path, theme_name: str) -> None:
@@ -730,7 +741,7 @@ class ChatApp(App[None]):
             return
         if kind == "user_message":
             # Typed on another client (Discord); its reply follows as a normal "reply".
-            shown = f"[{event.get('source') or 'other'}]"
+            shown = f"[{event.get('source') or 'other'}]" + _reply_context(event.get("reply_to"))
             if event.get("has_image"):
                 shown += " [image]"
             user_text = f"{shown} {event.get('text') or ''}".rstrip()

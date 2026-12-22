@@ -151,6 +151,12 @@ async def test_discord_messages_show_in_the_terminal(rig: Rig) -> None:
             await disc.send_json({"type": "chat", "text": "", "request_id": "d2",
                                   "image_b64": "aGk=", "image_mime": "image/png"})
             await _until(lambda: ("user", "[discord] [image]") in rig.last(2))
+            for n, (content, quote) in enumerate((("y" * 70, "y" * 60 + "..."), ("short\none", "short one"))):
+                await disc.send_json({"type": "chat", "text": f"why {n}", "reply_to": {
+                    "message_id": "5", "author_name": "Neuro", "is_from_bot": True, "content": content}})
+                shown = f'[discord] (replying to Neuro: "{quote}") why {n}'
+                await _until(lambda shown=shown: rig.last(2)[0] == ("user", shown))
+                await _until(lambda n=n: rig.last(1) == [("assistant", f"you said: why {n}")])
 
 
 async def test_switching_chats_works_and_moves_the_voice_chat(rig: Rig) -> None:

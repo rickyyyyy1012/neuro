@@ -142,6 +142,28 @@ def test_client_kinds() -> None:
     assert client_kind("toaster") == "other"
 
 
+async def test_reply_to_reaches_the_brain_and_the_terminal() -> None:
+    brain = FakeBrain()
+    server, base = await _start(brain=brain)
+    q = {"token": server.token}
+    reply_to = {"message_id": "5", "author_name": "Neuro", "is_from_bot": True, "content": "tabs"}
+    try:
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
+            for sent in (reply_to, None, "junk", {"content": 7}):
+                await disc.send_json({"type": "chat", "text": "why", "reply_to": sent})
+                events = await _events(term, "reply")
+                assert events[0]["type"] == "user_message"
+                assert events[0].get("reply_to") == brain.reply_tos[-1]
+                assert ("reply_to" in events[0]) is isinstance(sent, dict)
+    finally:
+        await server.stop()
+    assert brain.reply_tos == [
+        reply_to, None, None, {"message_id": "", "author_name": "unknown", "is_from_bot": False, "content": "7"},
+    ]
+
+
 async def test_discord_chat_reaches_every_client() -> None:
     brain = FakeBrain()
     server, base = await _start(brain=brain)

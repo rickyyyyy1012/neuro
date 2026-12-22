@@ -27,6 +27,7 @@ COMPANION_CHAT_TITLE = "Companion"
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
 EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
+REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -98,16 +99,25 @@ def _strip_cues(text: str) -> str:
     return _CUE_TAG.sub("", text).strip()
 
 
+def reply_prefix(reply_to: dict[str, Any]) -> str:
+    """Tells the model which earlier message a Discord reply answers. Cues are stripped as in history."""
+    whose = "your" if reply_to["is_from_bot"] else f"{reply_to['author_name']}'s"
+    quote = _strip_cues(reply_to["content"])[:REPLY_QUOTE_CHARS] or "(no text)"
+    return f'[The user is replying to {whose} earlier message: "{quote}"]\n\n'
+
+
 def build_contents(
     history_messages: Sequence[dict[str, str]],
     retrieved_facts: Sequence[str],
     user_text: str,
     image: tuple[bytes, str] | None = None,
+    reply_to: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Gemini contents in order: [Memory] turn, last chat messages, current user message (+image).
 
     Vocal cues are stripped from past text only (stored history keeps them); a message
-    that was nothing but a cue is skipped rather than sent as an empty part.
+    that was nothing but a cue is skipped rather than sent as an empty part. ``reply_to`` (see
+    ``core.companion_service``) prefixes the user message with the message it answers.
     """
     contents: list[dict[str, Any]] = []
     facts = [text for f in retrieved_facts if f and (text := _strip_cues(f))]
@@ -120,6 +130,8 @@ def build_contents(
             continue
         role = "model" if msg.get("role") == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": text}]})
+    if reply_to is not None:
+        user_text = reply_prefix(reply_to) + user_text
     contents.append({"role": "user", "parts": [{"text": user_text}]})
     if image is not None:
         contents = attach_image(contents, image)
@@ -293,6 +305,7 @@ class CompanionBrain:
         image: tuple[bytes, str] | None,
         source: str,
         user_text_to_save: str | None,
+        reply_to: dict[str, Any] | None = None,
     ) -> BrainResult:
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
@@ -301,7 +314,7 @@ class CompanionBrain:
 
         history_messages = self._load_messages(chat_id)
         facts = await self._facts(query)
-        contents = build_contents(history_messages, facts, prompt_text, image)
+        contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
         system = build_system_instruction(
             mood, now, self._summary(), max_reply_chars=self.config.companion.max_reply_chars
         )
@@ -325,9 +338,11 @@ class CompanionBrain:
         chat_id: str | None = None,
         image: tuple[bytes, str] | None = None,
         input_source: str = "terminal",
+        reply_to: dict[str, Any] | None = None,
     ) -> BrainResult:
         """``input_source`` (terminal | voice | screenshot) only routes the reply's display in
-        the orb server; the prompt, schema and saved history are the same for every source."""
+        the orb server; the prompt, schema and saved history are the same for every source.
+        ``reply_to`` is the Discord message being answered: prompt only, never saved."""
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")
@@ -339,6 +354,7 @@ class CompanionBrain:
             image=image,
             source="chat",
             user_text_to_save=saved,
+            reply_to=reply_to,
         )
 
     async def proactive_turn(

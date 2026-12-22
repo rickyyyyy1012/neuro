@@ -107,7 +107,13 @@ class ServiceClient:
                 log.error("could not handle a %s event (%s)", event.get("type"), type(exc).__name__)
 
     async def send_chat(
-        self, text: str, *, chat_id: str, image: tuple[bytes, str] | None = None, request_id: str | None = None
+        self,
+        text: str,
+        *,
+        chat_id: str,
+        image: tuple[bytes, str] | None = None,
+        request_id: str | None = None,
+        reply_to: dict[str, Any] | None = None,
     ) -> str | None:
         """Send one chat turn; returns its request id, or None if the service is not connected."""
         request_id = request_id or uuid.uuid4().hex
@@ -121,6 +127,8 @@ class ServiceClient:
         if image is not None:
             payload["image_b64"] = base64.b64encode(image[0]).decode("ascii")
             payload["image_mime"] = image[1]
+        if reply_to is not None:
+            payload["reply_to"] = reply_to
         if not self.connected:
             return None
         try:

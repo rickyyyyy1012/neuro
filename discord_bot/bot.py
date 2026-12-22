@@ -30,6 +30,7 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp")
 REMEMBERED_REQUESTS = 200
 CHATS_SHOWN = 15
+REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 IMPORT_FOOTER = "imported from terminal history"
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
 ERROR_TEXT = {
@@ -87,6 +88,11 @@ async def read_attachments(attachments: list[Any]) -> tuple[tuple[bytes, str] | 
     return image, notes
 
 
+def terminal_prefix(owner_name: str) -> str:
+    """Marks a line the owner typed in the terminal (the bot account posts it for them)."""
+    return f"**{owner_name} (terminal)** — "
+
+
 class Bridge:
     """Routes between one Discord channel and the companion service."""
 
@@ -108,14 +114,41 @@ class Bridge:
         text = "\n".join(part for part in (message.clean_content.strip(), *notes) if part)
         if not text and image is None:
             return  # a sticker, an embed, ...
+        reply_to = await self._reply_to(message)
         # Remembered before sending: the service can broadcast the turn before send_chat returns.
         request_id = uuid.uuid4().hex
         self._sent.append(request_id)
         sent = await self.service.send_chat(
-            text, chat_id=self.config.active_chat_id, image=image, request_id=request_id
+            text, chat_id=self.config.active_chat_id, image=image, request_id=request_id, reply_to=reply_to
         )
         if sent is None:
             await send(message.channel, SERVICE_DOWN)
+
+    async def _reply_to(self, message: Any) -> dict[str, Any] | None:
+        """The message this one answers with Discord's Reply feature, or None if it is not a reply."""
+        reference = message.reference
+        if reference is None or reference.message_id is None:
+            return None
+        referenced = reference.resolved
+        if referenced is None:
+            try:
+                referenced = await message.channel.fetch_message(reference.message_id)
+            except Exception as exc:  # noqa: BLE001 - the message itself must still get through
+                log.warning("could not fetch a replied-to message (%s)", type(exc).__name__)
+        if referenced is None or isinstance(referenced, discord.DeletedReferencedMessage):
+            author_name, is_from_bot, content = "unknown", False, "(could not fetch)"
+        else:
+            author_name, content = referenced.author.display_name, referenced.content
+            is_from_bot = referenced.author.id == self.bot_user_id
+            prefix = terminal_prefix(self.config.owner_name)
+            if is_from_bot and content.startswith(prefix):  # the owner's words, posted by the bot
+                author_name, is_from_bot, content = self.config.owner_name, False, content[len(prefix):]
+        return {
+            "message_id": str(reference.message_id),
+            "author_name": author_name,
+            "is_from_bot": is_from_bot,
+            "content": content[:REPLY_QUOTE_CHARS],
+        }
 
     # ---------------------------------------------------- service -> Discord
 
@@ -138,7 +171,8 @@ class Bridge:
                 return  # already in the channel
             if source == "terminal" and not self.config.mirror_terminal:
                 return
-            await send(self.channel, f"[{source}] {event.get('text') or ''}")
+            prefix = terminal_prefix(self.config.owner_name) if source == "terminal" else f"[{source}] "
+            await send(self.channel, f"{prefix}{event.get('text') or ''}")
         elif kind == "error" and event.get("request_id") in self._sent:
             code = str(event.get("error") or "error")
             await send(self.channel, ERROR_TEXT.get(code, f"That didn't work ({code})."))

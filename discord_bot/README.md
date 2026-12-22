@@ -48,6 +48,7 @@ and voice live in the companion service, which must be running first.
    chat_channel_id = 234567890123456789
    active_chat_id = "Companion"
    mirror_terminal = true
+   owner_name = "ricky"
    ```
 
 **Use a private channel.** Everyone who can write in it talks to your companion, which uses your
@@ -91,12 +92,16 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 
 | Message comes from | In Discord | In the terminal | Orb |
 |---|---|---|---|
-| Discord | reply | `[discord] text`, reply | bubble, spoken |
-| Terminal | `[terminal] text`, reply | reply | spoken only |
+| Discord | reply | `[discord] text`, reply (see replies below) | bubble, spoken |
+| Terminal | `**ricky (terminal)** — text`, reply | reply | spoken only |
 | Orb screenshot | reply | `[screenshot] text`, reply | bubble, spoken |
 | Proactive | message | message | bubble, spoken |
 | Voice | nothing | `[voice] text`, reply | bubble, spoken |
 
+- `owner_name` is the name on mirrored terminal messages. The bot account posts them.
+- Discord's **Reply** feature works: the companion is told which message you answered (up to 300
+  characters of it), and the terminal shows `[discord] (replying to Neuro: "...") text`. The quote is
+  not saved in the chat history.
 - `mirror_terminal = false` keeps everything typed in the terminal out of Discord. While it is on,
   terminal messages are posted from **every** chat, not only the Companion one.
 - The orb plays the audio, so replies are only spoken while the orb is open.

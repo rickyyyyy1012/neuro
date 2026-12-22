@@ -161,6 +161,39 @@ def test_build_contents_image_part_on_last_user_turn() -> None:
     types.Content.model_validate(contents[-1])
 
 
+def _reply_to(content: str = "tabs are better", *, name: str = "Neuro", bot: bool = True) -> dict[str, Any]:
+    return {"message_id": "5", "author_name": name, "is_from_bot": bot, "content": content}
+
+
+def _last_text(reply_to: dict[str, Any] | None) -> str:
+    return build_contents([], [], "about that...", reply_to=reply_to)[-1]["parts"][0]["text"]
+
+
+def test_build_contents_reply_prefix_says_whose_message_it_was() -> None:
+    assert _last_text(_reply_to()) == (
+        '[The user is replying to your earlier message: "tabs are better"]\n\nabout that...'
+    )
+    assert _last_text(_reply_to(name="ricky", bot=False)) == (
+        '[The user is replying to ricky\'s earlier message: "tabs are better"]\n\nabout that...'
+    )
+    assert _last_text(None) == "about that..."
+
+
+def test_build_contents_reply_quote_is_capped_and_has_no_cues() -> None:
+    text = _last_text(_reply_to("[sigh] " + "x" * 400))
+    assert '"' + "x" * 300 + '"' in text and "[sigh]" not in text
+    assert '"(no text)"' in _last_text(_reply_to(""))  # e.g. a reply to a picture
+
+
+async def test_reply_context_reaches_the_model_but_not_the_history(tmp_path: Path) -> None:
+    model = _FakeModel()
+    brain = _brain(tmp_path, model)
+    await brain.companion_turn("about that...", reply_to=_reply_to())
+    sent = model.calls[0]["contents"][-1]["parts"][0]["text"]
+    assert sent.startswith("[The user is replying to your earlier message:") and sent.endswith("about that...")
+    assert brain.history.load_messages(brain.companion_chat_id())[0]["content"] == "about that..."
+
+
 def test_build_contents_strips_cues_from_past_text_only() -> None:
     history = [
         {"role": "assistant", "content": "[laugh] hello"},

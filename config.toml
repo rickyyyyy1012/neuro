@@ -49,6 +49,7 @@ guild_id = 0
 chat_channel_id = 0
 active_chat_id = "Companion"
 mirror_terminal = true
+owner_name = "ricky"
 
 [tts]
 model = "s3-pro-free"
