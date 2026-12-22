@@ -8,7 +8,7 @@ use this to orient, then read only files relevant to the next phase.
   terminal is for debugging and as a fallback. Everything up to Phase 10 is on master. The next phase has no spec;
   do not start from the list of candidates below.
 - Phase 11 (daily backups) came after that, see "Phases".
-- Phase 14 (hosted mode, fastembed) is on the branch `feat/hosted-profile`, see "Phases".
+- Phase 14 (hosted mode, fastembed) is on master, see "Phases".
 - Tests: 543 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
@@ -216,7 +216,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - The chat payload has `channel_id`; the service writes it to its log and does nothing else with it.
   - Restart the service and the bot together: with an older service `/rp start` says that it is not reachable.
   - Limits: see Roleplay in `discord_bot/README.md`.
-- Phase 14 — HOSTED MODE + FASTEMBED — DONE (on `feat/hosted-profile`, never run on Linux or a real host):
+- Phase 14 — HOSTED MODE + FASTEMBED — DONE (merged, never run on Linux or a real host):
   - **Embedder:** `fastembed` instead of sentence-transformers. Same model: on the 80 entries of the real `vectors.db` every
     vector is identical (cosine > 0.9999999), so nothing is re-embedded. onnxruntime has no Python 3.15 wheel (1.32.0,
     December 2026), so **the PC still uses the installed sentence-transformers and torch**; `_default_load_embedder` picks
