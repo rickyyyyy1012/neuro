@@ -16,6 +16,7 @@ class FakeBrain:
         self.calls: list[tuple[str, str, Any]] = []
         self.chat_kwargs: list[dict[str, Any]] = []  # chat_id / input_source per companion_turn
         self.reply_tos: list[dict[str, Any] | None] = []  # reply_to per companion_turn
+        self.speakers: list[dict[str, Any] | None] = []  # speaker per companion_turn
 
     def _result(self, reply: str, source: str) -> BrainResult:
         return BrainResult(
@@ -35,10 +36,12 @@ class FakeBrain:
         image: Any = None,
         input_source: str = "terminal",
         reply_to: dict[str, Any] | None = None,
+        speaker: dict[str, Any] | None = None,
     ) -> BrainResult:
         self.calls.append(("chat", user_text, image))
         self.chat_kwargs.append({"chat_id": chat_id, "input_source": input_source})
         self.reply_tos.append(reply_to)
+        self.speakers.append(speaker)
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
         return self._result(f"you said: {user_text}", "chat")

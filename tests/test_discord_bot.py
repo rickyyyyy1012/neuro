@@ -18,11 +18,14 @@ from core.config import AppConfig  # noqa: E402
 from core.orb_fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
 from discord_bot import bot as bot_module  # noqa: E402
+from discord_bot import screen as screen_module  # noqa: E402
 from discord_bot.bot import MAX_IMAGE_BYTES, Bridge, NeuroBot, run, split_message  # noqa: E402
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token  # noqa: E402
 from discord_bot.service_client import ServiceClient, ServiceUnavailable, backoff_delay  # noqa: E402
 
 CHANNEL_ID, BOT_ID = 42, 999
+FRIENDS_ID, OWNER_ID = 43, 7
+TWO_CHANNELS = {str(CHANNEL_ID): "Companion", str(FRIENDS_ID): "Friends"}
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -83,11 +86,12 @@ class FakeAttachment:
         return self.data
 
 
-def _message(text: str = "hi", *, channel: FakeChannel | None = None, author_id: int = 7, bot: bool = False,
+def _message(text: str = "hi", *, channel: FakeChannel | None = None, author_id: int = OWNER_ID, bot: bool = False,
+             name: str = "Ric",
              attachments: tuple[FakeAttachment, ...] = (), webhook_id: int | None = None, system: bool = False,
              reference: Any = None) -> Any:
     return types.SimpleNamespace(
-        author=types.SimpleNamespace(id=author_id, bot=bot), channel=channel or FakeChannel(), clean_content=text,
+        author=types.SimpleNamespace(id=author_id, bot=bot, display_name=name), channel=channel or FakeChannel(), clean_content=text,
         attachments=list(attachments), webhook_id=webhook_id, is_system=lambda: system,
         reference=reference,
     )
@@ -108,11 +112,11 @@ class FakeService:
         self.up = True
 
     async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None,
-                        reply_to: Any = None, source: str = "discord") -> Any:
+                        reply_to: Any = None, speaker: Any = None, source: str = "discord") -> Any:
         if not self.up:
             return None
         self.sent.append({"text": text, "chat_id": chat_id, "image": image, "request_id": request_id,
-                          "reply_to": reply_to, "source": source})
+                          "reply_to": reply_to, "speaker": speaker, "source": source})
         return request_id
 
     async def get_json(self, path: str) -> Any:
@@ -125,6 +129,27 @@ def _bridge(service: Any = None, **config: Any) -> tuple[Bridge, FakeChannel, An
     channel = FakeChannel()
     bridge.channel, bridge.bot_user_id = channel, BOT_ID
     return bridge, channel, service
+
+
+def _two_channels(service: Any = None, **config: Any) -> tuple[Bridge, FakeChannel, FakeChannel, Any]:
+    """The main channel (chat Companion) and a second one (chat Friends)."""
+    bridge, main, service = _bridge(service, channels=dict(TWO_CHANNELS), owner_user_id=OWNER_ID, **config)
+    friends = FakeChannel(FRIENDS_ID)
+    bridge.channels = {FRIENDS_ID: friends}
+    return bridge, main, friends, service
+
+
+@pytest.fixture
+def shots(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """Replaces the screen capture; every capture is recorded. No test looks at the real screen."""
+    taken: list[bytes] = []
+
+    def capture() -> bytes:
+        taken.append(b"\x89PNG%d" % len(taken))
+        return taken[-1]
+
+    monkeypatch.setattr(bot_module, "capture_primary_png", capture)
+    return taken
 
 
 # ------------------------------------------------------- Discord -> service
@@ -188,10 +213,10 @@ async def test_service_down_is_said_in_the_channel() -> None:
 THUMB = "\U0001f44d"
 
 
-def _reaction(emoji: Any = None, *, user_id: int = 7, channel_id: int = CHANNEL_ID, bot: bool = False) -> Any:
+def _reaction(emoji: Any = None, *, user_id: int = OWNER_ID, channel_id: int = CHANNEL_ID, bot: bool = False) -> Any:
     return types.SimpleNamespace(
         user_id=user_id, channel_id=channel_id, message_id=555, emoji=emoji or discord.PartialEmoji(name=THUMB),
-        member=types.SimpleNamespace(bot=bot),
+        member=types.SimpleNamespace(bot=bot, display_name="Alice"),
     )
 
 
@@ -199,18 +224,30 @@ def _reaction(emoji: Any = None, *, user_id: int = 7, channel_id: int = CHANNEL_
     (discord.PartialEmoji(name=THUMB), THUMB), (discord.PartialEmoji(name="kek", id=12), "<:kek:12>"),
 ])
 async def test_reaction_on_a_bot_message_is_a_chat_turn(emoji: Any, shown: str) -> None:
-    bridge, channel, service = _bridge(owner_name="sam")
+    bridge, channel, service = _bridge(owner_name="sam", owner_user_id=OWNER_ID)
     channel.messages[555] = _referenced("y" * 300)
     await bridge.on_reaction(_reaction(emoji))
     sent, = service.sent
     assert sent["text"] == f'[sam reacted {shown} to your message: "{"y" * 200}"]'
     assert sent["source"] == "discord-reaction" and sent["chat_id"] == "Companion" and sent["request_id"]
+    assert sent["speaker"] == {"id": "7", "name": "sam", "is_owner": True}
     # our own turn is not echoed; its reply is posted
     await bridge.on_event({"type": "user_message", "source": "discord-reaction", "text": sent["text"],
                            "request_id": sent["request_id"]})
     await bridge.on_event({"type": "reply", "reply": "ha", "input_source": "discord-reaction", "display": "all",
                            "request_id": sent["request_id"]})
     assert channel.sent == ["ha"]
+
+
+async def test_a_guests_reaction_in_a_second_channel() -> None:
+    bridge, main, friends, service = _two_channels()
+    friends.messages[555] = _referenced("hm")
+    await bridge.on_reaction(_reaction(user_id=8, channel_id=FRIENDS_ID))
+    sent, = service.sent
+    assert sent["text"] == f'[Alice reacted {THUMB} to your message: "hm"]' and sent["chat_id"] == "Friends"
+    assert sent["speaker"] == {"id": "8", "name": "Alice", "is_owner": False}
+    await bridge.on_event(_reply(sent["request_id"], source="discord-reaction"))
+    assert friends.sent == ["ok"] and main.sent == [] and main.fetched == []
 
 
 async def test_ignored_reactions() -> None:
@@ -401,14 +438,14 @@ RESPONSES = {
 }
 
 
-async def _import(wanted: str, **channel_kw: Any) -> tuple[FakeChannel, list[str]]:
+async def _import(wanted: str) -> tuple[FakeChannel, list[str]]:
     bridge, channel, _ = _bridge(FakeService(RESPONSES))
     answers: list[str] = []
 
     async def respond(text: str) -> None:
         answers.append(text)
 
-    await bridge.import_chat(wanted, "Ric", respond)
+    await bridge.import_chat(wanted, "Ric", channel, respond)
     return channel, answers
 
 
@@ -441,7 +478,7 @@ async def test_import_stops_when_discord_refuses() -> None:
     async def respond(_text: str) -> None:
         pass
 
-    await bridge.import_chat("2026-12-20-1210", "Ric", respond)
+    await bridge.import_chat("2026-12-20-1210", "Ric", channel, respond)
     assert thread.sent == ["**Ric:** hello"]  # no footer claiming a finished import
 
 
@@ -456,7 +493,8 @@ async def test_chats_and_status_text() -> None:
 class FakeInteraction:
     def __init__(self, channel_id: int = CHANNEL_ID) -> None:
         self.channel_id = channel_id
-        self.user = types.SimpleNamespace(display_name="Ric")
+        self.channel = FakeChannel(channel_id)
+        self.user = types.SimpleNamespace(id=OWNER_ID, display_name="Ric")
         self.log: list[tuple[str, Any]] = []
         self.response = types.SimpleNamespace(send_message=self._send, defer=self._defer)
         self.followup = types.SimpleNamespace(send=self._followup)
@@ -474,7 +512,7 @@ class FakeInteraction:
 async def test_registered_commands_answer_in_the_chat_channel_only() -> None:
     bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), FakeService(RESPONSES))  # type: ignore[arg-type]
     commands = {c.name: c for c in bot.tree.get_commands()}
-    assert set(commands) == {"import", "chats", "status", "join", "leave", "vmute", "vcstatus"}
+    assert set(commands) == {"import", "chats", "status", "join", "leave", "vmute", "vcstatus", "screenshot"}
     assert bot.intents.message_content and bot.allowed_mentions.everyone is False
 
     here = FakeInteraction()
@@ -492,11 +530,206 @@ async def test_registered_commands_answer_in_the_chat_channel_only() -> None:
     await commands["chats"].callback(broken)
     assert "isn't reachable" in broken.log[-1][1]
 
-    bot.bridge.channel = channel = FakeChannel()
-    bot.bridge.service = FakeService(RESPONSES)
-    importing = FakeInteraction()
-    await commands["import"].callback(importing, "Companion")
-    assert channel.threads[0][2].sent[0] == "**Ric:** hello"
+
+async def test_commands_work_in_a_second_channel(shots: list[bytes]) -> None:
+    config = DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID, channels=dict(TWO_CHANNELS), owner_user_id=OWNER_ID)
+    bot = NeuroBot(config, FakeService(RESPONSES))  # type: ignore[arg-type]
+    commands = {c.name: c for c in bot.tree.get_commands()}
+    bot.bridge.channel = main = FakeChannel()
+
+    async def call(name: str, *args: Any) -> FakeInteraction:
+        interaction = FakeInteraction(FRIENDS_ID)
+        await commands[name].callback(interaction, *args)
+        assert interaction.log[0] == ("defer", True)
+        return interaction
+
+    assert "Requests today: 7 / 500" in (await call("status")).log[1][1]
+    assert "`2026-12-20-1210` Companion" in (await call("chats")).log[1][1]
+    importing = await call("import", "Companion")
+    assert importing.channel.threads[0][2].sent[0] == "**Ric:** hello" and main.threads == []
+
+    shot = await call("screenshot")
+    assert shot.log[1] == ("followup", "[screenshot] Look at my screen.")
+    await call("screenshot", "  rate my desktop ")
+    first, second = bot.bridge.service.sent  # type: ignore[attr-defined]
+    assert first["text"] == "Look at my screen." and second["text"] == "rate my desktop"
+    assert [first["image"], second["image"]] == [(png, "image/png") for png in shots] and len(shots) == 2
+    assert first["chat_id"] == "Friends" and first["speaker"] == {"id": "7", "name": "Ric", "is_owner": True}
+    await bot.bridge.on_event(_reply(first["request_id"], react=None))
+    assert shot.channel.sent == ["ok"] and main.sent == []
+
+    elsewhere = FakeInteraction(44)
+    await commands["screenshot"].callback(elsewhere)
+    assert elsewhere.log[0][0] == "ephemeral" and len(shots) == 2
+
+
+# -------------------------------------------------- channels and speakers
+
+
+async def test_each_channel_talks_to_its_own_chat_and_says_who_is_talking(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG", logger="discord_bot")
+    bridge, main, friends, service = _two_channels()
+    await bridge.on_message(_message("mine", channel=main))
+    await bridge.on_message(_message("hello", channel=friends, author_id=8, name="Alice"))
+    assert [(s["chat_id"], s["speaker"]) for s in service.sent] == [
+        ("Companion", {"id": "7", "name": "Ric", "is_owner": True}),
+        ("Friends", {"id": "8", "name": "Alice", "is_owner": False}),
+    ]
+    await bridge.on_message(_message("nobody hears this", channel=FakeChannel(44)))
+    assert len(service.sent) == 2 and "channel 44: not in [discord] channels" in caplog.text
+
+
+async def test_without_an_owner_id_everyone_is_a_guest() -> None:
+    bridge, channel, service = _bridge()
+    await bridge.on_message(_message(channel=channel))
+    assert service.sent[0]["speaker"]["is_owner"] is False
+
+
+async def test_replies_and_errors_go_back_to_the_channel_that_asked() -> None:
+    bridge, main, friends, service = _two_channels()
+    for channel in (friends, main, friends):
+        await bridge.on_message(_message(channel=channel))
+    a, b, c = (s["request_id"] for s in service.sent)
+    await bridge.on_event({"type": "error", "error": "busy", "request_id": c})
+    # Answers may arrive in any order, and the origin wins over what the chat id says.
+    await bridge.on_event({**_reply(b, react=None), "reply": "to main"})
+    await bridge.on_event({**_reply(a, react=None), "reply": "to friends", "chat_id": "Companion"})
+    assert main.sent == ["to main"]
+    assert len(friends.sent) == 2 and friends.sent[0].startswith("Still answering") and friends.sent[1] == "to friends"
+    assert not bridge._pending  # noqa: SLF001
+
+    service.up = False
+    await bridge.on_message(_message(channel=friends))
+    assert "isn't reachable" in friends.sent[-1] and not bridge._pending  # noqa: SLF001
+
+
+async def test_turns_we_did_not_send_follow_the_chat_or_go_to_the_main_channel() -> None:
+    bridge, main, friends, _ = _two_channels()
+
+    async def reply(text: str, chat_id: str | None, source: str = "discord", kind: str = "reply") -> None:
+        display = "terminal" if source == "terminal" else "all"
+        await bridge.on_event({"type": kind, "reply": text, "input_source": source, "display": display,
+                               "request_id": None, "chat_id": chat_id})
+
+    await reply("friends", "Friends")
+    await reply("companion", "Companion")
+    await reply("proactive", None, "proactive", "proactive")
+    await reply("unmapped", "2026-12-20-1210", "screenshot")
+    await reply("terminal", "Friends", "terminal")  # the mirror never leaves the main channel
+    await bridge.on_event({"type": "user_message", "text": "typed", "source": "terminal", "chat_id": "Friends",
+                           "request_id": "t1"})
+    assert friends.sent == ["friends"]
+    assert main.sent == ["companion", "proactive", "unmapped", "terminal", "**ricky (terminal)** — typed"]
+
+
+async def test_ready_opens_every_mapped_channel(caplog: pytest.LogCaptureFixture) -> None:
+    class Service(FakeService):
+        async def connect(self) -> None: ...
+
+        async def run(self, *_a: Any) -> None: ...
+
+        async def close(self) -> None: ...
+
+    config = DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID, channels={**TWO_CHANNELS, "44": "Gone"})
+    bot = NeuroBot(config, Service())  # type: ignore[arg-type]
+
+    async def fetch_channel(channel_id: int) -> FakeChannel:
+        if channel_id == 44:
+            raise _http_error(403, discord.Forbidden)
+        return FakeChannel(channel_id)
+
+    bot.fetch_channel = fetch_channel  # type: ignore[method-assign, assignment]
+    await bot.on_ready()
+    assert bot.bridge.channel.id == CHANNEL_ID and list(bot.bridge.channels) == [FRIENDS_ID] and bot.exit_code == 0
+    assert "cannot open channel 44" in caplog.text
+
+
+# ------------------------------------------------------------- screenshots
+
+
+@pytest.mark.parametrize("text", ["LOOK at my Screen please", "hey, what\u2019s on my screen?"])
+async def test_a_trigger_phrase_attaches_a_screenshot(shots: list[bytes], text: str) -> None:
+    bridge, _main, friends, service = _two_channels()
+    await bridge.on_message(_message(text, channel=friends, author_id=8, name="Alice"))
+    sent, = service.sent
+    assert sent["image"] == (shots[0], "image/png") and sent["text"] == text
+    assert sent["chat_id"] == "Friends" and sent["speaker"]["name"] == "Alice"
+
+
+async def test_no_screenshot_without_a_phrase_in_a_mapped_channel(shots: list[bytes]) -> None:
+    bridge, main, _friends, service = _two_channels()
+    await bridge.on_message(_message("my screen is dirty", channel=main))
+    await bridge.on_message(_message("look at my screen", channel=FakeChannel(44)))
+    own = FakeAttachment("a.png", "image/png", b"mine")  # their own picture is the one they mean
+    await bridge.on_message(_message("look at my screen", channel=main, attachments=(own,)))
+    assert shots == [] and [s["image"] for s in service.sent] == [None, (b"mine", "image/png")]
+
+
+async def test_a_failed_capture_is_said_and_never_loses_the_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken() -> bytes:
+        raise screen_module.ScreenCaptureError("ScreenShotError")
+
+    monkeypatch.setattr(bot_module, "capture_primary_png", broken)
+    bridge, channel, service = _bridge()
+    await bridge.on_message(_message("look at my screen", channel=channel))
+    assert service.sent[0]["image"] is None
+    assert service.sent[0]["text"] == "look at my screen\n[the screenshot could not be taken]"
+    answers: list[str] = []
+
+    async def respond(text: str) -> None:
+        answers.append(text)
+
+    await bridge.screenshot(_message().author, channel, None, respond)
+    assert len(service.sent) == 1 and "couldn't take a screenshot" in answers[0]
+
+
+def _fake_mss(monkeypatch: pytest.MonkeyPatch, png: bytes) -> list[Any]:
+    grabbed: list[Any] = []
+
+    class Screen:
+        primary_monitor = {"left": 0, "top": 0, "width": 2, "height": 1}
+
+        def __enter__(self) -> Screen:
+            return self
+
+        def __exit__(self, *exc: object) -> None: ...
+
+        def grab(self, monitor: Any) -> Any:
+            grabbed.append(monitor)
+            return types.SimpleNamespace(rgb=b"rgbrgb", size=(2, 1))
+
+    tools = types.ModuleType("mss.tools")
+    tools.to_png = lambda rgb, size: png if (rgb, size) == (b"rgbrgb", (2, 1)) else None  # type: ignore[attr-defined]
+    package = types.ModuleType("mss")
+    package.MSS, package.tools = Screen, tools  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "mss", package)
+    monkeypatch.setitem(sys.modules, "mss.tools", tools)
+    return grabbed
+
+
+def test_capture_takes_the_primary_monitor(monkeypatch: pytest.MonkeyPatch) -> None:
+    grabbed = _fake_mss(monkeypatch, b"\x89PNGsmall")
+    assert screen_module.capture_primary_png() == b"\x89PNGsmall"
+    assert len(grabbed) == 1 and grabbed[0]["left"] == 0
+    monkeypatch.setitem(sys.modules, "mss", None)  # not installed
+    with pytest.raises(screen_module.ScreenCaptureError, match="ModuleNotFoundError"):
+        screen_module.capture_primary_png()
+
+
+def test_a_large_capture_is_scaled_down() -> None:
+    image_module = pytest.importorskip("PIL.Image")
+    import io
+    import random
+
+    noise = random.Random(1).randbytes(200 * 100 * 3)  # does not compress
+    out = io.BytesIO()
+    image_module.frombytes("RGB", (200, 100), noise).save(out, format="PNG")
+    png = out.getvalue()
+    assert screen_module.shrink_png(png, len(png)) is png
+    small = screen_module.shrink_png(png, 20_000)
+    assert len(small) <= 20_000
+    with image_module.open(io.BytesIO(small)) as image:
+        assert image.format == "PNG" and image.width < 200 and abs(image.width - 2 * image.height) <= 1
 
 
 # ---------------------------------------------------------- service client
@@ -545,6 +778,7 @@ async def test_client_and_bridge_against_a_real_service() -> None:
         assert channel.sent == ["you said: yo"]  # the reply once, our own message not echoed
         assert brain.calls[0] == ("chat", "yo", (b"webp", "image/webp"))
         assert brain.chat_kwargs[0] == {"chat_id": "Companion", "input_source": "discord"}
+        assert brain.speakers[0] == {"id": "7", "name": "Ric", "is_owner": False}
         assert await client.get_json("/history/nope/messages") is None
 
         current[0] = None
@@ -585,6 +819,9 @@ async def test_chat_payload_shape() -> None:
     reply_to = {"message_id": "5", "author_name": "Neuro", "is_from_bot": True, "content": "hm"}
     await client.send_chat("why", chat_id="Companion", reply_to=reply_to)
     assert ws.sent[1]["reply_to"] == reply_to
+    speaker = {"id": "8", "name": "Alice", "is_owner": False}
+    await client.send_chat("hey", chat_id="Friends", speaker=speaker)
+    assert ws.sent[2]["speaker"] == speaker and "speaker" not in ws.sent[1]
 
 
 def test_backoff() -> None:
@@ -662,6 +899,28 @@ def test_owner_name_defaults_to_ricky(tmp_path: Path) -> None:
     assert load_discord_config(_config_file(tmp_path, "guild_id = 1")).owner_name == "ricky"
     assert load_discord_config(_config_file(tmp_path, 'owner_name = " "')).owner_name == "ricky"
     assert load_discord_config(_config_file(tmp_path, 'owner_name = "sam"')).owner_name == "sam"
+
+
+def test_the_old_single_channel_config_still_works(tmp_path: Path) -> None:
+    config = load_discord_config(_config_file(tmp_path, "guild_id = 1\nchat_channel_id = 42"))
+    assert config.channels == {"42": "Companion"} and config.owner_user_id == 0
+    assert "look at my screen" in config.screen_trigger_phrases
+    empty = load_discord_config(_config_file(tmp_path, "chat_channel_id = 42\nchannels = {}"))
+    assert empty.channels == {"42": "Companion"}
+
+
+def test_channels_owner_and_phrases_are_loaded(tmp_path: Path) -> None:
+    body = ('guild_id = 1\nchat_channel_id = 42\nowner_user_id = 7\nscreen_trigger_phrases = ["peek", " "]\n'
+            'channels = { "42" = "Companion", "43" = "Friends", "44" = "Friends" }')
+    config = load_discord_config(_config_file(tmp_path, body))
+    config.validate()
+    assert config.owner_user_id == 7
+    assert config.triggers_screenshot("Peek!") and not config.triggers_screenshot("look at my screen")  # " " is dropped
+    assert (config.chat_for(43), config.chat_for(45), config.chat_for(None)) == ("Friends", None, None)
+    assert [config.channel_for(c) for c in ("Friends", "Companion", None, "other")] == [43, 42, 42, 42]
+    for bad in ('{ "general" = "Friends" }', '{ "43" = " " }'):
+        with pytest.raises(BotConfigError, match="channels must map"):
+            load_discord_config(_config_file(tmp_path, f"guild_id = 1\nchat_channel_id = 42\nchannels = {bad}")).validate()
 
 
 def test_repo_config_has_a_discord_section() -> None:

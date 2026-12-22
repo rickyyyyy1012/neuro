@@ -128,6 +128,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Service clients**: `/ws?client=terminal|orb|discord|other`; no tag = the orb renderer. Reply `display` is
   `terminal`, `both` (voice) or `all`; `speak_to` says who plays the audio (`orb`, `discord`). While attached, the service is the only writer of chat history.
   Tests must never write `memory/service.json`: `--fake` does not, unless `--service-file` is given.
+- **Discord channels**: `[discord] channels` maps channel id -> chat title. Real ids stay out of commits. Tests never
+  capture the real screen (mock `capture_primary_png` or `mss`).
 - **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
 - **Voice (STT)**: `stt/stt_service.py` runs in `stt/.venv` (Python 3.12, RealtimeSTT + faster-whisper,
   CPU int8). Never install RealtimeSTT into the main environment. The service spawns it while the orb is

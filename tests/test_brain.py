@@ -544,3 +544,49 @@ async def test_generate_json_without_image_sends_contents_unchanged(tmp_path: Pa
     contents = [{"role": "user", "parts": [{"text": "x"}]}]
     await provider.generate_json("S", contents, None)
     assert client.models.generate_content.call_args.kwargs["contents"] == contents
+
+
+# --------------------------------------------------- speakers and channels
+
+
+def test_system_instruction_names_the_speaker_last() -> None:
+    def text(**speaker: Any) -> str:
+        return build_system_instruction(MoodState(), NOW, "A summary.", speaker=speaker or None)
+
+    before = text()
+    assert "You are talking to" not in before
+    assert text(id="7", name="Ric", is_owner=True) == f"{before}\n\nYou are talking to Ric (owner) via Discord."
+    assert text(id="8", name="Alice", is_owner=False) == f"{before}\n\nYou are talking to Alice (guest) via Discord."
+    assert text(id=None, name="Ric", is_owner=True) == f"{before}\n\nYou are talking to Ric (owner)."
+
+
+async def test_the_owner_is_the_default_speaker(tmp_path: Path) -> None:
+    model = _FakeModel()
+    brain = _brain(tmp_path, model)
+    brain.config.discord.owner_name = "sam"
+    await brain.companion_turn("hi")
+    await brain.proactive_turn("say hi")
+    await brain.companion_turn("hi", input_source="discord", speaker={"id": "8", "name": "Alice", "is_owner": False})
+    assert [c["system"].rsplit("\n\n", 1)[1] for c in model.calls] == [
+        "You are talking to sam (owner).", "You are talking to sam (owner).",
+        "You are talking to Alice (guest) via Discord.",
+    ]
+    stored = brain.history.load_messages(brain.companion_chat_id())
+    assert not any("Alice" in m["content"] for m in stored)
+
+
+async def test_discord_chats_are_found_by_title_and_never_mixed(tmp_path: Path) -> None:
+    brain = _brain(tmp_path, _FakeModel())
+    await brain.companion_turn("private", chat_id="Companion", input_source="discord")
+    await brain.companion_turn("one", chat_id="Friends", input_source="discord")
+    await brain.companion_turn("two", chat_id="Friends", input_source="discord-reaction")
+    chats = {c.title: c.id for c in brain.history.list_chats()}
+    assert set(chats) == {"Companion", "Friends"}
+
+    def said(title: str) -> list[str]:
+        return [m["content"] for m in brain.history.load_messages(chats[title]) if m["role"] == "user"]
+
+    assert said("Companion") == ["private"] and said("Friends") == ["one", "two"]
+    await brain.companion_turn("by id", chat_id=chats["Friends"], input_source="discord")
+    await brain.companion_turn("gone", chat_id="2020-01-01-0000")  # a terminal chat that was deleted
+    assert said("Friends")[-1] == "by id" and said("Companion")[-1] == "gone"

@@ -757,7 +757,11 @@ class ChatApp(App[None]):
             shown = f"[{event.get('source') or 'other'}]" + _reply_context(event.get("reply_to"))
             if event.get("has_image"):
                 shown += " [image]"
-            user_text = f"{shown} {event.get('text') or ''}".rstrip()
+            text = str(event.get("text") or "")
+            speaker = event.get("speaker")
+            if event.get("source") == "discord" and isinstance(speaker, dict) and speaker.get("name"):
+                text = f"{speaker['name']}: {text}" if text else str(speaker["name"])
+            user_text = f"{shown} {text}".rstrip()
             if event.get("source") == "discord-reaction":
                 user_text = _reaction_line(str(event.get("text") or ""))
             self._add_entry("user", user_text)

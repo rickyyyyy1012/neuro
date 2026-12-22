@@ -1,6 +1,6 @@
 # Discord bot
 
-Connects one Discord text channel to the companion. The bot is only a client: the brain, history
+Connects Discord text channels to the companion, each with its own chat. The bot is only a client: the brain, history
 and voice live in the companion service, which must be running first.
 
 ## Set up
@@ -56,10 +56,43 @@ and voice live in the companion service, which must be running first.
    owner_name = "ricky"
    voice_enabled = true
    voice_mute_orb = true
+   owner_user_id = 345678901234567890
+   channels = { "234567890123456789" = "Companion", "456789012345678901" = "Friends" }
+   screen_trigger_phrases = ["look at my screen", "what's on my screen"]
    ```
 
-**Use a private channel.** Everyone who can write in it talks to your companion, which uses your
-memory and Gemini quota. Everyone who can read it can use `/import` on any of your saved chats.
+   Your own id for `owner_user_id`: right-click your name and choose **Copy User ID**. See Channels below.
+
+**Use private channels.** Everyone who can write in a mapped channel:
+
+- talks to your companion, which uses your Gemini quota and one memory shared by all channels, so things you
+  told Neuro can come up when a guest asks
+- can use `/import` on any of your saved chats
+- **can make the bot capture your screen**, with `/screenshot` or a trigger phrase (see Screenshots)
+
+## Channels
+
+- `channels` maps a channel id to a chat title (or a chat id from `/chats`). The chat is created by the first
+  message. Messages in any other channel are ignored.
+- `chat_channel_id` is the main channel. Terminal messages are mirrored there, and so is everything that
+  belongs to no mapped chat. Map it too, or the bot will not listen in it.
+- Without `channels`, `chat_channel_id` talks to `active_chat_id`, as before.
+- An answer always goes to the channel that asked.
+- Neuro is told who is talking: the display name, and `owner` if the user id is `owner_user_id`, else `guest`.
+  With `owner_user_id = 0` everyone is a guest, you included. The name is not saved in the chat history.
+
+## Screenshots
+
+The bot can show Neuro the primary monitor of the PC it runs on:
+
+- `/screenshot [text]`, or
+- a message that contains one of the `screen_trigger_phrases` (upper and lower case do not matter). If you
+  attach a picture yourself, that one is used instead.
+
+**Anyone in a mapped channel can do this, guests too.** The picture goes to Gemini, and the answer, which can
+describe what is on your screen, goes to the channel. It is not posted in Discord or saved to disk.
+`screen_trigger_phrases = []` turns the phrases off. To limit `/screenshot`, use **Server Settings >
+Integrations > (the bot)** in Discord.
 
 ## Run
 
@@ -103,7 +136,7 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 
 | Message comes from | In Discord | In the terminal | Orb |
 |---|---|---|---|
-| Discord | reply | `[discord] text`, reply (see replies below) | bubble, spoken |
+| Discord | reply | `[discord] Alice: text`, reply (see replies below) | bubble, spoken |
 | Terminal | `**ricky (terminal)** — text`, reply | reply | spoken only |
 | Orb screenshot | reply | `[screenshot] text`, reply | bubble, spoken |
 | Proactive | message | message | bubble, spoken |
@@ -111,18 +144,17 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 
 - `owner_name` is the name on mirrored terminal messages. The bot account posts them.
 - Discord's **Reply** feature works: the companion is told which message you answered (up to 300
-  characters of it), and the terminal shows `[discord] (replying to Neuro: "...") text`. The quote is
+  characters of it), and the terminal shows `[discord] (replying to Neuro: "...") Alice: text`. The quote is
   not saved in the chat history.
 - **Your reactions:** an emoji you put on one of Neuro's messages in the channel is a chat turn (and one
-  Gemini request). The answer is text only, never spoken. Every reaction is attributed to `owner_name`.
+  Gemini request). The answer is text only, never spoken. It is attributed to whoever reacted.
 - **Neuro's reactions:** Neuro sometimes puts an emoji on your message, or on the mirrored line if you
   typed it in the terminal. This needs the Add Reactions permission.
 - Emoji in replies are shown but not spoken.
 - `mirror_terminal = false` keeps everything typed in the terminal out of Discord. While it is on,
   terminal messages are posted from **every** chat, not only the Companion one.
 - Replies are spoken by the orb while it is open, or by the bot while it is in a voice call (see Voice).
-- `active_chat_id` is the saved chat that Discord messages go to: a chat id from `/chats`, or
-  `"Companion"`.
+- `active_chat_id` only matters without `channels`: the chat that `chat_channel_id` talks to.
 - One image per message is sent to the model (png, jpg or webp, up to 5 MB). Other files become
   `[attachment: name]`.
 
@@ -167,12 +199,13 @@ Good to know:
 
 ## Commands
 
-They work only in the companion channel.
+They work in every mapped channel.
 
 - `/chats` lists recent chats with their ids.
-- `/import <chat_id>` replays a chat into a new public thread, oldest first. It takes an id or a
+- `/import <chat_id>` replays a chat into a new public thread of the current channel, oldest first. It takes an id or a
   title. Discord limits how fast bots post, so long chats take a while. Messages you write in the
   thread are not sent to the companion.
+- `/screenshot [text]` shows Neuro your screen (see Screenshots).
 - `/status` shows requests today, the model and the mood.
 
 ## Problems
@@ -183,6 +216,8 @@ They work only in the companion channel.
 | `Discord rejected the bot token` | reset the token (step 2) and store the new one |
 | `turn on Message Content Intent` | step 2 |
 | `cannot open chat_channel_id` | check the id, and that the bot can see the channel |
+| `cannot open channel ... from [discord] channels` | the same, for a channel in `channels` |
+| `could not capture the screen` | `ModuleNotFoundError`: install `discord_bot/requirements.txt` again. Otherwise the PC may be locked |
 | `slash commands not registered` | check `guild_id`, and invite again with `applications.commands` |
 | `companion service not reachable` | start `python -m core.companion_service` first |
 | none, but the bot lights up green in the call and you hear nothing | wrong discord.py/davey pair: start the bot with `discord_bot\.venv\Scripts\python`, and install only the pinned versions |

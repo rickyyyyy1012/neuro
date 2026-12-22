@@ -1,14 +1,14 @@
 """Discord bot for the companion. Run: ``discord_bot\\.venv\\Scripts\\python -m discord_bot.bot``.
 
-The bot has no brain of its own. It forwards messages from one channel to the companion
-service and posts what the service broadcasts. ``Bridge`` holds that logic without touching the
-gateway, so tests drive it with fakes; ``NeuroBot`` wires it to discord.py.
+The bot has no brain of its own. It forwards messages from the ``[discord] channels`` to the companion
+service, each channel into its own chat, and posts what the service broadcasts. ``Bridge`` holds that
+logic without touching the gateway, so tests drive it with fakes; ``NeuroBot`` wires it to discord.py.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict, deque
+from collections import OrderedDict
 import logging
 import sys
 from typing import Any
@@ -20,6 +20,7 @@ from discord import app_commands
 
 from core.config import DEFAULT_CONFIG_PATH, load_config
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token
+from discord_bot.screen import ScreenCaptureError, capture_primary_png
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
 from discord_bot.voice import VoiceController, VoiceError
 
@@ -35,6 +36,9 @@ REMEMBERED_MESSAGES = 20  # user messages the bot can still react to
 REACTION_QUOTE_CHARS = 200  # how much of a reacted-to message is sent along
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 VOICE_SETTLE_S = 1.0  # discord.py updates its voice connection shortly after the gateway event
+SCREENSHOT_TEXT = "Look at my screen."  # what /screenshot says when no text is given
+SCREENSHOT_FAILED = "I couldn't take a screenshot. The bot's log says why."
+SCREENSHOT_FAILED_NOTE = "[the screenshot could not be taken]"  # goes to the model instead of the image
 IMPORT_FOOTER = "imported from terminal history"
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
 ERROR_TEXT = {
@@ -102,15 +106,25 @@ def terminal_prefix(owner_name: str) -> str:
     return f"**{owner_name} (terminal)** — "
 
 
+async def take_screenshot() -> tuple[bytes, str] | None:
+    """The owner's primary screen, or None (logged) if it cannot be captured."""
+    try:
+        return await asyncio.to_thread(capture_primary_png), "image/png"
+    except ScreenCaptureError as exc:
+        log.error("could not capture the screen (%s)", exc)
+        return None
+
+
 class Bridge:
-    """Routes between one Discord channel and the companion service."""
+    """Routes between the mapped Discord channels and the companion service."""
 
     def __init__(self, config: DiscordConfig, service: Any) -> None:
         self.config = config
         self.service = service
-        self.channel: Any | None = None  # set once the bot is ready
+        self.channel: Any | None = None  # the main channel (chat_channel_id); set once the bot is ready
+        self.channels: dict[int, Any] = {}  # the other mapped channels, by id
         self.bot_user_id: int | None = None
-        self._sent: deque[str] = deque(maxlen=REMEMBERED_REQUESTS)  # request ids of our own turns
+        self._pending: OrderedDict[str, Any] = OrderedDict()  # request id of our own turn -> its channel
         self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
         self._logged_no_message = False
         self.voice = VoiceController()
@@ -120,34 +134,73 @@ class Bridge:
 
     # ---------------------------------------------------- Discord -> service
 
+    def _channel(self, channel_id: int) -> Any:
+        return self.channels.get(channel_id, self.channel)
+
+    def _speaker(self, user: Any) -> dict[str, Any]:
+        return {"id": str(user.id), "name": user.display_name, "is_owner": user.id == self.config.owner_user_id}
+
+    async def _send_turn(
+        self, text: str, channel: Any, speaker: dict[str, Any], *, message: Any = None, **extra: Any
+    ) -> bool:
+        """Send one chat turn into the channel's chat. The answer comes back to ``channel`` through ``on_event``."""
+        # Remembered before sending: the service can broadcast the turn before send_chat returns.
+        request_id = uuid.uuid4().hex
+        self._pending[request_id] = channel
+        while len(self._pending) > REMEMBERED_REQUESTS:
+            self._pending.popitem(last=False)
+        if message is not None:
+            self._track(request_id, message)
+        sent = await self.service.send_chat(
+            text, chat_id=self.config.chat_for(channel.id), request_id=request_id, speaker=speaker, **extra
+        )
+        if sent is None:
+            self._pending.pop(request_id, None)
+        return sent is not None
+
     async def on_message(self, message: Any) -> None:
         if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
             return
-        if message.channel.id != self.config.chat_channel_id or message.is_system():
+        if self.config.chat_for(message.channel.id) is None:
+            log.debug("ignoring a message in channel %s: not in [discord] channels", message.channel.id)
+            return
+        if message.is_system():
             return
         image, notes = await read_attachments(message.attachments)
-        text = "\n".join(part for part in (message.clean_content.strip(), *notes) if part)
+        typed = message.clean_content.strip()
+        # A turn carries one image, and one the user attached is the one they mean.
+        if image is None and self.config.triggers_screenshot(typed):
+            image = await take_screenshot()
+            if image is None:
+                notes.append(SCREENSHOT_FAILED_NOTE)
+        text = "\n".join(part for part in (typed, *notes) if part)
         if not text and image is None:
             return  # a sticker, an embed, ...
         reply_to = await self._reply_to(message)
-        # Remembered before sending: the service can broadcast the turn before send_chat returns.
-        request_id = uuid.uuid4().hex
-        self._sent.append(request_id)
-        self._track(request_id, message)
-        sent = await self.service.send_chat(
-            text, chat_id=self.config.active_chat_id, image=image, request_id=request_id, reply_to=reply_to
-        )
-        if sent is None:
+        speaker = self._speaker(message.author)
+        if not await self._send_turn(text, message.channel, speaker, message=message, image=image, reply_to=reply_to):
             await send(message.channel, SERVICE_DOWN)
+
+    async def screenshot(self, user: Any, channel: Any, text: str | None, respond: Any) -> None:
+        """``/screenshot``: a chat turn with a fresh capture of the owner's screen."""
+        text = (text or "").strip() or SCREENSHOT_TEXT
+        image = await take_screenshot()
+        if image is None:
+            await respond(SCREENSHOT_FAILED)
+        elif await self._send_turn(text, channel, self._speaker(user), image=image):
+            await respond(f"[screenshot] {text}")
+        else:
+            await respond(SERVICE_DOWN)
 
     async def on_reaction(self, payload: Any) -> None:
         """Someone put an emoji on a message: if it is one of Neuro's, that is a chat turn."""
-        if payload.user_id == self.bot_user_id or payload.channel_id != self.config.chat_channel_id:
+        if payload.user_id == self.bot_user_id or self.config.chat_for(payload.channel_id) is None:
             return
         if payload.member is not None and payload.member.bot:
             return
+        channel = self._channel(payload.channel_id)
         try:
-            message = await self.channel.fetch_message(payload.message_id)
+            message = await channel.fetch_message(payload.message_id)
         except Exception as exc:  # noqa: BLE001 - a reaction is never worth an error in the channel
             log.warning("could not fetch a message someone reacted to (%s)", type(exc).__name__)
             return
@@ -156,15 +209,12 @@ class Bridge:
         owner = self.config.owner_name
         if message.content.startswith(terminal_prefix(owner)):
             return  # the owner's own words, only posted by the bot
-        request_id = uuid.uuid4().hex
-        self._sent.append(request_id)
-        quote_text = message.content[:REACTION_QUOTE_CHARS]
-        sent = await self.service.send_chat(
-            f'[{owner} reacted {payload.emoji} to your message: "{quote_text}"]',
-            chat_id=self.config.active_chat_id, request_id=request_id, source="discord-reaction",
-        )
-        if sent is None:
-            await send(self.channel, SERVICE_DOWN)
+        is_owner = payload.user_id == self.config.owner_user_id
+        name = owner if is_owner else payload.member.display_name if payload.member is not None else "someone"
+        text = f'[{name} reacted {payload.emoji} to your message: "{message.content[:REACTION_QUOTE_CHARS]}"]'
+        speaker = {"id": str(payload.user_id), "name": name, "is_owner": is_owner}
+        if not await self._send_turn(text, channel, speaker, source="discord-reaction"):
+            await send(channel, SERVICE_DOWN)
 
     def _track(self, request_id: str, message: Any) -> None:
         self._messages[request_id] = message
@@ -222,14 +272,25 @@ class Bridge:
             return True
         return event.get("input_source") == "terminal" and self.config.mirror_terminal
 
+    def _target(self, event: dict[str, Any], source: Any) -> Any:
+        """Where an event is posted: the channel that asked, else the channel its chat is mapped to."""
+        origin = self._pending.get(str(event.get("request_id")))
+        if origin is not None:
+            return origin
+        if source == "terminal":  # the terminal mirror stays in the main channel, whatever chat is open there
+            return self.channel
+        return self._channel(self.config.channel_for(event.get("chat_id")))
+
     async def on_event(self, event: dict[str, Any]) -> None:
         if self.channel is None:
             return
         kind = event.get("type")
         if kind in ("reply", "proactive"):
+            target = self._target(event, event.get("input_source"))
+            self._pending.pop(str(event.get("request_id")), None)
             reply = str(event.get("reply") or "")
             if reply and self._shows(event):
-                await send(self.channel, reply)
+                await send(target, reply)
                 await self._react(event)
             await self.report_voice(only_changes=True)
             if "discord" in (event.get("speak_to") or []) and self.voice.is_connected() and not self.voice.muted:
@@ -239,18 +300,18 @@ class Bridge:
                 task.add_done_callback(self._speech_tasks.discard)
         elif kind == "user_message":
             source = str(event.get("source") or "other")
-            if source in ("discord", "discord-reaction") or event.get("request_id") in self._sent:
+            if source in ("discord", "discord-reaction") or event.get("request_id") in self._pending:
                 return  # already in the channel
             if source == "terminal" and not self.config.mirror_terminal:
                 return
             prefix = terminal_prefix(self.config.owner_name) if source == "terminal" else f"[{source}] "
             posted: list[Any] = []
-            await send(self.channel, f"{prefix}{event.get('text') or ''}", posted)
+            await send(self._target(event, source), f"{prefix}{event.get('text') or ''}", posted)
             if posted and event.get("request_id"):
                 self._track(str(event["request_id"]), posted[0])
-        elif kind == "error" and event.get("request_id") in self._sent:
+        elif kind == "error" and event.get("request_id") in self._pending:
             code = str(event.get("error") or "error")
-            await send(self.channel, ERROR_TEXT.get(code, f"That didn't work ({code})."))
+            await send(self._pending.pop(event["request_id"]), ERROR_TEXT.get(code, f"That didn't work ({code})."))
 
     # ----------------------------------------------------------------- voice
 
@@ -324,8 +385,8 @@ class Bridge:
             f"Mood: energy {float(mood.get('energy', 0)):.2f}, mischief {float(mood.get('mischief', 0)):.2f}"
         )
 
-    async def import_chat(self, wanted: str, user_name: str, respond: Any) -> None:
-        """Replay a chat into a new public thread. ``respond(text)`` answers the command."""
+    async def import_chat(self, wanted: str, user_name: str, channel: Any, respond: Any) -> None:
+        """Replay a chat into a new public thread of ``channel``. ``respond(text)`` answers the command."""
         chat = await self._find_chat(wanted)
         messages = await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None
         if messages is None:
@@ -336,7 +397,7 @@ class Bridge:
             return
         name = (chat["title"] or chat["chat_id"])[:THREAD_NAME_LIMIT]
         try:
-            thread = await self.channel.create_thread(name=name, type=discord.ChannelType.public_thread)
+            thread = await channel.create_thread(name=name, type=discord.ChannelType.public_thread)
         except discord.HTTPException as exc:
             log.error("could not create a thread (HTTP %s)", exc.status)
             await respond("I couldn't create a thread here. Check my Create Public Threads permission.")
@@ -374,7 +435,17 @@ class NeuroBot(discord.Client):
         async def import_(interaction: discord.Interaction, chat_id: str) -> None:
             await self._answer(
                 interaction,
-                lambda respond: self.bridge.import_chat(chat_id, interaction.user.display_name, respond),
+                lambda respond: self.bridge.import_chat(
+                    chat_id, interaction.user.display_name, interaction.channel, respond
+                ),
+            )
+
+        @self.tree.command(name="screenshot", description="Show me what is on the owner's screen right now")
+        @app_commands.describe(text="What to say about it")
+        async def screenshot(interaction: discord.Interaction, text: str | None = None) -> None:
+            await self._answer(
+                interaction,
+                lambda respond: self.bridge.screenshot(interaction.user, interaction.channel, text, respond),
             )
 
         @self.tree.command(name="chats", description="List recent chats")
@@ -410,8 +481,8 @@ class NeuroBot(discord.Client):
         return run
 
     async def _answer(self, interaction: discord.Interaction, run: Any) -> None:
-        # History is private: only people who can read the chat channel may ask for it.
-        if interaction.channel_id != self.config.chat_channel_id:
+        # History is private: only people who can read a mapped channel may ask for it.
+        if self.config.chat_for(interaction.channel_id) is None:
             await interaction.response.send_message("Use this in the companion channel.", ephemeral=True)
             return
         await interaction.response.defer(thinking=True)
@@ -453,10 +524,24 @@ class NeuroBot(discord.Client):
         except ServiceUnavailable:
             await self._fail("companion service not reachable: start `python -m core.companion_service` first")
             return
+        self.bridge.channels = await self._other_channels()
         self.bridge.channel = channel
         self.bridge.bot_user_id = self.user.id if self.user else None
         self._service_task = asyncio.create_task(self.service.run(self.bridge.on_event, self.bridge.report_voice))
-        log.info("bridging the companion service and #%s", channel)
+        log.info("bridging the companion service and #%s, plus %d more channel(s)", channel, len(self.bridge.channels))
+
+    async def _other_channels(self) -> dict[int, Any]:
+        """The mapped channels besides the main one; one that cannot be opened is logged and left out."""
+        found: dict[int, Any] = {}
+        for channel_id in map(int, self.config.channels):
+            if channel_id == self.config.chat_channel_id:
+                continue
+            try:
+                found[channel_id] = await self.fetch_channel(channel_id)
+            except discord.DiscordException as exc:
+                log.error("cannot open channel %s from [discord] channels (%s): check the id and my permissions",
+                          channel_id, type(exc).__name__)
+        return found
 
     async def on_message(self, message: discord.Message) -> None:
         if self.bridge.channel is not None:

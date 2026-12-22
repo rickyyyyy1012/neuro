@@ -58,7 +58,7 @@ async def test_chat_round_trip_and_tts() -> None:
                 ev = await ws.receive_json(timeout=5)
             assert ev["type"] == "reply" and ev["reply"] == "you said: hi orb"
             assert set(ev) == {
-                "type", "id", "reply", "emotion", "sfx", "mood", "source", "request_id", "user_text", "has_image",
+                "type", "id", "reply", "emotion", "sfx", "mood", "source", "request_id", "chat_id", "user_text", "has_image",
                 "input_source", "display", "speak", "speak_to",
             }
             assert (ev["input_source"], ev["display"], ev["speak"]) == ("screenshot", "all", True)

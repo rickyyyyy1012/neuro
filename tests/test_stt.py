@@ -619,9 +619,9 @@ async def test_transcript_ignored_while_chat_in_flight() -> None:
 
     class SlowBrain(FakeBrain):
         async def companion_turn(self, user_text: str, chat_id: Any = None, image: Any = None,
-                                 input_source: str = "terminal", reply_to: Any = None) -> Any:
+                                 input_source: str = "terminal", reply_to: Any = None, speaker: Any = None) -> Any:
             await gate.wait()
-            return await super().companion_turn(user_text, chat_id, image, input_source, reply_to)
+            return await super().companion_turn(user_text, chat_id, image, input_source, reply_to, speaker)
 
     server, base, stt, brain = await _server(brain=SlowBrain())
     try:

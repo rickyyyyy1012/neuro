@@ -159,6 +159,27 @@ async def test_discord_messages_show_in_the_terminal(rig: Rig) -> None:
                 await _until(lambda n=n: rig.last(1) == [("assistant", f"you said: why {n}")])
 
 
+async def test_discord_messages_show_who_wrote_them(rig: Rig) -> None:
+    import aiohttp
+
+    await rig.start_service()
+    async with rig.app.run_test(size=(120, 30)):
+        await _until(lambda: rig.attached)
+        url = f"http://127.0.0.1:{rig.server.port}/ws"
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(url, params={"token": rig.server.token, "client": "discord"}) as disc:
+            alice = {"id": "8", "name": "Alice", "is_owner": False}
+            quoted = {"message_id": "5", "author_name": "Neuro", "is_from_bot": True, "content": "hm"}
+            for n, (extra, shown) in enumerate((
+                ({"text": "hello"}, "[discord] Alice: hello"),
+                ({"text": "why", "reply_to": quoted}, '[discord] (replying to Neuro: "hm") Alice: why'),
+                ({"text": "", "image_b64": "aGk=", "image_mime": "image/png"}, "[discord] [image] Alice"),
+            ), start=1):
+                await disc.send_json({"type": "chat", "speaker": alice, **extra})
+                await _until(lambda n=n: sum(kind == "assistant" for kind, _ in rig.last(99)) == n)
+                assert rig.last(2)[0] == ("user", shown)
+
+
 def test_reaction_line() -> None:
     line = '[ricky reacted \U0001f44d to your message: "{}"]'
     assert _reaction_line(line.format("a\nb")) == '[discord reaction] ricky reacted \U0001f44d to "a b"'

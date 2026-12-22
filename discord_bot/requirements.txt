@@ -6,3 +6,6 @@ davey==0.1.7
 # Used by the parts of core/ that the bot shares with the app
 keyring>=25.0.0
 tomli-w>=1.0.0
+# Screenshots of this PC (/screenshot and the trigger phrases); pillow only shrinks large ones
+mss>=10.2.0
+pillow>=11.0.0

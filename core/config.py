@@ -13,6 +13,10 @@ import tomllib
 import tomli_w
 
 DEFAULT_CONFIG_PATH = Path("config.toml")
+DEFAULT_OWNER_NAME = "ricky"
+DEFAULT_SCREEN_TRIGGER_PHRASES = (
+    "look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen",
+)
 
 
 @dataclass(slots=True)
@@ -83,10 +87,18 @@ class ServiceSection:
 
 @dataclass(slots=True)
 class DiscordSection:
-    """Discord voice. The bot's own settings (ids, names) are loaded by ``discord_bot.config``."""
+    """Discord settings shared with the service. ``discord_bot.config`` adds the bot's own (guild, main channel).
+
+    Only the ``voice_*`` keys are written back by ``to_dict``: the others are edited by hand, and a save
+    from a running terminal must not undo an edit made since it started (``save_config`` keeps them).
+    """
 
     voice_enabled: bool = True  # false: /join is refused
     voice_mute_orb: bool = True  # while the bot speaks in a call the orb stays silent; false = both speak
+    owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed and spoken messages come from
+    owner_user_id: int = 0  # the owner's Discord user id; 0 = nobody on Discord counts as the owner
+    channels: dict[str, str] = field(default_factory=dict)  # Discord channel id -> chat id or title
+    screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
 
 
 @dataclass(slots=True)
@@ -327,6 +339,15 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
         discord=DiscordSection(
             voice_enabled=bool(discord_raw.get("voice_enabled", True)),
             voice_mute_orb=bool(discord_raw.get("voice_mute_orb", True)),
+            owner_name=str(discord_raw.get("owner_name", "")).strip() or DEFAULT_OWNER_NAME,
+            owner_user_id=int(discord_raw.get("owner_user_id", 0)),
+            channels={str(k): str(v).strip() for k, v in discord_raw.get("channels", {}).items()},
+            # A blank phrase would match every message.
+            screen_trigger_phrases=[
+                phrase
+                for raw_phrase in discord_raw.get("screen_trigger_phrases", DEFAULT_SCREEN_TRIGGER_PHRASES)
+                if (phrase := str(raw_phrase).strip())
+            ],
         ),
         tts=TTSSection(
             model=str(tts_raw.get("model", "s3-pro-free")),

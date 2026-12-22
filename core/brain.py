@@ -266,12 +266,16 @@ class CompanionBrain:
             self._schema = build_schema()
         return self._schema
 
+    def _chat_titled(self, title: str) -> str:
+        """Most recent chat with this title, created on first use."""
+        for info in self.history.list_chats():
+            if info.title == title:
+                return info.id
+        return self.history.create_chat(title=title)
+
     def companion_chat_id(self) -> str:
         """Most recent chat titled "Companion", created on first use."""
-        for info in self.history.list_chats():
-            if info.title == COMPANION_CHAT_TITLE:
-                return info.id
-        return self.history.create_chat(title=COMPANION_CHAT_TITLE)
+        return self._chat_titled(COMPANION_CHAT_TITLE)
 
     async def _facts(self, query: str) -> list[str]:
         if self.memory is None or not getattr(self.memory, "enabled", False) or not query.strip():
@@ -319,6 +323,7 @@ class CompanionBrain:
         source: str,
         user_text_to_save: str | None,
         reply_to: dict[str, Any] | None = None,
+        speaker: dict[str, Any] | None = None,
     ) -> BrainResult:
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
@@ -329,7 +334,8 @@ class CompanionBrain:
         facts = await self._facts(query)
         contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
         system = build_system_instruction(
-            mood, now, self._summary(), max_reply_chars=self.config.companion.max_reply_chars
+            mood, now, self._summary(), max_reply_chars=self.config.companion.max_reply_chars,
+            speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
         )
 
         raw = await self.model.generate_json(system, contents, self.schema, source=source)
@@ -352,15 +358,20 @@ class CompanionBrain:
         image: tuple[bytes, str] | None = None,
         input_source: str = "terminal",
         reply_to: dict[str, Any] | None = None,
+        speaker: dict[str, Any] | None = None,
     ) -> BrainResult:
-        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction) only routes
-        the reply's display in the companion service; the prompt, schema and saved history are the
-        same for every source.
-        ``reply_to`` is the Discord message being answered: prompt only, never saved."""
+        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction) routes the
+        reply's display in the companion service; the schema and saved history are the same for every source.
+        For the Discord sources ``chat_id`` may also be a chat title (``[discord] channels``).
+        ``reply_to`` is the Discord message being answered: prompt only, never saved.
+        ``speaker`` (``{"id", "name", "is_owner"}``, None = the owner) is prompt only too."""
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")
         saved = text or "[image]"
+        if chat_id and input_source.startswith("discord") and not self.history.exists(chat_id):
+            # Never the Companion fallback: one channel's messages must not land in another's chat.
+            chat_id = self._chat_titled(chat_id)
         if input_source == "discord-reaction":
             text = _strip_cues(text)  # it quotes one of our own past replies
         return await self._turn(
@@ -371,6 +382,7 @@ class CompanionBrain:
             source="chat",
             user_text_to_save=saved,
             reply_to=reply_to,
+            speaker=speaker,
         )
 
     async def proactive_turn(

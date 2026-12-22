@@ -52,6 +52,9 @@ mirror_terminal = true
 owner_name = "ricky"
 voice_enabled = true
 voice_mute_orb = true
+owner_user_id = 0 # your own Discord user id; 0 = everyone on Discord is a guest
+channels = {} # channel id -> chat; empty = chat_channel_id -> "Companion"
+screen_trigger_phrases = ["look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen"]
 
 [tts]
 model = "s3-pro-free"

@@ -20,9 +20,12 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 WS messages, client -> server:
 
 - ``{"type": "chat", "text", "image_b64"?, "image_mime"?, "chat_id"?, "request_id"?, "source"?,
-  "reply_to"?}`` (``source`` is only honoured from ``other`` clients; the tag decides for the rest).
+  "reply_to"?, "speaker"?}`` (``source`` is only honoured from ``other`` clients; the tag decides for the rest).
   ``reply_to`` = ``{"message_id", "author_name", "is_from_bot", "content"}``: the Discord message
   this one answers; it goes into the prompt, not into the saved history.
+  ``speaker`` = ``{"id", "name", "is_owner"}``: who wrote it, honoured for Discord turns only (every
+  other turn is the owner's). It goes into the system instruction, not into the saved history.
+  For Discord turns ``chat_id`` may be a chat title; the brain creates that chat on first use.
 - ``{"type": "activity", "last_interaction_ms", "cursor_speed", "orb_hovered"}`` every few seconds;
   ``last_interaction_ms`` is how long ago (ms) the user last moved the cursor or used the orb.
 - ``{"type": "screenshot", "id", "ok", "image_b64"?, "image_mime"?}`` answering ``request_screenshot``.
@@ -35,14 +38,15 @@ WS messages, client -> server:
 WS messages, server -> client:
 
 - ``{"type": "reply", "id", "reply", "emotion", "sfx", "mood", "source": "chat",
-  "request_id", "user_text", "has_image", "input_source", "display", "speak",
+  "request_id", "chat_id", "user_text", "has_image", "input_source", "display", "speak",
   "speak_to", "react"?}`` (broadcast to
   every client, so the terminal and the orb both see every turn; ``request_id`` echoes the
-  sender's, else null; ``react`` is an emoji the Discord bot puts on the user's message)
+  sender's, else null, and so does ``chat_id``; ``react`` is an emoji the Discord bot puts on the user's message)
 - ``{"type": "proactive", "id", "reply", "emotion", "sfx", "mood", "source": "proactive",
   "input_source", "display", "speak", "speak_to"}`` (broadcast)
 - ``{"type": "voice_transcript", "text", "input_source": "voice"}`` (broadcast before a voice reply)
-- ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?}``
+- ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?,
+  "speaker"?}``
   before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only.
   ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages
 - ``{"type": "orb_state", "state": "listening" | "hearing" | "thinking" | "speaking" | "idle"}``
@@ -143,6 +147,7 @@ DISPLAY = {
 UNSPOKEN_SOURCES = ("discord-reaction",)  # answered in text only
 CLIENT_KINDS = ("terminal", "orb", "discord", "other")
 SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", "discord", "discord-reaction")
+MAX_SPEAKER_NAME_CHARS = 64
 ORB_GONE_GRACE_S = 3.0  # an orb that reconnects within this keeps the mic and playback state
 
 
@@ -159,6 +164,7 @@ class Brain(Protocol):
         image: Any = None,
         input_source: str = "terminal",
         reply_to: dict[str, Any] | None = None,
+        speaker: dict[str, Any] | None = None,
     ) -> Any: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
 
@@ -230,6 +236,21 @@ def _reply_to(data: dict[str, Any]) -> dict[str, Any] | None:
         "author_name": str(raw.get("author_name") or "unknown"),
         "is_from_bot": raw.get("is_from_bot") is True,
         "content": str(raw.get("content") or ""),
+    }
+
+
+def _discord_speaker(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The chat payload's ``speaker`` with every field present and typed, or None.
+
+    The name is chosen by whoever is on Discord and ends up in the system instruction: one short line.
+    """
+    raw = data.get("speaker")
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "id": str(raw.get("id") or ""),
+        "name": " ".join(str(raw.get("name") or "").split())[:MAX_SPEAKER_NAME_CHARS] or "someone",
+        "is_owner": raw.get("is_owner") is True,
     }
 
 
@@ -591,12 +612,14 @@ class CompanionService:
             if kind == "terminal" and chat_id:
                 self._active_chat_id = str(chat_id)
             reply_to = _reply_to(data)
+            speaker = self._speaker(input_source, data)
             await self._announce_user_message(
-                input_source, text, data, has_image=image is not None, reply_to=reply_to
+                input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
             )
             try:
                 result = await self.brain.companion_turn(
-                    text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to
+                    text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
+                    speaker=speaker,
                 )
             except Exception as exc:  # noqa: BLE001
                 if not ws.closed:
@@ -607,6 +630,7 @@ class CompanionService:
             event = self._event(result, input_source=input_source)
             request_id = data.get("request_id")
             event["request_id"] = str(request_id) if request_id else None
+            event["chat_id"] = str(chat_id) if chat_id else None
             event["user_text"] = text
             event["has_image"] = image is not None
             # Every client gets every turn; ``display`` tells each one whether to show it.
@@ -623,6 +647,12 @@ class CompanionService:
             return "discord-reaction" if data.get("source") == "discord-reaction" else "discord"
         return "terminal"
 
+    def _speaker(self, input_source: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        """Who is talking. Everyone at the PC is the owner; Discord clients say who it is."""
+        if input_source in ("discord", "discord-reaction"):
+            return _discord_speaker(data)
+        return {"id": None, "name": self.config.discord.owner_name, "is_owner": True}
+
     async def _announce_user_message(
         self,
         input_source: str,
@@ -631,6 +661,7 @@ class CompanionService:
         *,
         has_image: bool,
         reply_to: dict[str, Any] | None = None,
+        speaker: dict[str, Any] | None = None,
     ) -> None:
         """Show a typed message to the clients that did not see it being typed.
 
@@ -650,6 +681,8 @@ class CompanionService:
         }
         if reply_to is not None:
             event["reply_to"] = reply_to
+        if speaker is not None:
+            event["speaker"] = speaker
         await self._broadcast(event, only="discord" if input_source == "terminal" else None)
 
     def _decode_image(self, data: dict[str, Any]) -> tuple[bytes, str] | None:

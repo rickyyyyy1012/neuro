@@ -118,6 +118,7 @@ class ServiceClient:
         image: tuple[bytes, str] | None = None,
         request_id: str | None = None,
         reply_to: dict[str, Any] | None = None,
+        speaker: dict[str, Any] | None = None,
         source: str = "discord",
     ) -> str | None:
         """Send one chat turn; returns its request id, or None if the service is not connected."""
@@ -134,6 +135,8 @@ class ServiceClient:
             payload["image_mime"] = image[1]
         if reply_to is not None:
             payload["reply_to"] = reply_to
+        if speaker is not None:
+            payload["speaker"] = speaker
         return request_id if await self._send(payload) else None
 
     async def send_voice_state(self, in_voice: bool, muted: bool, channel_id: int | None) -> bool:
