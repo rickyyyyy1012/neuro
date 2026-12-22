@@ -11,6 +11,7 @@ from core.config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_OWNER_NAME,
     DEFAULT_SCREEN_TRIGGER_PHRASES,
+    WatchSection,
     load_config,
 )
 
@@ -40,6 +41,7 @@ class DiscordConfig:
     voice_wake_word: str = ""  # speech must contain this; required for "everyone"
     voice_chat_id: str = ""  # "" = active_chat_id
     log_voice_transcripts: bool = True
+    watch: WatchSection = field(default_factory=WatchSection)  # the [watch] section
 
     def __post_init__(self) -> None:
         self.voice_chat_id = self.voice_chat_id or self.active_chat_id
@@ -98,7 +100,8 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         return DiscordConfig()
     with config_path.open("rb") as f:
         raw = tomllib.load(f).get("discord", {})
-    shared = load_config(config_path).discord
+    app_config = load_config(config_path)
+    shared = app_config.discord
     return DiscordConfig(
         enabled=bool(raw.get("enabled", True)),
         guild_id=int(raw.get("guild_id", 0)),
@@ -114,6 +117,7 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         voice_wake_word=shared.voice_wake_word,
         voice_chat_id=shared.voice_chat_id,
         log_voice_transcripts=shared.log_voice_transcripts,
+        watch=app_config.watch,
     )
 
 

@@ -445,6 +445,8 @@ visuals). This belongs with TTS/voice-driven interaction, later.
 - **Voice receive (Phase 8b):** `discord_bot/voice_receive.py` listens in the call (voice_recv raw frames, own E2EE
   decrypt, energy segmenter, faster-whisper `base.en` on the CPU) and sends chat turns with source `discord-voice`.
   Not done: barge-in, per-speaker memory.
+- **Phase 9:** per-speaker memory (`speaker_id` in `vectors.db`), `/watch` (`discord_bot/watch.py`, `[watch]`), the tray
+  launcher `neuro_tray.pyw`, and the orb's mic paused while the bot is in a call. Details in HANDOFF.
 - **One-click launcher:** `neuro.cmd` runs `launcher.py`: the terminal chat with the service and the bot hidden
   behind it, stopped together (see HANDOFF).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the

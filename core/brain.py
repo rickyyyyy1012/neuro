@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from core.config import AppConfig
 from core.emoji import is_emoji
 from core.history import ChatHistory
+from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import EMOTIONS, SFX, build_system_instruction
 from providers.gemini import attach_image
@@ -98,6 +99,13 @@ def build_schema() -> Any:
 
 
 # ----------------------------------------------------------------- prompting
+
+
+def speaker_key(speaker: dict[str, Any] | None) -> str:
+    """Whose memories a turn uses: ``OWNER``, or a guest's Discord user id."""
+    if speaker and not speaker.get("is_owner") and speaker.get("id"):
+        return str(speaker["id"])
+    return OWNER  # including everything at the PC, which has no speaker
 
 
 def _strip_cues(text: str) -> str:
@@ -277,24 +285,25 @@ class CompanionBrain:
         """Most recent chat titled "Companion", created on first use."""
         return self._chat_titled(COMPANION_CHAT_TITLE)
 
-    async def _facts(self, query: str) -> list[str]:
+    async def _facts(self, query: str, speaker_id: str) -> list[str]:
         if self.memory is None or not getattr(self.memory, "enabled", False) or not query.strip():
             return []
         # MemoryStore's sqlite connection is bound to its creating thread, so it is
         # called inline (same as the TUI does); a local MiniLM embed is a few ms.
-        found = self.memory.retrieve(query)
+        found = self.memory.retrieve(query, speaker_id=speaker_id)
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
         return [str(item.get("content", "")) for item in found]
 
-    async def _store_fact(self, fact: str | None) -> None:
+    async def _store_fact(self, fact: str | None, speaker_id: str) -> None:
         if not fact or self.memory is None or not getattr(self.memory, "enabled", False):
             return
-        if self.memory.has_fact(fact):
+        if self.memory.has_fact(fact, speaker_id=speaker_id):
             return
-        self.memory.add_fact(fact)
+        self.memory.add_fact(fact, speaker_id=speaker_id)
 
-    def _summary(self) -> str:
-        if self.memory is None or not getattr(self.memory, "enabled", False):
+    def _summary(self, speaker_id: str) -> str:
+        """The rolling summary. It is made from the owner's chats, so a guest gets none."""
+        if speaker_id != OWNER or self.memory is None or not getattr(self.memory, "enabled", False):
             return ""
         return self.memory.read_summary()
 
@@ -331,10 +340,11 @@ class CompanionBrain:
         mood.decay(now)
 
         history_messages = self._load_messages(chat_id)
-        facts = await self._facts(query)
+        memory_of = speaker_key(speaker)
+        facts = await self._facts(query, memory_of)
         contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
         system = build_system_instruction(
-            mood, now, self._summary(), max_reply_chars=self.config.companion.max_reply_chars,
+            mood, now, self._summary(memory_of), max_reply_chars=self.config.companion.max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
         )
 
@@ -345,7 +355,7 @@ class CompanionBrain:
         if user_text_to_save is not None:
             self._save_message(chat_id, "user", user_text_to_save)
         self._save_message(chat_id, "assistant", result.reply)
-        await self._store_fact(result.new_memory)
+        await self._store_fact(result.new_memory, memory_of)
         mood.apply_delta(result.mood_delta)
         mood.save(self.mood_path)
         result.mood = mood.to_dict()
@@ -360,17 +370,18 @@ class CompanionBrain:
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
     ) -> BrainResult:
-        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction | discord-voice)
-        routes the reply's display in the companion service; the schema and saved history are the same for
+        """``input_source`` (terminal | voice | screenshot | discord | discord-reaction | discord-voice
+        | watch) routes the reply's display in the companion service; the schema and saved history are the same for
         every source.
-        For the Discord sources ``chat_id`` may also be a chat title (``[discord] channels``).
+        For the Discord sources and ``watch`` ``chat_id`` may also be a chat title (``[discord] channels``).
         ``reply_to`` is the Discord message being answered: prompt only, never saved.
-        ``speaker`` (``{"id", "name", "is_owner"}``, None = the owner) is prompt only too."""
+        ``speaker`` (``{"id", "name", "is_owner"}``, None = the owner) goes into the prompt and decides
+        whose memories are used and added to (``speaker_key``); it is not saved to history."""
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")
         saved = text or "[image]"
-        if chat_id and input_source.startswith("discord") and not self.history.exists(chat_id):
+        if chat_id and (input_source.startswith("discord") or input_source == "watch") and not self.history.exists(chat_id):
             # Never the Companion fallback: one channel's messages must not land in another's chat.
             chat_id = self._chat_titled(chat_id)
         if input_source == "discord-reaction":

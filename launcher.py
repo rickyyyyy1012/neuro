@@ -31,17 +31,20 @@ MAX_LOG_BYTES = 1024 * 1024  # a log larger than this is started over
 class Background:
     """One hidden process. It shares our console, so closing the window stops it too."""
 
+    started_by = "launcher.py"
+    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
     def __init__(self, name: str, command: Sequence[str], log_path: Path) -> None:
         self.name, self.log_path = name, log_path
         log_path.parent.mkdir(parents=True, exist_ok=True)
         too_long = log_path.exists() and log_path.stat().st_size > MAX_LOG_BYTES
         with log_path.open("wb" if too_long else "ab") as log:
-            log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} started by launcher.py\n".encode())
+            log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} started by {self.started_by}\n".encode())
             log.flush()
             # stdout is dropped: the service prints its access token there.
             self.proc = subprocess.Popen(
                 command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
-                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                creationflags=self.creationflags,
             )
 
     @property
@@ -54,10 +57,13 @@ class Background:
         code = self.proc.poll()
         return f"{self.name} stopped (exit code {code}). See {self.log_path}" if code else None
 
+    def _interrupt(self) -> None:
+        self.proc.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+
     def ask_to_stop(self) -> None:
         if self.running:
             try:
-                self.proc.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+                self._interrupt()
             except OSError:  # no console to send it through
                 self.proc.terminate()
 

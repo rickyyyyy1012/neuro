@@ -198,6 +198,10 @@ async def test_typing_routes_through_orb_server_while_open(tmp_path: Path) -> No
                                   "user_text": "Look at my screen.", "has_image": True})
             await _until(lambda: app.transcript[-1].text == "nice screen")
             texts = [(e.kind, e.text) for e in app.transcript[-3:]]
+            await link.queue.put({"type": "reply", "reply": "still nice", "request_id": "w1", "input_source": "watch",
+                                  "user_text": "Look at my screen.", "has_image": True})
+            await _until(lambda: app.transcript[-1].text == "still nice")
+            assert app.transcript[-2].text == "[watch] Look at my screen."
             assert texts == [("assistant", "psst"), ("user", "[screenshot] Look at my screen."),
                              ("assistant", "nice screen")]
 

@@ -782,10 +782,11 @@ class ChatApp(App[None]):
         ):
             pass  # already shown from "voice_transcript" / "user_message"
         elif kind == "reply":
-            # A turn the orb started (the screenshot button): show what was sent too.
+            # The orb's screenshot button, or the Discord bot's /watch: show what was sent too.
             user_text = str(event.get("user_text") or "")
             if event.get("has_image"):
-                user_text = f"[screenshot] {user_text}".rstrip()
+                label = "watch" if event.get("input_source") == "watch" else "screenshot"
+                user_text = f"[{label}] {user_text}".rstrip()
             if user_text:
                 self._add_entry("user", user_text)
                 self.messages.append({"role": "user", "content": user_text})

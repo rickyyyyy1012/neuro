@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import logging
+from pathlib import Path
 import re
 import sys
 from typing import Any
@@ -20,12 +21,13 @@ import discord
 from discord import app_commands
 
 from core.config import DEFAULT_CONFIG_PATH, load_config
-from core.process_control import claim_single_instance, stop_on_ctrl_break
+from core.process_control import BOT_LOCK_NAME, claim_single_instance, pid_file, stop_on_ctrl_break
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token
 from discord_bot.screen import ScreenCaptureError, capture_primary_png
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
 from discord_bot.voice import VoiceController, VoiceError
 from discord_bot.voice_receive import VoiceReceiver
+from discord_bot.watch import ScreenWatch
 
 log = logging.getLogger("discord_bot")
 
@@ -151,6 +153,8 @@ class Bridge:
         self._reported_voice: tuple[bool, bool, int | None] = (False, False, None)  # what the service knows
         self._speech = 0  # counts spoken replies, so that a slow older one cannot cut off a newer one
         self._speech_tasks: set[asyncio.Task[None]] = set()
+        self.watch = ScreenWatch(config.watch)
+        self._watch_request: str | None = None  # the last turn /watch sent
 
     # ---------------------------------------------------- Discord -> service
 
@@ -162,11 +166,11 @@ class Bridge:
 
     async def _send_turn(
         self, text: str, channel: Any, speaker: dict[str, Any], *, message: Any = None, chat_id: str | None = None,
-        **extra: Any,
+        request_id: str | None = None, **extra: Any,
     ) -> bool:
         """Send one chat turn, into the channel's chat unless ``chat_id`` is given. The answer comes back to ``channel`` through ``on_event``."""
         # Remembered before sending: the service can broadcast the turn before send_chat returns.
-        request_id = uuid.uuid4().hex
+        request_id = request_id or uuid.uuid4().hex
         self._pending[request_id] = channel
         while len(self._pending) > REMEMBERED_REQUESTS:
             self._pending.popitem(last=False)
@@ -203,10 +207,16 @@ class Bridge:
         if not await self._send_turn(text, message.channel, speaker, message=message, image=image, reply_to=reply_to):
             await send(message.channel, SERVICE_DOWN)
 
+    async def _refuses_screen(self, user: Any, respond: Any) -> bool:
+        """The screen is the owner's: tell anyone else so, and return True."""
+        if user.id == self.config.owner_user_id:
+            return False
+        await respond(SCREENSHOT_OWNER_ONLY if self.config.owner_user_id else SCREENSHOT_NO_OWNER)
+        return True
+
     async def screenshot(self, user: Any, channel: Any, text: str | None, respond: Any) -> None:
         """``/screenshot``: a chat turn with a fresh capture of the owner's screen. Owner only."""
-        if user.id != self.config.owner_user_id:
-            await respond(SCREENSHOT_OWNER_ONLY if self.config.owner_user_id else SCREENSHOT_NO_OWNER)
+        if await self._refuses_screen(user, respond):
             return
         text = (text or "").strip() or SCREENSHOT_TEXT
         image = await take_screenshot()
@@ -216,6 +226,32 @@ class Bridge:
             await respond(f"[screenshot] {text}")
         else:
             await respond(SERVICE_DOWN)
+
+    async def watch_on(self, user: Any, channel: Any, respond: Any) -> None:
+        """``/watch on``: from now on a screenshot turn in this channel every ``[watch] interval_s``. Owner only."""
+        if await self._refuses_screen(user, respond):
+            return
+        await self.watch.start(channel.id, lambda: self._watch_tick(channel, self._speaker(user)))
+        await respond(f"Watching every {self.watch.interval_s:g}s, max {self.watch.max_per_hour}/hour.")
+
+    async def watch_off(self, user: Any, respond: Any) -> None:
+        if await self._refuses_screen(user, respond):
+            return
+        await respond("Stopped watching." if await self.watch.stop() else "not watching")
+
+    async def watch_status_text(self) -> str:
+        return self.watch.status_text()
+
+    async def _watch_tick(self, channel: Any, speaker: dict[str, Any]) -> bool:
+        image = await take_screenshot()
+        if image is None:
+            return False
+        self._watch_request = uuid.uuid4().hex
+        sent = await self._send_turn(SCREENSHOT_TEXT, channel, speaker, request_id=self._watch_request, image=image,
+                                     source="watch")
+        if not sent:
+            log.warning("skipped a watch capture: the companion service is not reachable")
+        return sent
 
     async def on_reaction(self, payload: Any) -> None:
         """Someone put an emoji on a message: if it is one of Neuro's, that is a chat turn."""
@@ -335,7 +371,11 @@ class Bridge:
                 self._track(str(event["request_id"]), posted[0])
         elif kind == "error" and event.get("request_id") in self._pending:
             code = str(event.get("error") or "error")
-            await send(self._pending.pop(event["request_id"]), ERROR_TEXT.get(code, f"That didn't work ({code})."))
+            channel = self._pending.pop(event["request_id"])
+            if event["request_id"] == self._watch_request:  # nobody asked, so nobody waits for an answer
+                log.warning("a watch capture got no answer (%s)", code)
+                return
+            await send(channel, ERROR_TEXT.get(code, f"That didn't work ({code})."))
 
     # ----------------------------------------------------------------- voice
 
@@ -492,6 +532,24 @@ class NeuroBot(discord.Client):
                 lambda respond: self.bridge.screenshot(interaction.user, interaction.channel, text, respond),
             )
 
+        watch = app_commands.Group(name="watch", description="Let me look at your screen now and then")
+
+        @watch.command(name="on", description="Start looking at your screen now and then (owner only)")
+        async def watch_on(interaction: discord.Interaction) -> None:
+            await self._answer(
+                interaction, lambda respond: self.bridge.watch_on(interaction.user, interaction.channel, respond)
+            )
+
+        @watch.command(name="off", description="Stop looking at your screen (owner only)")
+        async def watch_off(interaction: discord.Interaction) -> None:
+            await self._answer(interaction, lambda respond: self.bridge.watch_off(interaction.user, respond))
+
+        @watch.command(name="status", description="Whether I'm watching your screen")
+        async def watch_status(interaction: discord.Interaction) -> None:
+            await self._answer(interaction, self._text_reply(self.bridge.watch_status_text))
+
+        self.tree.add_command(watch)
+
         @self.tree.command(name="chats", description="List recent chats")
         async def chats(interaction: discord.Interaction) -> None:
             await self._answer(interaction, self._text_reply(self.bridge.chats_text))
@@ -607,6 +665,7 @@ class NeuroBot(discord.Client):
             await self.bridge.report_voice(only_changes=True)
 
     async def close(self) -> None:
+        await self.bridge.watch.stop()
         for task in (self._sync_task, self._service_task):
             if task is not None:
                 task.cancel()
@@ -652,7 +711,8 @@ def main() -> int:
         log.info("the bot is already running, nothing to do")
         return 0
     try:
-        return asyncio.run(run())
+        with pid_file(Path(load_config().paths.memory_dir) / BOT_LOCK_NAME):  # how the tray sees that we run
+            return asyncio.run(run())
     except KeyboardInterrupt:
         return 0
 

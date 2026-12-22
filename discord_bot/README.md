@@ -65,8 +65,8 @@ and voice live in the companion service, which must be running first.
 
 **Use private channels.** Everyone who can write in a mapped channel:
 
-- talks to your companion, which uses your Gemini quota and one memory shared by all channels, so things you
-  told Neuro can come up when a guest asks
+- talks to your companion, which uses your Gemini quota. What Neuro remembers is kept per person: guests do not get
+  your facts, and you do not get theirs. They do share the recent messages of the channel they write in
 - can use `/import` on any of your saved chats
 
 ## Channels
@@ -99,8 +99,12 @@ goes to the channel: everyone there can read what Neuro says about your screen.
 the bot behind it, without windows. Ctrl+Q (or closing the window) stops all three. A service or bot that was
 already running is used and left running. Their output is in `logs/service.log` and `logs/discord_bot.log`.
 
-To keep the bot online while the terminal is closed, start the two parts yourself, from the repo root in two
-windows:
+**Without the terminal:** double-click `neuro_tray.pyw` (or `neuro-tray.cmd`). The service and the bot run behind a
+tray icon; right-click it for Open Discord, Status, Restart Bot and Quit Neuro. Quit stops only what the tray
+started. To start it with Windows, put a shortcut to it in the folder that `shell:startup` opens. Its log is
+`logs/tray.log`.
+
+Or start the two parts yourself, from the repo root in two windows:
 
 ```powershell
 python -m core.companion_service
@@ -198,8 +202,7 @@ Good to know:
 
 - Messages typed in the terminal are spoken by the orb only, never in the call.
 - A new reply cuts off the one that is still playing.
-- With the orb open, its microphone stays on while the bot speaks. **Use headphones**, or Neuro can hear
-  itself through your speakers and answer.
+- While the bot is in a call, the orb's microphone is paused: talk to Neuro in the call. `/leave` turns it back on.
 
 ### Talking to Neuro in a call
 
@@ -221,8 +224,6 @@ Settings under `[discord]`; restart the bot after a change:
 Limits:
 
 - You cannot interrupt: while Neuro is speaking, and 0.2 seconds after, it hears nothing.
-- **Do not use the orb's microphone at the same time.** Both would hear you, and one of the two gets "Still
-  answering". Close the orb, or set `voice_listen = "off"`.
 - Something you say while the last answer is still being written gets "Still answering" too.
 - English only. Speech longer than 15 seconds is cut into parts. The first sentence takes a few seconds longer,
   because the model is loaded then.
@@ -239,6 +240,9 @@ They work in every mapped channel.
   thread are not sent to the companion.
 - `/screenshot [text]` shows Neuro your screen (owner only, see Screenshots).
 - `/status` shows requests today, the model and the mood.
+- `/watch on` (owner only) shows Neuro your screen every 600 seconds, at most 6 times an hour, and it comments in that
+  channel. The first capture comes after one interval. `/watch off` stops it and `/watch status` says whether it runs.
+  It is off after a restart of the bot. Change `interval_s` and `max_per_hour` under `[watch]` in `config.toml`.
 
 ## Problems
 

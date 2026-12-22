@@ -172,6 +172,8 @@ async def test_reaction_turns_are_answered_in_text_only() -> None:
     ("discord", True, True, True, ["orb"]),  # the bot is muted: the orb speaks
     ("terminal", True, False, True, ["orb"]),
     ("discord-reaction", True, False, False, []),
+    ("watch", False, False, True, ["orb"]),
+    ("watch", True, False, True, ["discord"]),
     ("discord-voice", True, False, True, ["discord"]),
     ("discord-voice", True, False, False, ["orb", "discord"]),
     ("discord-voice", True, True, True, ["orb"]),
@@ -217,7 +219,7 @@ async def test_voice_state_belongs_to_the_bots_socket() -> None:
         await server.stop()
 
 
-async def test_the_mic_stays_open_while_only_discord_speaks() -> None:
+async def test_the_orb_does_not_act_as_if_it_speaks_what_only_discord_speaks() -> None:
     stt = FakeStt()
     server, base = await _start(stt=stt)
     q = {"token": server.token}
@@ -229,7 +231,7 @@ async def test_the_mic_stays_open_while_only_discord_speaks() -> None:
             await disc.send_json({"type": "chat", "text": "hi"})
             assert (await _events(orb, "reply"))[-1]["speak_to"] == ["discord"]
             await _until(lambda: not server._busy.locked())  # noqa: SLF001
-            assert server.orb_state == "listening" and not stt.paused
+            assert server.orb_state == "listening" and server._speaking_id is None  # noqa: SLF001
     finally:
         await server.stop()
 

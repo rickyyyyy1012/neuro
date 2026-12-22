@@ -1054,3 +1054,88 @@ async def test_terminal_chat_never_emits_thinking_but_voice_does() -> None:
             assert seen == ["listening", "thinking", "speaking"]
     finally:
         await server.stop()
+
+
+# --------------------------------------------------- the bot is in a call
+
+IN_CALL = {"type": "voice_state", "in_voice": True, "muted": False, "channel_id": 77}
+NOT_IN_CALL = {"type": "voice_state", "in_voice": False, "muted": False, "channel_id": None}
+
+
+async def test_the_mic_is_paused_while_the_bot_is_in_a_call() -> None:
+    server, base, stt, _ = await _server(config=AppConfig(stt=SttSection(resume_delay_ms=10)))
+    url = f"{base}/ws?token={server.token}"
+    try:
+        async with aiohttp.ClientSession() as s:
+            await server.on_stt_event({"type": "ready"})
+            async with s.ws_connect(url) as orb, s.ws_connect(url + "&client=discord") as bot, \
+                    s.ws_connect(url + "&client=terminal") as term:
+                async def terminal_reply() -> str:
+                    """Always spoken by the orb, also during a call."""
+                    await term.send_json({"type": "chat", "text": "hi"})
+                    return (await _recv(orb, "reply"))["id"]
+
+                await server.on_stt_event({"type": "speech_start"})
+                await bot.send_json(IN_CALL)
+                await _until(lambda: stt.log == ["PAUSE"])
+                assert server.stt_paused_by_voice
+                await _until(lambda: server.orb_state == "listening")  # the pause dropped what was being said
+                await bot.send_json({**IN_CALL, "muted": True})
+                await _until(lambda: server.bot_voice_muted)
+
+                reply_id = await terminal_reply()
+                await orb.send_json({"type": "playback_started", "id": reply_id})
+                await orb.send_json({"type": "playback_ended", "id": reply_id})
+                await _until(lambda: server._speaking_id is None)  # noqa: SLF001
+                assert stt.log == ["PAUSE"] and stt.paused  # the echo guard had nothing to do
+
+                await bot.send_json(NOT_IN_CALL)
+                await _until(lambda: stt.log == ["PAUSE", "RESUME"])
+                assert not server.stt_paused_by_voice
+
+                reply_id = await terminal_reply()
+                await _until(lambda: stt.log[2:] == ["PAUSE"])
+                await orb.send_json({"type": "playback_started", "id": reply_id})
+                await orb.send_json({"type": "playback_ended", "id": reply_id})
+                await _until(lambda: stt.log[2:] == ["PAUSE", "RESUME"])
+    finally:
+        await server.stop()
+
+
+async def test_a_call_that_ends_while_the_orb_speaks_does_not_open_the_mic_early() -> None:
+    server, base, stt, _ = await _server(config=AppConfig(stt=SttSection(resume_delay_ms=10)))
+    url = f"{base}/ws?token={server.token}"
+    try:
+        async with aiohttp.ClientSession() as s:
+            await server.on_stt_event({"type": "ready"})
+            async with s.ws_connect(url) as orb, s.ws_connect(url + "&client=terminal") as term:
+                bot = await s.ws_connect(url + "&client=discord")
+                await bot.send_json(IN_CALL)
+                await _until(lambda: stt.paused)
+                await term.send_json({"type": "chat", "text": "hi"})
+                reply_id = (await _recv(orb, "reply"))["id"]
+                await orb.send_json({"type": "playback_started", "id": reply_id})
+                await _until(lambda: server._playback_started)  # noqa: SLF001
+                await bot.close()  # the bot went away without saying so
+                await _until(lambda: not server.stt_paused_by_voice)
+                assert stt.log == ["PAUSE"]
+                await orb.send_json({"type": "playback_ended", "id": reply_id})
+                await _until(lambda: stt.log == ["PAUSE", "RESUME"])
+    finally:
+        await server.stop()
+
+
+async def test_a_mic_that_starts_during_a_call_is_paused() -> None:
+    server, base, stt, _ = await _server()
+    url = f"{base}/ws?token={server.token}"
+    stt.alive = False  # no orb yet
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(url + "&client=discord") as bot:
+            await bot.send_json(IN_CALL)
+            await _until(lambda: server.stt_paused_by_voice)
+            assert stt.log == []
+            stt.alive = True
+            await server.on_stt_event({"type": "ready"})
+            assert stt.log == ["PAUSE"] and server.orb_state == "listening"
+    finally:
+        await server.stop()

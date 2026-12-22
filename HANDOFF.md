@@ -3,15 +3,18 @@
 Read this first in a fresh Claude Code session. Do NOT re-read every file —
 use this to orient, then read only files relevant to the next phase.
 
-## Start here: Phase 9
-- **Phase 9 has no spec yet.** Its scope is the user's to give; do not start from the list of candidates below.
-- Everything up to Phase 8b is on master and pushed. No feature branch is open.
-- Tests: 470 Python, 77 Node, all passing (2026-12-22). `git status` always shows ` M config.toml` and
+## Start here: after Phase 9
+- **Phase 9 is on `feat/discord-9-speaker-memory-watch-tray`**, not merged. The user's live checks are open (see
+  "Not confirmed live yet"). The next phase has no spec; do not start from the list of candidates below.
+- Everything up to Phase 8b is on master and pushed.
+- Tests: 511 Python (2026-12-22), 77 Node (not run again in Phase 9: `orb/` is unchanged). `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
 ```
 neuro.cmd -> launcher.py: starts the service and the bot hidden, then runs the terminal chat
+
+neuro_tray.pyw -> the service and the bot only, behind a tray icon
 
 terminal chat (ui/, Textual)     --client=terminal--+
 Discord bot   (discord_bot/)     --client=discord---+--> companion service (core/companion_service.py)
@@ -31,6 +34,7 @@ orb           (orb/, Electron)   --client=orb-------+      brain -> Gemini, hist
 | `discord` | typed in a mapped channel, `/screenshot` | all | same as `voice` |
 | `discord-reaction` | emoji on one of Neuro's messages | all | nobody |
 | `discord-voice` | said in the Discord call | all | same as `voice` |
+| `watch` | the bot's `/watch` timer (always the owner) | all | same as `voice` |
 
 A new source needs an entry in `INPUT_SOURCES` and `DISPLAY` (service), and a look at `_on_orb_event` in
 `ui/chat.py` and `Bridge.on_event` in the bot: both skip messages that were already shown.
@@ -38,7 +42,7 @@ A new source needs an entry in `INPUT_SOURCES` and `DISPLAY` (service), and a lo
 ### Three Python environments (never mix them)
 | Where | Version | For |
 |---|---|---|
-| `python` on PATH | 3.15 | terminal, service, all tests |
+| `python` on PATH | 3.15 | terminal, service, tray (pystray), all tests |
 | `discord_bot/.venv` | 3.12 | the bot: discord.py 2.7.1 + davey 0.1.7 (exact pins), voice_recv, faster-whisper, mss |
 | `stt/.venv` | 3.12 | the orb's microphone: RealtimeSTT, torch |
 
@@ -66,14 +70,14 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   the next call worked (usually the built-in retry), but it costs time: half of the successful calls took over 2.3 s,
   a tenth over 8.7 s. The retry in `generate_json` uses the same model; `[model] fallback` is only used after a
   network error.
-- The call and the orb's microphone both hear the owner if both are open: one of the two gets `busy`.
 - Something said in the call while an answer is still being made also gets `busy` ("Still answering").
 - `logs/discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening went
   on; the cause was not looked into.
-- Memory (facts, `summary.md`, `vectors.db`) is shared by all channels and people. History does not store who spoke.
+- History does not store who spoke, and a channel's last 12 messages go into the prompt whoever is talking. So a guest
+  in a channel still sees what was said in that channel, but no longer the owner's facts or summary.
+- If `neuro_tray.pyw` is killed (Task Manager), its service and bot keep running, and the next tray does not stop them.
 
 ### Candidates for a next phase (ideas only, nothing decided)
-- Per-speaker memory, so that guests do not get the owner's facts and theirs are not stored as the owner's.
 - Interrupting Neuro in a call (barge-in), and queueing speech instead of answering `busy`.
 - Using the fallback model when Gemini returns 5xx.
 - Posting terminal messages through a webhook, so that they look like the user's own (see the TODO in PLAN.md).
@@ -166,7 +170,6 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     With davey 0.2 the bot lights up green but is silent: discord.py 2.7.1 never calls `prepare_transition` /
     `execute_transition` (fix not released: Rapptz/discord.py PR 10548). davey 0.1.7 has no Windows x64 wheel
     for Python 3.15. Do not patch discord.py for this (user decision).
-  - Known limit: the orb's mic stays open while the bot speaks, so use headphones.
   - Verified live (2026-12-22): `/join`, and replies heard in the call. Not yet confirmed live: `/vmute`,
     `/vcstatus`, `/leave`, a new reply cutting off the last one, and the orb staying quiet meanwhile.
 - Phase 8a — DISCORD CHANNELS, SPEAKERS, SCREENSHOTS — DONE (merged; the user confirmed it works, 2026-12-22):
@@ -192,7 +195,22 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - Defaults: owner only; `everyone` needs a wake word, else it counts as off. Voice screenshots are owner only.
   - Decrypting and transcribing were verified in a real call (2026-12-22: 728 frames, no decrypt failure). The
     user confirmed that a spoken conversation works. Not confirmed separately: the voice screenshot trigger.
-  - Limits: no barge-in; the orb's microphone and the call both hear the owner if both are open.
+  - Limits: no barge-in.
+- Phase 9 — PER-SPEAKER MEMORY, /watch, TRAY, ORB MIC PAUSE — DONE (not merged, not checked live):
+  - **Memory:** `memory_entries.speaker_id` (`owner`, or a guest's Discord user id; `core.brain.speaker_key`).
+    `MemoryStore` upgrades an old `vectors.db` on first open: copy to `memory/vectors.db.bak`, then `ALTER TABLE ADD
+    COLUMN ... DEFAULT 'owner'` in a transaction that is undone if the row count differs. `memory_vectors` is not
+    rebuilt: the KNN query filters with `entry_id IN (SELECT ...)`, which sqlite-vec applies before it counts to k.
+    Facts that guests had told Neuro before are the owner's now. A guest does not get `summary.md` either.
+  - **/watch:** `discord_bot/watch.py`, `[watch] interval_s = 600`, `max_per_hour = 6`. The first capture comes after one
+    interval. Off by default, lost on a bot restart. The hourly count survives off/on. Errors go to the log only. A
+    watch turn does not count as the user being active, so the orb still falls asleep.
+  - **Tray:** `neuro_tray.pyw` (or `neuro-tray.cmd`): Open Discord, Status, Restart Bot, Quit Neuro. It uses what already
+    runs and stops only what it started. Its processes have a hidden console of their own, so Ctrl+Break is sent by
+    a helper (`python -m core.process_control <pid>`). The bot writes its pid to `memory/bot.lock`.
+  - **Orb mic:** while the bot is in a call (`voice_state`), STT stays paused (`stt_paused_by_voice`), also with
+    `voice_listen = "off"` or `/vmute`. The call is the way to talk to Neuro then. `/leave` brings the orb's mic back.
+    `orb_state` does not show it.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -231,7 +249,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - Quota reset: PT midnight (America/Los_Angeles via zoneinfo, tzdata installed)
 - History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}
 - Orb uses its own chat titled "Companion" by default
-- Memory: recent buffer scoped per chat; summary.md + vectors.db global
+- Memory: recent buffer scoped per chat; summary.md is the owner's; vectors.db is per speaker, across chats
 - JSON brain schema: reply, emotion, sfx, mood_delta, new_memory, react
 - Telemetry log_request has optional source field ("chat" | "proactive")
 - Orb wake-up: F6 in terminal
@@ -276,6 +294,8 @@ Fixed in 0b327ea. Regression test in orb/test/eyes.test.js asserts eye
 bounding boxes stay inside orb circle + canvas bounds for every emotion at gaze cap.
 
 ## Not confirmed live yet
+- Phase 9: the upgrade of the real `vectors.db` (checked on a copy: 78 entries, 12 of them facts, all kept), `/watch`, the
+  tray with the real service and bot (checked with stand-ins), and the orb's mic staying off during a call.
 - The voice screenshot trigger (8b), `/vmute`, `/vcstatus`, `/leave`, `/import`.
 - A new reply cutting off the last one in a call, and the orb staying quiet while the bot speaks.
 - Emoji being left out of speech (by ear); the orb eye clipping fix (by eye).

@@ -106,6 +106,14 @@ class DiscordSection:
 
 
 @dataclass(slots=True)
+class WatchSection:
+    """Discord ``/watch``: periodic screenshots. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    interval_s: float = 600.0
+    max_per_hour: int = 6
+
+
+@dataclass(slots=True)
 class OrbSection:
     """Orb-only settings, written by the orb's settings panel (never by the TUI's own saves)."""
 
@@ -171,6 +179,7 @@ class AppConfig:
     companion: CompanionSection = field(default_factory=CompanionSection)
     service: ServiceSection = field(default_factory=ServiceSection)
     discord: DiscordSection = field(default_factory=DiscordSection)
+    watch: WatchSection = field(default_factory=WatchSection)
     tts: TTSSection = field(default_factory=TTSSection)
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
@@ -288,6 +297,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     companion_raw = raw.get("companion", {})
     service_raw = raw.get("service", {})
     discord_raw = raw.get("discord", {})
+    watch_raw = raw.get("watch", {})
     tts_raw = raw.get("tts", {})
     quota_raw = raw.get("quota", {})
     idle_raw = raw.get("idle", {})
@@ -356,6 +366,10 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             voice_wake_word=str(discord_raw.get("voice_wake_word", "")).strip(),
             voice_chat_id=str(discord_raw.get("voice_chat_id", "")).strip(),
             log_voice_transcripts=bool(discord_raw.get("log_voice_transcripts", True)),
+        ),
+        watch=WatchSection(
+            interval_s=float(watch_raw.get("interval_s", 600)),
+            max_per_hour=int(watch_raw.get("max_per_hour", 6)),
         ),
         tts=TTSSection(
             model=str(tts_raw.get("model", "s3-pro-free")),

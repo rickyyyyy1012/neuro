@@ -25,7 +25,7 @@ WS messages, client -> server:
   this one answers; it goes into the prompt, not into the saved history.
   ``speaker`` = ``{"id", "name", "is_owner"}``: who wrote it, honoured for Discord turns only (every
   other turn is the owner's). It goes into the system instruction, not into the saved history.
-  For Discord turns ``chat_id`` may be a chat title; the brain creates that chat on first use.
+  For Discord and ``watch`` turns ``chat_id`` may be a chat title; the brain creates that chat on first use.
 - ``{"type": "activity", "last_interaction_ms", "cursor_speed", "orb_hovered"}`` every few seconds;
   ``last_interaction_ms`` is how long ago (ms) the user last moved the cursor or used the orb.
 - ``{"type": "screenshot", "id", "ok", "image_b64"?, "image_mime"?}`` answering ``request_screenshot``.
@@ -65,7 +65,8 @@ and, unless a chat is in flight, the orb is hovered/in use, or the last orb chat
 
 Reply routing (every reply/proactive payload): ``input_source`` is ``terminal`` (typed in the
 terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button), ``proactive``,
-``discord``, ``discord-reaction`` or ``discord-voice`` (said in a Discord call); ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
+``discord``, ``discord-reaction``, ``discord-voice`` (said in a Discord call) or ``watch`` (the bot's periodic
+screenshot, always the owner's); ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
 ``both`` (terminal + orb) for voice, and ``all`` (terminal + orb + Discord) otherwise; ``speak``
 is true (the orb plays TTS unless muted) except for ``discord-reaction`` and emoji-only replies.
 ``speak_to`` lists who plays the audio, ``orb`` and/or ``discord``, and ``speak`` is just whether it is
@@ -80,6 +81,8 @@ speaking. Echo guard: STT is paused when a spoken reply is broadcast (unless mut
 paused while the renderer reports playback, and resumes ``[stt] resume_delay_ms`` after
 ``playback_ended``, or right away if playback has not started within
 ``PLAYBACK_START_TIMEOUT_S`` (the clock is held while ``/tts`` is synthesizing that reply).
+While the Discord bot is in a call (``voice_state``) STT stays paused, whoever speaks: the call is the way to
+talk to Neuro then. ``orb_state`` does not show it.
 
 Lifetime: the service runs until SIGINT. With ``--shutdown-on-last-client`` (how F6 starts it when
 no service is running) or ``[service] shutdown_on_last_client = true`` / ``persistent = false`` it
@@ -142,14 +145,15 @@ WATCHDOG_POLL_S = 1.0
 PLAYBACK_START_TIMEOUT_S = 2.0
 ORB_STATES = ("listening", "hearing", "thinking", "speaking", "idle")
 DISCORD_SOURCES = ("discord", "discord-reaction", "discord-voice")  # typed, an emoji, said in a call
-INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive", *DISCORD_SOURCES)
+BOT_SOURCES = (*DISCORD_SOURCES, "watch")  # what the bot may send; "watch" is its periodic capture of the owner's screen
+INPUT_SOURCES = ("terminal", "voice", "screenshot", "proactive", *BOT_SOURCES)
 DISPLAY = {
     "terminal": "terminal", "voice": "both", "screenshot": "all", "proactive": "all",
-    **dict.fromkeys(DISCORD_SOURCES, "all"),
+    **dict.fromkeys(BOT_SOURCES, "all"),
 }
 UNSPOKEN_SOURCES = ("discord-reaction",)  # answered in text only
 CLIENT_KINDS = ("terminal", "orb", "discord", "other")
-SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", *DISCORD_SOURCES)
+SELF_DECLARED_SOURCES = ("terminal", "voice", "screenshot", *BOT_SOURCES)
 MAX_SPEAKER_NAME_CHARS = 64
 ORB_GONE_GRACE_S = 3.0  # an orb that reconnects within this keeps the mic and playback state
 
@@ -309,6 +313,8 @@ class CompanionService:
         self.bot_voice_muted = False
         self.bot_voice_channel_id: int | None = None
         self._voice_ws: web.WebSocketResponse | None = None
+        # The call is the way to talk to Neuro while the bot is in one: the orb's mic stays paused throughout
+        self.stt_paused_by_voice = False
         self.history = history if history is not None else ChatHistory()  # read-only here
         self._runner: web.AppRunner | None = None
         self._tasks: list[asyncio.Task[Any]] = []
@@ -454,12 +460,28 @@ class CompanionService:
             return ["orb"]
         return ["discord"] if self.config.discord.voice_mute_orb else ["orb", "discord"]
 
-    def _set_voice_state(self, ws: web.WebSocketResponse | None, data: dict[str, Any]) -> None:
+    async def _set_voice_state(self, ws: web.WebSocketResponse | None, data: dict[str, Any]) -> None:
         self._voice_ws = ws
         self.bot_in_voice = data.get("in_voice") is True
         self.bot_voice_muted = data.get("muted") is True
         channel_id = data.get("channel_id")
         self.bot_voice_channel_id = channel_id if self.bot_in_voice and isinstance(channel_id, int) else None
+        await self._pause_stt_for_voice(self.bot_in_voice)
+
+    async def _pause_stt_for_voice(self, in_voice: bool) -> None:
+        """Otherwise the call and the orb's mic both hear the owner, and one of the two gets ``busy``."""
+        if in_voice == self.stt_paused_by_voice:
+            return
+        self.stt_paused_by_voice = in_voice
+        if self.stt is None or not self.stt.running:
+            return  # if it starts during the call, its "ready" event pauses it
+        if in_voice:
+            if not self.stt.paused:
+                await self.stt.pause()
+            if self.orb_state == "hearing":  # the pause drops what was being said
+                await self.set_orb_state(self._rest_state())
+        elif self.stt.paused and self._speaking_id is None:  # else the end of that reply resumes it
+            await self.stt.resume()
 
     async def _broadcast(self, event: dict[str, Any], *, only: str | None = None) -> None:
         """Send to every client, or just to clients of kind ``only``."""
@@ -575,7 +597,7 @@ class CompanionService:
                     continue
                 if kind == "voice_state":
                     if kind_tag == "discord":
-                        self._set_voice_state(ws, data)
+                        await self._set_voice_state(ws, data)
                     continue
                 if kind != "chat":
                     await ws.send_json({"type": "error", "error": "unknown_type"})
@@ -585,7 +607,8 @@ class CompanionService:
                     continue
                 now = self.clock()
                 self._last_chat_at = now
-                self._last_interaction = max(self._last_interaction, now)
+                if self._input_source(kind_tag, data) != "watch":  # a timer, not a sign that the user is there
+                    self._last_interaction = max(self._last_interaction, now)
                 task = asyncio.create_task(self._handle_chat(ws, data))
                 tasks.add(task)
                 task.add_done_callback(tasks.discard)
@@ -594,7 +617,7 @@ class CompanionService:
             self._sockets.discard(ws)
             self._kinds.pop(ws, None)
             if ws is self._voice_ws:
-                self._set_voice_state(None, {})
+                await self._set_voice_state(None, {})
             if kind_tag == "orb":
                 self._orb_presence_changed()
             if not self._sockets:
@@ -647,7 +670,7 @@ class CompanionService:
         if kind == "other" and data.get("source") in SELF_DECLARED_SOURCES:
             return str(data["source"])
         if kind == "discord":
-            return str(data["source"]) if data.get("source") in DISCORD_SOURCES else "discord"
+            return str(data["source"]) if data.get("source") in BOT_SOURCES else "discord"
         return "terminal"
 
     def _speaker(self, input_source: str, data: dict[str, Any]) -> dict[str, Any] | None:
@@ -823,9 +846,12 @@ class CompanionService:
         kind = event.get("type")
         if kind == "ready":
             self._stt_ready = True
-            if self._speaking_id is not None and self.config.stt.pause_while_speaking and not self.config.orb.muted:
-                await self.stt.pause()  # type: ignore[union-attr]  # came up mid-reply
-            elif self.orb_state == "idle":
+            speaking = self._speaking_id is not None
+            if self.stt_paused_by_voice or (
+                speaking and self.config.stt.pause_while_speaking and not self.config.orb.muted
+            ):
+                await self.stt.pause()  # type: ignore[union-attr]  # came up mid-reply, or during a call
+            if not speaking and self.orb_state == "idle":
                 await self.set_orb_state("listening")
         elif kind == "speech_start":
             if not self._busy.locked() and self.orb_state == "listening":
@@ -953,7 +979,7 @@ class CompanionService:
         self._speaking_id = None
         self._playback_started = False
         self._cancel_playback_timer()
-        if self.stt is not None and self.stt.paused and self.stt.running:
+        if self.stt is not None and self.stt.paused and self.stt.running and not self.stt_paused_by_voice:
             await self.stt.resume()
         await self.set_orb_state(self._rest_state())
 

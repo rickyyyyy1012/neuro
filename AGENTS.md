@@ -58,6 +58,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ├── app.py                 # entry point (`python -m app`)
 ├── neuro.cmd              # double-click: everything at once (runs launcher.py)
 ├── launcher.py            # terminal chat + hidden service and Discord bot, stopped together
+├── neuro_tray.pyw         # double-click: service + Discord bot behind a tray icon, no terminal
+├── neuro-tray.cmd         # the same, if .pyw files do not open with pythonw
 ├── providers/
 │   ├── base.py            # LLMProvider ABC
 │   ├── fake.py            # FakeProvider (offline streaming)
@@ -65,7 +67,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 ├── core/
 │   ├── config.py          # TOML config loader/saver
 │   ├── history.py         # per-chat transcripts in history/<chat_id>.jsonl
-│   ├── memory.py          # SQLite + sqlite-vec memory
+│   ├── memory.py          # SQLite + sqlite-vec memory, per speaker
 │   ├── telemetry.py       # JSONL request logger (with `source`)
 │   ├── quota.py           # companion daily quota guard
 │   ├── mood.py            # companion mood (memory/mood.json)
@@ -75,7 +77,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── tts.py             # Fish Audio TTS client
 │   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
 │   ├── service_link.py    # finds/joins the running service (memory/service.json)
-│   ├── process_control.py # Ctrl+Break = clean stop; single-instance claim (Discord bot)
+│   ├── process_control.py # Ctrl+Break = clean stop; single-instance claim; pid file (memory/bot.lock)
 │   ├── orb_launcher.py    # OrbSession: Electron (+ server if none runs) (F6)
 │   ├── stt_sidecar.py     # spawns/reads the local STT sidecar (voice)
 │   └── orb_fakes.py       # FakeBrain / FakeTTS for offline checks
@@ -110,6 +112,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 
 - **Run everything**: double-click `neuro.cmd` (or `python launcher.py`). Ctrl+Q stops the service and the bot it
   started; ones that were already running are left alone. Logs: `logs/service.log`, `logs/discord_bot.log`.
+- **Run without a terminal**: double-click `neuro_tray.pyw` (service + bot, tray icon). "Quit Neuro" stops only what
+  the tray started. Log: `logs/tray.log`.
 - **Run the app**: `python -m app`
 - **Run the companion service** (optional, always-on): `python -m core.companion_service`. The terminal attaches
   to it at startup ("Service: attached"); without it the terminal runs locally as before.
@@ -133,6 +137,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Service clients**: `/ws?client=terminal|orb|discord|other`; no tag = the orb renderer. Reply `display` is
   `terminal`, `both` (voice) or `all`; `speak_to` says who plays the audio (`orb`, `discord`). While attached, the service is the only writer of chat history.
   Tests must never write `memory/service.json`: `--fake` does not, unless `--service-file` is given.
+- **Speakers**: every entry in `vectors.db` has a `speaker_id`: `owner` (terminal, voice, `/watch`, the owner on
+  Discord) or a guest's Discord user id. Pass it to `retrieve` / `add_fact` / `has_fact`; never mix speakers.
 - **Discord channels**: `[discord] channels` maps channel id -> chat title. Real ids stay out of commits. Tests never
   capture the real screen (mock `capture_primary_png` or `mss`).
 - **Discord voice receive**: only in `discord_bot/.venv` (discord-ext-voice-recv, faster-whisper). It reads discord.py's

@@ -5,6 +5,9 @@ Layers:
   2. Rolling summary: ``memory/summary.md``, updated every M turns.
   3. Semantic retrieval: ``memory/vectors.db`` using ``sqlite-vec`` + local
      ``sentence-transformers`` embeddings (zero API calls).
+
+Every entry in ``vectors.db`` belongs to one speaker: ``OWNER``, or a guest's Discord user id. The
+recent buffer and the summary are made from the owner's terminal chats only.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Any
 from core.config import AppConfig
 
 DEFAULT_EMBEDDING_DIM = 384
+OWNER = "owner"  # speaker_id of the owner, wherever they talk from
 
 Embedder = Callable[[str], Sequence[float]]
 SummarizeCallable = Callable[[str], Awaitable[str]]
@@ -49,6 +53,42 @@ def _estimate_tokens(text: str) -> int:
 
 def _serialize_vector(vec: Sequence[float]) -> bytes:
     return struct.pack(f"{len(vec)}f", *[float(v) for v in vec])
+
+
+def _has_speakers(conn: sqlite3.Connection) -> bool:
+    return any(row[1] == "speaker_id" for row in conn.execute("PRAGMA table_info(memory_entries)"))
+
+
+def _entry_count(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0])
+
+
+def _add_speakers(conn: sqlite3.Connection, backup_path: Path) -> None:
+    """Upgrade a database from before ``speaker_id``: everything in it becomes the owner's.
+
+    ``memory_vectors`` is not touched. The old database is copied to ``backup_path`` first, and the change
+    is undone if anything goes wrong. An older version of the app can still use the upgraded database.
+    """
+    if _has_speakers(conn):
+        return
+    if _entry_count(conn):
+        backup = sqlite3.connect(str(backup_path))
+        try:
+            conn.backup(backup)
+        finally:
+            backup.close()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _has_speakers(conn):  # the terminal and the service may both get here
+            before = _entry_count(conn)
+            conn.execute(f"ALTER TABLE memory_entries ADD COLUMN speaker_id TEXT NOT NULL DEFAULT '{OWNER}'")
+            owned = conn.execute("SELECT COUNT(*) FROM memory_entries WHERE speaker_id = ?", (OWNER,)).fetchone()[0]
+            if owned != before:
+                raise RuntimeError(f"vectors.db upgrade undone: {before} entries before, {owned} after")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def _default_load_embedder(model_name: str) -> tuple[Embedder, int]:
@@ -120,16 +160,18 @@ class MemoryStore:
         conn.enable_load_extension(False)
 
         conn.execute(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS memory_entries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
                 role TEXT NOT NULL,
                 kind TEXT NOT NULL DEFAULT 'turn',
-                content TEXT NOT NULL
+                content TEXT NOT NULL,
+                speaker_id TEXT NOT NULL DEFAULT '{OWNER}'
             )
             """
         )
+        _add_speakers(conn, self.vectors_path.with_name(self.vectors_path.name + ".bak"))
         conn.execute(
             f"""
             CREATE VIRTUAL TABLE IF NOT EXISTS memory_vectors USING vec0(
@@ -149,15 +191,15 @@ class MemoryStore:
     def _now_iso(self) -> str:
         return datetime.now(timezone.utc).isoformat()
 
-    def _store_entry(self, role: str, content: str, kind: str) -> int:
+    def _store_entry(self, role: str, content: str, kind: str, speaker_id: str = OWNER) -> int:
         if not self.enabled or self._conn is None:
             return -1
 
         embed = self._ensure_embedder()
         ts = self._now_iso()
         cur = self._conn.execute(
-            "INSERT INTO memory_entries (ts, role, kind, content) VALUES (?, ?, ?, ?)",
-            (ts, role, kind, content),
+            "INSERT INTO memory_entries (ts, role, kind, content, speaker_id) VALUES (?, ?, ?, ?, ?)",
+            (ts, role, kind, content, speaker_id),
         )
         entry_id = int(cur.lastrowid)
         vec = embed(content)
@@ -189,17 +231,17 @@ class MemoryStore:
                 f.write(json.dumps(item) + "\n")
         return entry_id
 
-    def add_fact(self, content: str) -> int:
+    def add_fact(self, content: str, speaker_id: str = OWNER) -> int:
         """Store a standalone verbatim fact in vectors.db so summaries cannot lose it."""
-        return self._store_entry(role="system", content=content, kind="fact")
+        return self._store_entry(role="system", content=content, kind="fact", speaker_id=speaker_id)
 
-    def has_fact(self, content: str) -> bool:
-        """True if a fact with exactly this text is already stored (no embedding needed)."""
+    def has_fact(self, content: str, speaker_id: str = OWNER) -> bool:
+        """True if this speaker already has a fact with exactly this text (no embedding needed)."""
         if not self.enabled or self._conn is None:
             return False
         row = self._conn.execute(
-            "SELECT 1 FROM memory_entries WHERE kind = 'fact' AND content = ? LIMIT 1",
-            (content,),
+            "SELECT 1 FROM memory_entries WHERE kind = 'fact' AND content = ? AND speaker_id = ? LIMIT 1",
+            (content, speaker_id),
         ).fetchone()
         return row is not None
 
@@ -239,8 +281,13 @@ class MemoryStore:
             return ""
         return self.summary_path.read_text(encoding="utf-8").strip()
 
-    def retrieve(self, query: str, top_k: int | None = None) -> list[dict[str, Any]]:
-        """Retrieve the top-k semantically similar entries not already in the recent buffer."""
+    def retrieve(
+        self, query: str, top_k: int | None = None, speaker_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Retrieve the top-k semantically similar entries not already in the recent buffer.
+
+        Only ``speaker_id``'s entries are searched; None searches everyone's.
+        """
         if not self.enabled or self._conn is None or not query.strip():
             return []
         total = self.vector_count()
@@ -261,15 +308,20 @@ class MemoryStore:
         embed = self._ensure_embedder()
         qvec = _serialize_vector(embed(query))
 
+        # Inside the search, not on its result: k counts only this speaker's entries, so another
+        # speaker's closer ones cannot crowd them out.
+        only = "" if speaker_id is None else (
+            "AND v.entry_id IN (SELECT id FROM memory_entries WHERE speaker_id = ?)"
+        )
         rows = self._conn.execute(
-            """
+            f"""
             SELECT e.id, e.ts, e.role, e.kind, e.content, v.distance
             FROM memory_vectors v
             JOIN memory_entries e ON e.id = v.entry_id
-            WHERE v.embedding MATCH ? AND k = ?
+            WHERE v.embedding MATCH ? AND k = ? {only}
             ORDER BY v.distance
             """,
-            (qvec, fetch_k),
+            (qvec, fetch_k, *([] if speaker_id is None else [speaker_id])),
         ).fetchall()
 
         results: list[dict[str, Any]] = []
@@ -305,6 +357,7 @@ class MemoryStore:
         self,
         query: str,
         system_prompt: str = "",
+        speaker_id: str = OWNER,
         *,
         enforce_budget: bool = True,
     ) -> MemoryContext:
@@ -313,11 +366,14 @@ class MemoryStore:
         Returns:
             ``system_extra``: rolling summary text (folded into ``system_instruction``).
             ``context_turns``: retrieved memory turn (if any), recent turns, and query.
+
+        A guest gets their own retrieved entries only: the summary and the recent turns are the owner's.
         """
         context_turns: list[dict[str, str]] = []
-        summary = self.read_summary() if self.enabled else ""
-        retrieved = self.retrieve(query) if self.enabled else []
-        recent = self.read_recent() if self.enabled else []
+        is_owner = speaker_id == OWNER
+        summary = self.read_summary() if self.enabled and is_owner else ""
+        retrieved = self.retrieve(query, speaker_id=speaker_id) if self.enabled else []
+        recent = self.read_recent() if self.enabled and is_owner else []
 
         summary_block = f"[Memory Summary]\n{summary}" if summary else ""
 

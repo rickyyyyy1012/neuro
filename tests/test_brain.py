@@ -19,6 +19,7 @@ from core.brain import (
     build_schema,
     enforce_cues,
     parse_and_validate,
+    speaker_key,
 )
 from core.config import AppConfig, CompanionSection, MemorySection, ModelSection
 from core.history import ChatHistory
@@ -590,3 +591,41 @@ async def test_discord_chats_are_found_by_title_and_never_mixed(tmp_path: Path) 
     await brain.companion_turn("by id", chat_id=chats["Friends"], input_source="discord")
     await brain.companion_turn("gone", chat_id="2020-01-01-0000")  # a terminal chat that was deleted
     assert said("Friends")[-1] == "by id" and said("Companion")[-1] == "gone"
+
+
+@pytest.mark.parametrize(("speaker", "key"), [
+    (None, "owner"),
+    ({"id": None, "name": "ricky", "is_owner": True}, "owner"),
+    ({"id": "7", "name": "ricky", "is_owner": True}, "owner"),
+    ({"id": "987", "name": "Alice", "is_owner": False}, "987"),
+    ({"id": "", "name": "someone", "is_owner": False}, "owner"),
+])
+def test_speaker_key(speaker: dict[str, Any] | None, key: str) -> None:
+    assert speaker_key(speaker) == key
+
+
+async def test_each_speaker_has_their_own_memory(tmp_path: Path) -> None:
+    alice = {"id": "987", "name": "Alice", "is_owner": False}
+    memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
+    memory.summary_path.write_text("The owner is building an orb.", encoding="utf-8")
+    memory.add_fact("The user drinks coffee daily.")
+    model = _FakeModel()  # every reply stores "The user likes espresso."
+    brain = _brain(tmp_path, model, memory)
+
+    async def prompt(speaker: Any) -> tuple[str, str]:
+        await brain.companion_turn("coffee?", input_source="discord", speaker=speaker)
+        call = model.calls[-1]
+        return call["contents"][0]["parts"][0]["text"], call["system"]
+
+    first, system = await prompt(alice)
+    assert "drinks coffee" not in first and "building an orb" not in system
+    assert memory.has_fact("The user likes espresso.", "987") and not memory.has_fact("The user likes espresso.")
+    memory.add_fact("The user roasts coffee.", "987")
+
+    first, system = await prompt(None)
+    assert first == "[Memory]\n- The user drinks coffee daily." and "building an orb" in system
+    assert memory.has_fact("The user likes espresso.")  # the same words, stored again for the owner
+
+    first, _ = await prompt(alice)
+    assert "roasts coffee" in first and "drinks coffee" not in first
+    memory.close()
