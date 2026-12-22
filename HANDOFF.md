@@ -4,8 +4,7 @@ Read this first in a fresh Claude Code session. Do NOT re-read every file —
 use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
-- master: includes Phases 1–8a and the one-click launcher
-- feat/discord-8b-voice-receive: Phase 8b, not merged yet
+- master: includes Phases 1–8b and the one-click launcher
 - Python tests: 470 passed (`python -m pytest -q`)
 - Node tests: 77 passed (`cd orb && npm test`)
 
@@ -108,7 +107,7 @@ use this to orient, then read only files relevant to the next phase.
     Owner only (user decision): with `owner_user_id = 0` nobody can; a guest's phrase is normal text.
   - Deferred: per-speaker memory. Facts and the summary are
     still shared by all channels, and history does not store who said what.
-- Phase 8b — DISCORD VOICE RECEIVE — DONE (on its branch):
+- Phase 8b — DISCORD VOICE RECEIVE — DONE (merged):
   - `discord_bot/voice_receive.py`: sink -> decrypt -> 16 kHz mono -> `Segmenter` (energy) -> Whisper -> gate ->
     `Bridge.on_speech` -> chat turn with source `discord-voice` (display all, spoken like `discord`).
   - discord-ext-voice-recv 0.5.2a179 does not decrypt Discord's E2EE (its fixes are unmerged PRs). Its sink API gives
@@ -118,8 +117,8 @@ use this to orient, then read only files relevant to the next phase.
   - Never call `VoiceRecvClient.stop()`: it ends the listening too. Use `stop_playing()`.
   - Discord sends no packets during silence, so a sentence also ends on a timer (`VoiceReceiver.tick`).
   - Defaults: owner only; `everyone` needs a wake word, else it counts as off. Voice screenshots are owner only.
-  - Decrypting and transcribing were verified in a real call (2026-12-22: 728 frames, no decrypt failure). A full
-    spoken conversation (question and spoken answer) was not tried yet.
+  - Decrypting and transcribing were verified in a real call (2026-12-22: 728 frames, no decrypt failure). The
+    user confirmed that a spoken conversation works. Not confirmed separately: the voice screenshot trigger.
   - Limits: no barge-in; the orb's microphone and the call both hear the owner if both are open.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
