@@ -5,8 +5,8 @@ use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
 - master: includes Phases 1–7a.6 (Discord text bot merged on top of the STT fixes)
-- Python tests: 375 passed (`python -m pytest -q`)
-- Node tests: 76 passed (`cd orb && npm test`)
+- Python tests: 408 passed (`python -m pytest -q`)
+- Node tests: 77 passed (`cd orb && npm test`)
 
 ## Phases
 - Phase 1 — backend (brain, mood, Fish TTS client, quota, idle, orb_server) — DONE
@@ -82,7 +82,13 @@ use this to orient, then read only files relevant to the next phase.
   - Replies may contain emoji; `core/emoji.py` strips them before TTS. JSON schema has a nullable `react`:
     the emoji Neuro puts on the user's Discord message (needs the Add Reactions permission).
   - Verified live in Discord (2026-12-22). Not checked by ear: emoji being left out of speech.
-    Next: 7b/7c = Discord voice.
+- Phase 7b — DISCORD VOICE SEND — DONE (feat/discord-7b-voice-send):
+  - `/join <channel>`, `/leave`, `/vmute`, `/vcstatus`. The bot joins deafened and speaks replies in the call.
+  - Replies carry `speak_to` (`orb` and/or `discord`); `speak` = it is non-empty. In a call the bot speaks and
+    the orb is silent (`[discord] voice_mute_orb`); terminal-typed turns are always spoken by the orb.
+  - Needs ffmpeg on PATH and the Connect + Speak permissions. PyNaCl 1.5.0 works on Python 3.15.
+  - Known limit: the orb's mic stays open while the bot speaks, so use headphones.
+  - Unverified live. Next: 7c = receiving voice.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ### STT details (from STT branch HANDOFF)

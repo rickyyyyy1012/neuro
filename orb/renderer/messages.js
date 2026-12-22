@@ -10,22 +10,24 @@
   const ORB_STATES = ["listening", "hearing", "thinking", "speaking", "idle"];
 
   /**
-   * {type: "reply" | "proactive", reply, source?, id?, input_source?, display?, speak?} ->
+   * {type: "reply" | "proactive", reply, source?, id?, input_source?, display?, speak?, speak_to?} ->
    *   {bubble: string | null, kind: "" | "proactive", pulse: bool, speak: bool}
    * Anything else -> null. A chat reply needs no `source`; only proactive turns are styled.
    * display "terminal" (typed in the terminal): no bubble, the orb only speaks it.
    * A missing display means "both"; a missing speak means true.
+   * speak_to (who plays the audio: "orb" and/or "discord") decides over speak when it is there.
    */
   function present(m) {
     if (!m || (m.type !== "reply" && m.type !== "proactive")) return null;
     const proactive = m.type === "proactive" || m.source === "proactive";
     const text = m.reply == null ? "" : String(m.reply);
     const showBubble = m.display !== "terminal";
+    const forOrb = Array.isArray(m.speak_to) ? m.speak_to.includes("orb") : m.speak !== false;
     return {
       bubble: text && showBubble ? text : null,
       kind: proactive ? "proactive" : "",
       pulse: proactive,
-      speak: Boolean(m.id) && Boolean(text) && m.speak !== false,
+      speak: Boolean(m.id) && Boolean(text) && forOrb,
     };
   }
 

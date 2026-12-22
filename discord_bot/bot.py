@@ -21,6 +21,7 @@ from discord import app_commands
 from core.config import DEFAULT_CONFIG_PATH, load_config
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
+from discord_bot.voice import VoiceController, VoiceError
 
 log = logging.getLogger("discord_bot")
 
@@ -33,6 +34,7 @@ CHATS_SHOWN = 15
 REMEMBERED_MESSAGES = 20  # user messages the bot can still react to
 REACTION_QUOTE_CHARS = 200  # how much of a reacted-to message is sent along
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
+VOICE_SETTLE_S = 1.0  # discord.py updates its voice connection shortly after the gateway event
 IMPORT_FOOTER = "imported from terminal history"
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
 ERROR_TEXT = {
@@ -111,6 +113,10 @@ class Bridge:
         self._sent: deque[str] = deque(maxlen=REMEMBERED_REQUESTS)  # request ids of our own turns
         self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
         self._logged_no_message = False
+        self.voice = VoiceController()
+        self._reported_voice: tuple[bool, bool, int | None] = (False, False, None)  # what the service knows
+        self._speech = 0  # counts spoken replies, so that a slow older one cannot cut off a newer one
+        self._speech_tasks: set[asyncio.Task[None]] = set()
 
     # ---------------------------------------------------- Discord -> service
 
@@ -225,6 +231,12 @@ class Bridge:
             if reply and self._shows(event):
                 await send(self.channel, reply)
                 await self._react(event)
+            await self.report_voice(only_changes=True)
+            if "discord" in (event.get("speak_to") or []) and self.voice.is_connected() and not self.voice.muted:
+                self._speech += 1
+                task = asyncio.create_task(self._speak_reply(str(event.get("id")), self._speech))
+                self._speech_tasks.add(task)
+                task.add_done_callback(self._speech_tasks.discard)
         elif kind == "user_message":
             source = str(event.get("source") or "other")
             if source in ("discord", "discord-reaction") or event.get("request_id") in self._sent:
@@ -239,6 +251,51 @@ class Bridge:
         elif kind == "error" and event.get("request_id") in self._sent:
             code = str(event.get("error") or "error")
             await send(self.channel, ERROR_TEXT.get(code, f"That didn't work ({code})."))
+
+    # ----------------------------------------------------------------- voice
+
+    async def _speak_reply(self, reply_id: str, number: int) -> None:
+        try:
+            audio = await self.service.get_audio(reply_id)
+        except ServiceUnavailable as exc:
+            log.error("no audio for a reply (%s)", exc)
+            return
+        if audio and number == self._speech and not self.voice.muted:
+            await self.voice.play_bytes(audio)
+
+    async def report_voice(self, *, only_changes: bool = False) -> None:
+        """Tell the service whether we are in a call, so that it knows who should speak."""
+        channel = self.voice.channel
+        state = (channel is not None, self.voice.muted, channel.id if channel is not None else None)
+        if only_changes and state == self._reported_voice:
+            return
+        if await self.service.send_voice_state(*state):
+            self._reported_voice = state
+
+    async def join_voice(self, channel: Any) -> str:
+        if not self.config.voice_enabled:
+            return "voice disabled"
+        try:
+            await self.voice.join(channel)
+        except VoiceError as exc:
+            return str(exc)
+        await self.report_voice()
+        return f"joined {channel.name}"
+
+    async def leave_voice(self) -> str:
+        await self.voice.leave()
+        await self.report_voice()
+        return "left voice"
+
+    async def toggle_voice_mute(self) -> str:
+        muted = self.voice.toggle_mute()
+        await self.report_voice()
+        return "voice muted" if muted else "voice unmuted"
+
+    async def voice_status_text(self) -> str:
+        channel = self.voice.channel
+        where = f"in {channel.name}" if channel is not None else "not in a call"
+        return f"{where} (muted)" if self.voice.muted else where
 
     # -------------------------------------------------------------- commands
 
@@ -328,6 +385,23 @@ class NeuroBot(discord.Client):
         async def status(interaction: discord.Interaction) -> None:
             await self._answer(interaction, self._text_reply(self.bridge.status_text))
 
+        @self.tree.command(name="join", description="Join a voice channel and speak replies there")
+        @app_commands.describe(channel="The voice channel to join")
+        async def join(interaction: discord.Interaction, channel: discord.VoiceChannel) -> None:
+            await self._answer(interaction, self._text_reply(lambda: self.bridge.join_voice(channel)))
+
+        @self.tree.command(name="leave", description="Leave the voice channel")
+        async def leave(interaction: discord.Interaction) -> None:
+            await self._answer(interaction, self._text_reply(self.bridge.leave_voice))
+
+        @self.tree.command(name="vmute", description="Mute or unmute my voice in the call")
+        async def vmute(interaction: discord.Interaction) -> None:
+            await self._answer(interaction, self._text_reply(self.bridge.toggle_voice_mute))
+
+        @self.tree.command(name="vcstatus", description="Which voice channel I'm in")
+        async def vcstatus(interaction: discord.Interaction) -> None:
+            await self._answer(interaction, self._text_reply(self.bridge.voice_status_text))
+
     @staticmethod
     def _text_reply(build: Any) -> Any:
         async def run(respond: Any) -> None:
@@ -381,7 +455,7 @@ class NeuroBot(discord.Client):
             return
         self.bridge.channel = channel
         self.bridge.bot_user_id = self.user.id if self.user else None
-        self._service_task = asyncio.create_task(self.service.run(self.bridge.on_event))
+        self._service_task = asyncio.create_task(self.service.run(self.bridge.on_event, self.bridge.report_voice))
         log.info("bridging the companion service and #%s", channel)
 
     async def on_message(self, message: discord.Message) -> None:
@@ -392,10 +466,18 @@ class NeuroBot(discord.Client):
         if self.bridge.channel is not None:
             await self.bridge.on_reaction(payload)
 
+    async def on_voice_state_update(self, member: Any, before: Any, after: Any) -> None:
+        """Someone may move the bot or throw it out of the call: the service must hear about it."""
+        if member.id == self.bridge.bot_user_id and before.channel != after.channel:
+            await asyncio.sleep(VOICE_SETTLE_S)
+            await self.bridge.report_voice(only_changes=True)
+
     async def close(self) -> None:
         if self._service_task is not None:
             self._service_task.cancel()
             await asyncio.gather(self._service_task, return_exceptions=True)
+        if self.bridge.voice.voice_client is not None:
+            await self.bridge.leave_voice()  # before the socket closes
         await self.service.close()
         await super().close()
 

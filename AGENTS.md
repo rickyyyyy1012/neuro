@@ -124,7 +124,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   or keyring `("fish-audio", "api_key")`. TTS telemetry goes to `logs/tts_requests.jsonl` so it does not
   count against the Gemini quota. The orb server writes only the `[orb]` config section (`save_section`).
 - **Service clients**: `/ws?client=terminal|orb|discord|other`; no tag = the orb renderer. Reply `display` is
-  `terminal`, `both` (voice) or `all`. While attached, the service is the only writer of chat history.
+  `terminal`, `both` (voice) or `all`; `speak_to` says who plays the audio (`orb`, `discord`). While attached, the service is the only writer of chat history.
   Tests must never write `memory/service.json`: `--fake` does not, unless `--service-file` is given.
 - **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
 - **Voice (STT)**: `stt/stt_service.py` runs in `stt/.venv` (Python 3.12, RealtimeSTT + faster-whisper,

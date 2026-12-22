@@ -1,4 +1,4 @@
-# Discord text bot
+# Discord bot
 
 Connects one Discord text channel to the companion. The bot is only a client: the brain, history
 and voice live in the companion service, which must be running first.
@@ -49,6 +49,8 @@ and voice live in the companion service, which must be running first.
    active_chat_id = "Companion"
    mirror_terminal = true
    owner_name = "ricky"
+   voice_enabled = true
+   voice_mute_orb = true
    ```
 
 **Use a private channel.** Everyone who can write in it talks to your companion, which uses your
@@ -109,11 +111,50 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 - Emoji in replies are shown but not spoken.
 - `mirror_terminal = false` keeps everything typed in the terminal out of Discord. While it is on,
   terminal messages are posted from **every** chat, not only the Companion one.
-- The orb plays the audio, so replies are only spoken while the orb is open.
+- Replies are spoken by the orb while it is open, or by the bot while it is in a voice call (see Voice).
 - `active_chat_id` is the saved chat that Discord messages go to: a chat id from `/chats`, or
   `"Companion"`.
 - One image per message is sent to the model (png, jpg or webp, up to 5 MB). Other files become
   `[attachment: name]`.
+
+## Voice (Phase 7b)
+
+The bot can join a voice channel and speak Neuro's replies there. It joins deafened and never listens to the
+call. To talk to it, type in Discord, or speak to the orb's microphone while the orb is open.
+
+1. **Install ffmpeg**, then open a new terminal so that it is on `PATH`:
+
+   ```powershell
+   winget install Gyan.FFmpeg
+   ```
+
+   ```powershell
+   ffmpeg -version
+   ```
+
+   The Python side (PyNaCl) comes with `discord_bot/requirements.txt`.
+
+2. **Give the bot Connect and Speak** (and View Channel, if the voice channel is private), either way:
+   - invite it again from **URL Generator** with **Connect** and **Speak** added to the permissions above, or
+   - on the voice channel: **Edit Channel > Permissions**, add the bot, and allow **Connect** and **Speak**.
+
+3. In the companion channel:
+   - `/join <channel>` joins a voice channel.
+   - `/leave` leaves it and clears the mute.
+   - `/vmute` turns the bot's voice off or on. It stays in the call, and while muted the orb speaks instead.
+   - `/vcstatus` shows which channel it is in.
+
+Settings under `[discord]`; restart the service and the bot after a change:
+
+- `voice_enabled = false` refuses `/join`.
+- `voice_mute_orb = true` keeps the orb silent while the bot speaks. With `false` both speak.
+
+Good to know:
+
+- Messages typed in the terminal are spoken by the orb only, never in the call.
+- A new reply cuts off the one that is still playing.
+- With the orb open, its microphone stays on while the bot speaks. **Use headphones**, or Neuro can hear
+  itself through your speakers and answer.
 
 ## Commands
 
@@ -135,3 +176,4 @@ They work only in the companion channel.
 | `cannot open chat_channel_id` | check the id, and that the bot can see the channel |
 | `slash commands not registered` | check `guild_id`, and invite again with `applications.commands` |
 | `companion service not reachable` | start `python -m core.companion_service` first |
+| `ffmpeg not found or not runnable` | install ffmpeg (see Voice), then restart the bot from a new terminal |

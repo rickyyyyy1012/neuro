@@ -474,7 +474,7 @@ class FakeInteraction:
 async def test_registered_commands_answer_in_the_chat_channel_only() -> None:
     bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), FakeService(RESPONSES))  # type: ignore[arg-type]
     commands = {c.name: c for c in bot.tree.get_commands()}
-    assert set(commands) == {"import", "chats", "status"}
+    assert set(commands) == {"import", "chats", "status", "join", "leave", "vmute", "vcstatus"}
     assert bot.intents.message_content and bot.allowed_mentions.everyone is False
 
     here = FakeInteraction()

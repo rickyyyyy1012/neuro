@@ -29,15 +29,18 @@ WS messages, client -> server:
 - ``{"type": "settings_get"}`` / ``{"type": "settings_set", "theme"?, "muted"?}``.
 - ``{"type": "playback_started" | "playback_ended", "id"}`` around TTS playback (echo guard).
 - ``{"type": "active_chat", "chat_id"}`` from the terminal link: the chat voice turns go to.
+- ``{"type": "voice_state", "in_voice", "muted", "channel_id"}`` from the Discord bot: whether it is in a
+  voice call (forgotten when that socket closes).
 
 WS messages, server -> client:
 
 - ``{"type": "reply", "id", "reply", "emotion", "sfx", "mood", "source": "chat",
-  "request_id", "user_text", "has_image", "input_source", "display", "speak", "react"?}`` (broadcast to
+  "request_id", "user_text", "has_image", "input_source", "display", "speak",
+  "speak_to", "react"?}`` (broadcast to
   every client, so the terminal and the orb both see every turn; ``request_id`` echoes the
   sender's, else null; ``react`` is an emoji the Discord bot puts on the user's message)
 - ``{"type": "proactive", "id", "reply", "emotion", "sfx", "mood", "source": "proactive",
-  "input_source", "display", "speak"}`` (broadcast)
+  "input_source", "display", "speak", "speak_to"}`` (broadcast)
 - ``{"type": "voice_transcript", "text", "input_source": "voice"}`` (broadcast before a voice reply)
 - ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?}``
   before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only.
@@ -60,6 +63,9 @@ terminal), ``voice`` (STT), ``screenshot`` (the orb's screenshot button), ``proa
 ``discord`` or ``discord-reaction``; ``display`` is ``terminal`` for terminal-typed turns (the orb shows no bubble),
 ``both`` (terminal + orb) for voice, and ``all`` (terminal + orb + Discord) otherwise; ``speak``
 is true (the orb plays TTS unless muted) except for ``discord-reaction`` and emoji-only replies.
+``speak_to`` lists who plays the audio, ``orb`` and/or ``discord``, and ``speak`` is just whether it is
+non-empty: while the bot is in a call and not muted it speaks everything but terminal-typed turns, and
+the orb stays silent unless ``[discord] voice_mute_orb = false``.
 The Discord bot also mirrors terminal-typed
 turns unless ``[discord] mirror_terminal = false``.
 
@@ -270,9 +276,15 @@ class CompanionService:
         self.screenshot_timeout_s = screenshot_timeout_s
         self._busy = asyncio.Lock()
         self._replies: OrderedDict[str, str] = OrderedDict()
+        self._tts_locks: dict[str, asyncio.Lock] = {}  # replies being synthesized
         self._audio: OrderedDict[str, bytes] = OrderedDict()
         self._sockets: set[web.WebSocketResponse] = set()
         self._kinds: dict[web.WebSocketResponse, str] = {}  # socket -> CLIENT_KINDS entry
+        # Discord voice, as reported by the bot; belongs to the socket that reported it
+        self.bot_in_voice = False
+        self.bot_voice_muted = False
+        self.bot_voice_channel_id: int | None = None
+        self._voice_ws: web.WebSocketResponse | None = None
         self.history = history if history is not None else ChatHistory()  # read-only here
         self._runner: web.AppRunner | None = None
         self._tasks: list[asyncio.Task[Any]] = []
@@ -387,6 +399,7 @@ class CompanionService:
         while len(self._replies) > MAX_REPLIES:
             old, _ = self._replies.popitem(last=False)
             self._audio.pop(old, None)
+            self._tts_locks.pop(old, None)
         return reply_id
 
     def _event(self, result: Any, event_type: str = "reply", input_source: str = "terminal") -> dict[str, Any]:
@@ -401,11 +414,28 @@ class CompanionService:
             "source": result.source,
         }
         event.update(routing(input_source))
-        if not strip_emoji(result.reply):
-            event["speak"] = False  # emoji only: nothing to say aloud
+        # An emoji-only reply has nothing to say aloud.
+        speak = event["speak"] and bool(strip_emoji(result.reply))
+        event["speak_to"] = self._speak_to(speak, event["display"])
+        event["speak"] = bool(event["speak_to"])
         if result.react is not None:
             event["react"] = result.react
         return event
+
+    def _speak_to(self, speak: bool, display: str) -> list[str]:
+        """Who plays this reply's audio: the orb, the Discord bot in its voice call, both, or nobody."""
+        if not speak:
+            return []
+        if display == "terminal" or not self.bot_in_voice or self.bot_voice_muted:
+            return ["orb"]
+        return ["discord"] if self.config.discord.voice_mute_orb else ["orb", "discord"]
+
+    def _set_voice_state(self, ws: web.WebSocketResponse | None, data: dict[str, Any]) -> None:
+        self._voice_ws = ws
+        self.bot_in_voice = data.get("in_voice") is True
+        self.bot_voice_muted = data.get("muted") is True
+        channel_id = data.get("channel_id")
+        self.bot_voice_channel_id = channel_id if self.bot_in_voice and isinstance(channel_id, int) else None
 
     async def _broadcast(self, event: dict[str, Any], *, only: str | None = None) -> None:
         """Send to every client, or just to clients of kind ``only``."""
@@ -519,6 +549,10 @@ class CompanionService:
                     chat_id = data.get("chat_id")
                     self._active_chat_id = str(chat_id) if chat_id else None
                     continue
+                if kind == "voice_state":
+                    if kind_tag == "discord":
+                        self._set_voice_state(ws, data)
+                    continue
                 if kind != "chat":
                     await ws.send_json({"type": "error", "error": "unknown_type"})
                     continue
@@ -535,6 +569,8 @@ class CompanionService:
         finally:
             self._sockets.discard(ws)
             self._kinds.pop(ws, None)
+            if ws is self._voice_ws:
+                self._set_voice_state(None, {})
             if kind_tag == "orb":
                 self._orb_presence_changed()
             if not self._sockets:
@@ -651,6 +687,16 @@ class CompanionService:
         return await self._synthesize_response(request, reply_id, text)
 
     async def _synthesize_response(self, request: web.Request, reply_id: str, text: str) -> web.StreamResponse:
+        # The orb and the Discord bot may ask for the same reply at once: synthesize it only once.
+        lock = self._tts_locks.setdefault(reply_id, asyncio.Lock())
+        try:
+            async with lock:
+                return await self._synthesize_once(request, reply_id, text)
+        finally:
+            if reply_id in self._audio:
+                self._tts_locks.pop(reply_id, None)
+
+    async def _synthesize_once(self, request: web.Request, reply_id: str, text: str) -> web.StreamResponse:
         audio = self._audio.get(reply_id)
         if audio is None:
             task = asyncio.create_task(self.tts.synthesize(text))
@@ -797,7 +843,7 @@ class CompanionService:
 
     async def after_reply(self, event: dict[str, Any]) -> None:
         """A reply was broadcast: if the orb will speak it, go half-duplex (echo guard)."""
-        speaks = bool(event.get("speak")) and not self.config.orb.muted and self._renderer_connected()
+        speaks = "orb" in event["speak_to"] and not self.config.orb.muted and self._renderer_connected()
         if not speaks:
             if self.orb_state in ("hearing", "thinking"):
                 await self.set_orb_state(self._rest_state())

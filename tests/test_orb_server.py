@@ -59,7 +59,7 @@ async def test_chat_round_trip_and_tts() -> None:
             assert ev["type"] == "reply" and ev["reply"] == "you said: hi orb"
             assert set(ev) == {
                 "type", "id", "reply", "emotion", "sfx", "mood", "source", "request_id", "user_text", "has_image",
-                "input_source", "display", "speak",
+                "input_source", "display", "speak", "speak_to",
             }
             assert (ev["input_source"], ev["display"], ev["speak"]) == ("screenshot", "all", True)
             assert ev["request_id"] is None and ev["user_text"] == "hi orb" and ev["has_image"] is True

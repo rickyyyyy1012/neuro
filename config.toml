@@ -50,6 +50,8 @@ chat_channel_id = 0
 active_chat_id = "Companion"
 mirror_terminal = true
 owner_name = "ricky"
+voice_enabled = true
+voice_mute_orb = true
 
 [tts]
 model = "s3-pro-free"

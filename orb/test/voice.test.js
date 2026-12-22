@@ -77,6 +77,41 @@ test("speak false is never spoken; missing display/speak keep the old behaviour"
   assert.deepEqual(Messages.present(reply()), { bubble: "hello", kind: "", pulse: false, speak: true });
 });
 
+test("speak_to decides whether the orb fetches /tts; without it, speak does", async () => {
+  const handlers = {};
+  const fetched = [];
+  const saved = { window: globalThis.window, fetch: globalThis.fetch, warn: console.warn, caf: globalThis.cancelAnimationFrame };
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.window = {
+    OrbUI: { muted: false, setAmp() {} }, OrbMessages: Messages, addEventListener: (type, fn) => (handlers[type] = fn),
+  };
+  globalThis.fetch = async (url) => {
+    fetched.push(url);
+    throw new Error("offline");
+  };
+  console.warn = () => {};
+  try {
+    Audio.init({ base: "http://127.0.0.1:1", token: "t" });
+    const count = async (extra) => {
+      fetched.length = 0;
+      handlers["orb:message"]({ detail: reply(extra) });
+      await new Promise(setImmediate);
+      return fetched.length;
+    };
+    assert.equal(await count({ speak: true, speak_to: ["orb"] }), 1);
+    assert.equal(await count({ speak: true, speak_to: ["orb", "discord"] }), 1);
+    assert.equal(await count({ speak: true, speak_to: ["discord"] }), 0);
+    assert.equal(await count({ speak: false, speak_to: [] }), 0);
+    assert.equal(await count({ speak: true }), 1);
+    assert.equal(await count({ speak: false }), 0);
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.fetch = saved.fetch;
+    globalThis.cancelAnimationFrame = saved.caf;
+    console.warn = saved.warn;
+  }
+});
+
 test("router: terminal-display reply is still dispatched (orb.js decides the bubble)", () => {
   const { deps: d, calls } = deps();
   const m = reply({ display: "terminal" });

@@ -164,6 +164,95 @@ async def test_reaction_turns_are_answered_in_text_only() -> None:
         await server.stop()
 
 
+@pytest.mark.parametrize(("source", "in_voice", "muted", "mute_orb", "speak_to"), [
+    ("discord", False, False, True, ["orb"]),
+    ("discord", True, False, True, ["discord"]),
+    ("voice", True, False, True, ["discord"]),
+    ("discord", True, False, False, ["orb", "discord"]),
+    ("discord", True, True, True, ["orb"]),  # the bot is muted: the orb speaks
+    ("terminal", True, False, True, ["orb"]),
+    ("discord-reaction", True, False, False, []),
+])
+def test_speak_to(source: str, in_voice: bool, muted: bool, mute_orb: bool, speak_to: list[str]) -> None:
+    config = AppConfig()
+    config.discord.voice_mute_orb = mute_orb
+    server = CompanionService(config, FakeBrain(), FakeTTS())
+    server.bot_in_voice, server.bot_voice_muted = in_voice, muted
+    event = server._event(FakeBrain()._result("hi", "chat"), input_source=source)  # noqa: SLF001
+    assert event["speak_to"] == speak_to and event["speak"] is bool(speak_to)
+    assert server._event(FakeBrain()._result("\U0001f44d", "chat"), input_source=source)["speak_to"] == []  # noqa: SLF001
+
+
+async def test_voice_state_belongs_to_the_bots_socket() -> None:
+    server, base = await _start()
+    q = {"token": server.token}
+
+    def state() -> tuple[bool, bool, int | None]:
+        return server.bot_in_voice, server.bot_voice_muted, server.bot_voice_channel_id
+
+    in_call = {"type": "voice_state", "in_voice": True, "muted": True, "channel_id": 77}
+    try:
+        async with aiohttp.ClientSession() as s:
+            bot = {**q, "client": "discord"}
+            async with s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term:
+                await term.send_json(in_call)  # only the bot may say so
+                await term.send_json({"type": "nonsense"})
+                await _events(term, "error")
+                assert state() == (False, False, None)
+            old = await s.ws_connect(f"{base}/ws", params=bot)
+            await old.send_json(in_call)
+            await _until(lambda: state() == (True, True, 77))
+            new = await s.ws_connect(f"{base}/ws", params=bot)
+            await new.send_json({**in_call, "muted": False})
+            await _until(lambda: state() == (True, False, 77))
+            await old.close()  # a stale socket must not wipe what the new one reported
+            await _until(lambda: len(server._sockets) == 1)  # noqa: SLF001
+            assert state() == (True, False, 77)
+            await new.close()
+            await _until(lambda: state() == (False, False, None))
+    finally:
+        await server.stop()
+
+
+async def test_the_mic_stays_open_while_only_discord_speaks() -> None:
+    stt = FakeStt()
+    server, base = await _start(stt=stt)
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as orb, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
+            await server.on_stt_event({"type": "ready"})
+            await disc.send_json({"type": "voice_state", "in_voice": True, "muted": False, "channel_id": 1})
+            await disc.send_json({"type": "chat", "text": "hi"})
+            assert (await _events(orb, "reply"))[-1]["speak_to"] == ["discord"]
+            await _until(lambda: not server._busy.locked())  # noqa: SLF001
+            assert server.orb_state == "listening" and not stt.paused
+    finally:
+        await server.stop()
+
+
+async def test_orb_and_discord_share_one_synthesis() -> None:
+    gate = asyncio.Event()
+    tts = FakeTTS(gate)
+    server = CompanionService(AppConfig(), FakeBrain(), tts)
+    port = await server.start(port=0, background=False)
+    reply_id = server._remember("hello")  # noqa: SLF001
+    try:
+        async with aiohttp.ClientSession() as s:
+            async def fetch() -> bytes:
+                async with s.get(f"http://127.0.0.1:{port}/tts/{reply_id}", params={"token": server.token}) as r:
+                    return await r.read()
+
+            both = [asyncio.create_task(fetch()), asyncio.create_task(fetch())]
+            await tts.started.wait()
+            await asyncio.sleep(0.1)
+            gate.set()
+            assert await asyncio.gather(*both) == [FakeTTS.AUDIO] * 2
+        assert tts.texts == ["hello"] and server._tts_locks == {}  # noqa: SLF001
+    finally:
+        await server.stop()
+
+
 def test_react_and_emoji_only_replies() -> None:
     server = CompanionService(AppConfig(), FakeBrain(), FakeTTS())
     result = FakeBrain()._result("sure \U0001f44d", "chat")  # noqa: SLF001

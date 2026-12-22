@@ -26,6 +26,7 @@ class DiscordConfig:
     active_chat_id: str = "Companion"  # chat id; anything else means the "Companion" chat
     mirror_terminal: bool = True  # post terminal-typed messages and their replies to Discord
     owner_name: str = DEFAULT_OWNER_NAME  # who terminal-typed messages are attributed to
+    voice_enabled: bool = True  # false: /join is refused
 
     def validate(self) -> None:
         missing = [name for name in ("guild_id", "chat_channel_id") if getattr(self, name) <= 0]
@@ -46,6 +47,7 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         active_chat_id=str(raw.get("active_chat_id", "Companion")),
         mirror_terminal=bool(raw.get("mirror_terminal", True)),
         owner_name=str(raw.get("owner_name", "")).strip() or DEFAULT_OWNER_NAME,
+        voice_enabled=bool(raw.get("voice_enabled", True)),
     )
 
 

@@ -82,6 +82,14 @@ class ServiceSection:
 
 
 @dataclass(slots=True)
+class DiscordSection:
+    """Discord voice. The bot's own settings (ids, names) are loaded by ``discord_bot.config``."""
+
+    voice_enabled: bool = True  # false: /join is refused
+    voice_mute_orb: bool = True  # while the bot speaks in a call the orb stays silent; false = both speak
+
+
+@dataclass(slots=True)
 class OrbSection:
     """Orb-only settings, written by the orb's settings panel (never by the TUI's own saves)."""
 
@@ -146,6 +154,7 @@ class AppConfig:
     paths: PathsSection = field(default_factory=PathsSection)
     companion: CompanionSection = field(default_factory=CompanionSection)
     service: ServiceSection = field(default_factory=ServiceSection)
+    discord: DiscordSection = field(default_factory=DiscordSection)
     tts: TTSSection = field(default_factory=TTSSection)
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
@@ -198,6 +207,10 @@ class AppConfig:
                 "port": self.service.port,
                 "persistent": self.service.persistent,
                 "shutdown_on_last_client": self.service.shutdown_on_last_client,
+            },
+            "discord": {
+                "voice_enabled": self.discord.voice_enabled,
+                "voice_mute_orb": self.discord.voice_mute_orb,
             },
             "tts": {
                 "model": self.tts.model,
@@ -258,6 +271,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     paths_raw = raw.get("paths", {})
     companion_raw = raw.get("companion", {})
     service_raw = raw.get("service", {})
+    discord_raw = raw.get("discord", {})
     tts_raw = raw.get("tts", {})
     quota_raw = raw.get("quota", {})
     idle_raw = raw.get("idle", {})
@@ -309,6 +323,10 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
             port=int(service_raw.get("port", 8765)),
             persistent=bool(service_raw.get("persistent", True)),
             shutdown_on_last_client=bool(service_raw.get("shutdown_on_last_client", False)),
+        ),
+        discord=DiscordSection(
+            voice_enabled=bool(discord_raw.get("voice_enabled", True)),
+            voice_mute_orb=bool(discord_raw.get("voice_mute_orb", True)),
         ),
         tts=TTSSection(
             model=str(tts_raw.get("model", "s3-pro-free")),

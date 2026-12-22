@@ -434,5 +434,9 @@ visuals). This belongs with TTS/voice-driven interaction, later.
   has the same ranges for the system voice. A user reaction is a chat turn with source `discord-reaction`
   (`display` all, `speak` false). The brain's `react` field (nullable) becomes a Discord reaction on the user's
   message; the bot remembers the last 20 by request id.
+- **Voice send (Phase 7b):** `discord_bot/voice.py` (`VoiceController`) joins self-deafened and plays `/tts/<id>`
+  through ffmpeg. The bot reports `voice_state`; `CompanionService._speak_to` picks the speaker per reply
+  (`speak_to`: `orb` and/or `discord`). Terminal-typed turns always go to the orb. The echo guard only pauses the
+  mic when the orb itself speaks. Not done: receiving voice (7c).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the
   Manage Webhooks permission, and `Bridge.on_message` / `_reply_to` must recognise our own webhook.

@@ -24,9 +24,11 @@ log = logging.getLogger("discord_bot.service")
 BACKOFF_BASE_S = 1.0
 BACKOFF_MAX_S = 10.0
 REQUEST_TIMEOUT_S = 10.0
+AUDIO_TIMEOUT_S = 45.0  # the service synthesizes on demand, with one retry
 MAX_MSG_BYTES = 16 * 1024 * 1024
 
 OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
+OnConnect = Callable[[], Awaitable[None]]
 
 
 class ServiceUnavailable(ConnectionError):
@@ -72,7 +74,7 @@ class ServiceClient:
             raise ServiceUnavailable(type(exc).__name__) from None
         self._info = info
 
-    async def run(self, on_event: OnEvent) -> None:
+    async def run(self, on_event: OnEvent, on_reconnect: OnConnect | None = None) -> None:
         """Deliver events in order, reconnecting forever. Call ``connect()`` first."""
         attempt = 0
         while True:
@@ -89,6 +91,8 @@ class ServiceClient:
                 log.info("companion service not reachable (%s), retrying", exc)
             else:
                 log.info("reconnected to the companion service")
+                if on_reconnect is not None:
+                    await on_reconnect()
 
     async def _read(self, on_event: OnEvent) -> None:
         assert self._ws is not None
@@ -130,26 +134,42 @@ class ServiceClient:
             payload["image_mime"] = image[1]
         if reply_to is not None:
             payload["reply_to"] = reply_to
+        return request_id if await self._send(payload) else None
+
+    async def send_voice_state(self, in_voice: bool, muted: bool, channel_id: int | None) -> bool:
+        """Tell the service whether the bot is in a call; False if it could not be told."""
+        return await self._send(
+            {"type": "voice_state", "in_voice": in_voice, "muted": muted, "channel_id": channel_id}
+        )
+
+    async def _send(self, payload: dict[str, Any]) -> bool:
         if not self.connected:
-            return None
+            return False
         try:
             await self._ws.send_json(payload)  # type: ignore[union-attr]
         except (ConnectionError, RuntimeError):
-            return None
-        return request_id
+            return False
+        return True
 
     async def get_json(self, path: str) -> Any:
         """GET a service endpoint; None on 404. Raises ``ServiceUnavailable`` on any other failure."""
+        return await self._get(path, REQUEST_TIMEOUT_S, lambda response: response.json())
+
+    async def get_audio(self, reply_id: str) -> bytes | None:
+        """A reply's TTS audio (MP3); None if the service no longer knows the reply."""
+        return await self._get(f"/tts/{reply_id}", AUDIO_TIMEOUT_S, lambda response: response.read())
+
+    async def _get(self, path: str, timeout_s: float, read: Callable[[Any], Awaitable[Any]]) -> Any:
         if self._http is None or self._info is None:
             raise ServiceUnavailable("not connected")
-        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S)
+        timeout = aiohttp.ClientTimeout(total=timeout_s)
         try:
             async with self._http.get(self._info.base_url + path, headers=self._info.auth, timeout=timeout) as r:
                 if r.status == 404:
                     return None
                 if r.status != 200:
                     raise ServiceUnavailable(f"HTTP {r.status}")
-                return await r.json()
+                return await read(r)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
             if isinstance(exc, ServiceUnavailable):
                 raise

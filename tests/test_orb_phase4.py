@@ -111,7 +111,8 @@ async def test_scheduler_fires_proactive_with_distinct_event_shape(tmp_path: Pat
             event = await server.scheduler_tick()
             assert event is not None
             assert set(event) == {
-                "type", "id", "reply", "emotion", "sfx", "mood", "source", "input_source", "display", "speak"
+                "type", "id", "reply", "emotion", "sfx", "mood", "source", "input_source", "display", "speak",
+                "speak_to",
             }
             assert event["type"] == "proactive" and event["source"] == "proactive"
             assert (event["input_source"], event["display"], event["speak"]) == ("proactive", "all", True)
