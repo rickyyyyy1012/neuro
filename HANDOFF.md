@@ -197,7 +197,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
   - The zone label is the OS name, so on Windows "GMT Standard Time", not "Europe/London".
   - The gap is per chat: in a shared channel it counts from her last message to anyone.
   - The two proactive seeds that asked her to comment on the time of day are gone (`core/idle.py`); do not add such seeds back.
-- Phase 13 — ROLEPLAY IN DISCORD THREADS — DONE, not merged, not checked live (branch `feat/discord-13-roleplay-threads`):
+- Phase 13 — ROLEPLAY IN DISCORD THREADS — DONE (merged, not checked live):
   - `/rp start` creates a chat with `mode` + `scenario` in its meta line, and a public thread. `/rp status | list | rename | end`.
     `discord_bot/rp.py` maps thread id -> chat id in `discord_bot/thread_registry.json` (gitignored, read at the start of the bot,
     not in the backups). The bot only picks the chat id; the brain sees from the meta that it is a roleplay.
