@@ -4,7 +4,7 @@ Read this first in a fresh Claude Code session. Do NOT re-read every file —
 use this to orient, then read only files relevant to the next phase.
 
 ## Repo state
-- master: includes Phases 1–7a (Discord text bot merged on top of the STT fixes)
+- master: includes Phases 1–7a.5 (Discord text bot merged on top of the STT fixes)
 - Python tests: 343 passed (`python -m pytest -q`)
 - Node tests: 75 passed (`cd orb && npm test`)
 
@@ -72,11 +72,11 @@ use this to orient, then read only files relevant to the next phase.
   - The service port is `[service] port`. `[companion] port` is still in config.toml but unused.
   - Verified live (2026-12-22): Discord messages get replies, and terminal <-> Discord sync works both ways.
     Not verified: slash commands, and F6 with a real Electron window against the always-on service.
-- Phase 7a.5 — ATTRIBUTION + REPLY CONTEXT — DONE (feat/discord-7a5-attribution):
+- Phase 7a.5 — ATTRIBUTION + REPLY CONTEXT — DONE (merged):
   - Terminal messages are mirrored as `**<owner_name> (terminal)** — text` (`[discord] owner_name`).
   - Discord replies send `reply_to` to the brain, which prefixes the prompt with the quoted message
     (300 characters, cues stripped, not saved to history). The terminal shows the first 60.
-  - Unverified live. Next: 7b/7c = Discord voice.
+  - Verified live (2026-12-22). Next: 7b/7c = Discord voice.
 - No avatar phase. Decision: keep the ball (old Phase 5 VRM is dropped).
 
 ### STT details (from STT branch HANDOFF)
