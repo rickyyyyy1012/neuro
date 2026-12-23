@@ -6,6 +6,10 @@ Layers:
   3. Semantic retrieval: ``memory/vectors.db`` using ``sqlite-vec`` + local MiniLM
      embeddings from ``fastembed`` (ONNX, no torch, zero API calls).
 
+An entry's worth in a search is similarity x importance x freshness (``relevance``). The nightly pass
+(``core/features/consolidation.py``) sets the importance, and marks an entry that another one replaces with
+``superseded_by``: such an entry stays in the database but is not found any more.
+
 Every entry in ``vectors.db`` belongs to one speaker: ``OWNER``, or a guest's Discord user id. The
 recent buffer and the summary are made from the owner's terminal chats only.
 """
@@ -24,8 +28,22 @@ import threading
 from typing import Any
 
 from core.config import AppConfig
+from core.learned import Learned
 
 DEFAULT_EMBEDDING_DIM = 384
+DEFAULT_IMPORTANCE = 1.5  # of 1 to 5
+FRESHNESS_PER_DAY = 0.97
+CANDIDATES_PER_RESULT = 8  # how many of the closest entries are ranked for each one returned
+MAX_KNN = 4096  # sqlite-vec's limit for k
+LEARNING_COLUMNS = {
+    "importance": f"REAL DEFAULT {DEFAULT_IMPORTANCE}",
+    "last_retrieved": "TEXT",
+    "retrieve_count": "INTEGER DEFAULT 0",
+    "superseded_by": "TEXT",  # id of the entry that replaces this one
+    "topics": "TEXT",  # JSON array
+    "category": "TEXT",
+    "consolidated_at": "TEXT",
+}
 OWNER = "owner"  # speaker_id of the owner, wherever they talk from
 
 Embedder = Callable[[str], Sequence[float]]
@@ -90,6 +108,59 @@ def _add_speakers(conn: sqlite3.Connection, backup_path: Path) -> None:
     except BaseException:
         conn.rollback()
         raise
+
+
+def _columns(conn: sqlite3.Connection) -> set[str]:
+    return {str(row[1]) for row in conn.execute("PRAGMA table_info(memory_entries)")}
+
+
+def _add_learning(conn: sqlite3.Connection, backup_path: Path) -> None:
+    """Upgrade a database from before the nightly pass: ``LEARNING_COLUMNS`` and the ``relations`` table.
+
+    Like ``_add_speakers``: a copy first, all or nothing, and an older version of the app can still use the result.
+    """
+    has_relations = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relations'"
+    if LEARNING_COLUMNS.keys() <= _columns(conn) and conn.execute(has_relations).fetchone():
+        return
+    if _entry_count(conn):
+        backup = sqlite3.connect(str(backup_path))
+        try:
+            conn.backup(backup)
+        finally:
+            backup.close()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        before = _entry_count(conn)
+        present = _columns(conn)  # again: the terminal and the service may both get here
+        for name, definition in LEARNING_COLUMNS.items():
+            if name not in present:
+                conn.execute(f"ALTER TABLE memory_entries ADD COLUMN {name} {definition}")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS relations (
+                src_id TEXT, dst_id TEXT, relation TEXT, created_at TEXT, PRIMARY KEY (src_id, dst_id, relation)
+            )
+            """
+        )
+        after = _entry_count(conn)
+        if after != before:
+            raise RuntimeError(f"vectors.db upgrade undone: {before} entries before, {after} after")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def relevance(distance: float, importance: float | None, seen_at: str | None, now: datetime) -> float:
+    """What an entry is worth in a search. ``seen_at`` is when it was last used, or else made."""
+    try:
+        seen = datetime.fromisoformat(str(seen_at))
+        seen = seen if seen.tzinfo is not None else seen.replace(tzinfo=timezone.utc)
+        days = max(0.0, (now - seen).total_seconds() / 86400)
+    except ValueError:
+        days = 0.0
+    weight = DEFAULT_IMPORTANCE if importance is None else float(importance)
+    return max(0.0, 1.0 - distance) * weight * FRESHNESS_PER_DAY**days
 
 
 def _log_embedder(name: str, dim: int) -> None:
@@ -161,6 +232,7 @@ class MemoryStore:
         self.summary_path = self.memory_dir / "summary.md"
         self.vectors_path = self.memory_dir / "vectors.db"
         self.budget_log_path = self.logs_dir / "memory_budget.jsonl"
+        self.learned = Learned(self.memory_dir)
 
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -212,6 +284,7 @@ class MemoryStore:
             """
         )
         _add_speakers(conn, self.vectors_path.with_name(self.vectors_path.name + ".bak"))
+        _add_learning(conn, self.vectors_path.with_name(self.vectors_path.name + ".pre-consolidation.bak"))
         conn.execute(
             f"""
             CREATE VIRTUAL TABLE IF NOT EXISTS memory_vectors USING vec0(
@@ -223,13 +296,21 @@ class MemoryStore:
         conn.commit()
         self._conn = conn
 
+    @property
+    def connection(self) -> sqlite3.Connection | None:
+        """The open database, for the nightly pass. Only for the thread that made this store."""
+        return self._conn
+
     def close(self) -> None:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
 
+    def _now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
     def _now_iso(self) -> str:
-        return datetime.now(timezone.utc).isoformat()
+        return self._now().isoformat()
 
     def _store_entry(self, role: str, content: str, kind: str, speaker_id: str = OWNER) -> int:
         if not self.enabled or self._conn is None:
@@ -276,11 +357,15 @@ class MemoryStore:
         return self._store_entry(role="system", content=content, kind="fact", speaker_id=speaker_id)
 
     def has_fact(self, content: str, speaker_id: str = OWNER) -> bool:
-        """True if this speaker already has a fact with exactly this text (no embedding needed)."""
+        """True if this speaker already has a fact with exactly this text (no embedding needed).
+
+        One that was superseded does not count: what was once out of date can become true again.
+        """
         if not self.enabled or self._conn is None:
             return False
         row = self._conn.execute(
-            "SELECT 1 FROM memory_entries WHERE kind = 'fact' AND content = ? AND speaker_id = ? LIMIT 1",
+            "SELECT 1 FROM memory_entries WHERE kind = 'fact' AND content = ? AND speaker_id = ? "
+            "AND superseded_by IS NULL LIMIT 1",
             (content, speaker_id),
         ).fetchone()
         return row is not None
@@ -324,9 +409,9 @@ class MemoryStore:
     def retrieve(
         self, query: str, top_k: int | None = None, speaker_id: str | None = None
     ) -> list[dict[str, Any]]:
-        """Retrieve the top-k semantically similar entries not already in the recent buffer.
+        """Retrieve the top-k entries for a query, by ``relevance``, that are not already in the recent buffer.
 
-        Only ``speaker_id``'s entries are searched; None searches everyone's.
+        What is returned counts as used now, which keeps it fresh. Only ``speaker_id``'s entries are searched; None searches everyone's.
         """
         if not self.enabled or self._conn is None or not query.strip():
             return []
@@ -343,27 +428,27 @@ class MemoryStore:
             for item in self.read_recent()
             if "id" in item and isinstance(item["id"], int)
         }
-        # Fetch enough candidates to still return up to requested_k after excluding recent turns.
-        fetch_k = min(total, requested_k + len(recent_ids))
+        # Enough candidates to rank, and to still return up to requested_k after excluding recent turns.
+        fetch_k = min(total, requested_k * CANDIDATES_PER_RESULT + len(recent_ids), MAX_KNN)
         embed = self._ensure_embedder()
         qvec = _serialize_vector(embed(query))
 
         # Inside the search, not on its result: k counts only this speaker's entries, so another
         # speaker's closer ones cannot crowd them out.
-        only = "" if speaker_id is None else (
-            "AND v.entry_id IN (SELECT id FROM memory_entries WHERE speaker_id = ?)"
-        )
+        only = "" if speaker_id is None else "AND speaker_id = ?"
         rows = self._conn.execute(
             f"""
-            SELECT e.id, e.ts, e.role, e.kind, e.content, v.distance
+            SELECT e.id, e.ts, e.role, e.kind, e.content, v.distance, e.importance, e.last_retrieved
             FROM memory_vectors v
             JOIN memory_entries e ON e.id = v.entry_id
-            WHERE v.embedding MATCH ? AND k = ? {only}
+            WHERE v.embedding MATCH ? AND k = ?
+              AND v.entry_id IN (SELECT id FROM memory_entries WHERE superseded_by IS NULL {only})
             ORDER BY v.distance
             """,
             (qvec, fetch_k, *([] if speaker_id is None else [speaker_id])),
         ).fetchall()
 
+        now = self._now()
         results: list[dict[str, Any]] = []
         for r in rows:
             entry_id = int(r[0])
@@ -378,11 +463,26 @@ class MemoryStore:
                     "kind": kind,
                     "content": r[4],
                     "distance": float(r[5]),
+                    "score": relevance(float(r[5]), r[6], r[7] or r[1], now),
                 }
             )
-            if len(results) >= requested_k:
-                break
+        results.sort(key=lambda item: item["score"], reverse=True)  # stable: a tie goes to the closer one
+        del results[requested_k:]
+        self._mark_retrieved([item["id"] for item in results], now)
         return results
+
+    def _mark_retrieved(self, ids: Sequence[int], now: datetime) -> None:
+        """One small write per search. It is only statistics, so a locked database must not cost the user the answer."""
+        assert self._conn is not None
+        try:
+            with self._conn:
+                self._conn.executemany(
+                    "UPDATE memory_entries SET retrieve_count = COALESCE(retrieve_count, 0) + 1, last_retrieved = ? "
+                    "WHERE id = ?",
+                    [(now.isoformat(), entry_id) for entry_id in ids],
+                )
+        except sqlite3.OperationalError as exc:
+            print(f"memory warning: could not note what was used ({exc})", file=sys.stderr)
 
     def _log_budget(self, layer_tokens: dict[str, int]) -> None:
         entry = {"ts": self._now_iso(), **layer_tokens}

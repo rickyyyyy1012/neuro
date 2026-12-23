@@ -22,6 +22,7 @@ from typing import Any, Protocol
 from core.config import AppConfig
 from core.emoji import is_emoji
 from core.history import ChatHistory, parse_ts
+from core.learned import Learned
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, roleplay_block
@@ -312,10 +313,30 @@ class CompanionBrain:
         self.memory.add_fact(fact, speaker_id=speaker_id)
 
     def _summary(self, speaker_id: str) -> str:
-        """The rolling summary. It is made from the owner's chats, so a guest gets none."""
-        if speaker_id != OWNER or self.memory is None or not getattr(self.memory, "enabled", False):
+        """The rolling summary of the owner's chats, or for a guest the one of their own."""
+        if self.memory is None or not getattr(self.memory, "enabled", False):
             return ""
-        return self.memory.read_summary()
+        if speaker_id == OWNER:
+            return self.memory.read_summary()
+        learned = self._learned
+        return learned.summary(speaker_id) if learned and self.config.memory.summaries.enabled else ""
+
+    @property
+    def _learned(self) -> Learned | None:
+        """What the nightly pass wrote down, or None without a memory."""
+        return getattr(self.memory, "learned", None) if getattr(self.memory, "enabled", False) else None
+
+    def _learn_from(self, speaker_id: str, text: str, reply: str) -> None:
+        """Notes for later about a turn that was answered. Losing them must not cost the user the reply."""
+        learned = self._learned
+        if learned is None:
+            return
+        try:
+            learned.answered(speaker_id, reply)
+            if speaker_id != OWNER and self.config.memory.summaries.enabled:
+                learned.log_turn(speaker_id, text, reply)
+        except (OSError, ValueError) as exc:
+            print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
     def _load_messages(self, chat_id: str) -> list[dict[str, str]]:
         """Stored messages with their ``ts``, or none (with a warning) if the chat file is missing or unreadable."""
@@ -358,10 +379,15 @@ class CompanionBrain:
         )
         facts = [] if in_roleplay else await self._facts(query, memory_of)
         contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
+        learned = None if in_roleplay else self._learned
+        spoken_to = user_text_to_save is not None  # not a proactive turn
         system = build_system_instruction(
             mood, now, "" if in_roleplay else self._summary(memory_of), max_reply_chars=max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
             last_reply_at=None if in_roleplay else last_reply_at(history_messages),
+            notes=learned.notes() if learned else "",
+            relationship=learned.relationship(memory_of) if learned else "",
+            curiosity=learned.next_question(memory_of) if learned and spoken_to else "",
         )
         if scenario is not None:
             system += "\n\n" + roleplay_block(scenario)
@@ -377,6 +403,8 @@ class CompanionBrain:
             result.new_memory = None
         else:
             await self._store_fact(result.new_memory, memory_of)
+            if user_text_to_save is not None:
+                self._learn_from(memory_of, user_text_to_save, result.reply)
             mood.apply_delta(result.mood_delta)
             mood.save(self.mood_path)
         result.mood = mood.to_dict()

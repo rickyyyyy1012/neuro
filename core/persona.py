@@ -103,8 +103,13 @@ def build_system_instruction(
     max_reply_chars: int = 300,
     speaker: dict[str, Any] | None = None,
     last_reply_at: datetime | None = None,
+    notes: str = "",
+    relationship: str = "",
+    curiosity: str = "",
 ) -> str:
     """Persona + current mood + time + rolling summary (if any) + who is talking (if given).
+
+    ``notes``, ``relationship`` and ``curiosity`` come from ``core.learned``; an empty one is left out.
 
     ``now`` must be timezone-aware local time. ``last_reply_at`` is when this chat's last assistant
     message was stored; None (no such message) leaves the gap line out.
@@ -121,8 +126,14 @@ def build_system_instruction(
     ]
     if summary.strip():
         parts.append(f"[Memory Summary]\n{summary.strip()}")
+    if notes:
+        parts.append(f"[Notes to self]\n{notes}")
     if speaker is not None:
         role = "owner" if speaker["is_owner"] else "guest"
         where = " via Discord" if speaker["id"] is not None else ""
         parts.append(f"You are talking to {speaker['name']} ({role}){where}.")
+    if relationship:
+        parts.append(f"[You and them]\n{relationship}")
+    if curiosity:
+        parts.append(f"You've been curious about: {curiosity}\nAsk only if it comes up naturally; do not force it.")
     return "\n\n".join(parts)
