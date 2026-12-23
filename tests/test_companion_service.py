@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
+import sqlite3
 import subprocess
 import sys
+import tomllib
 from typing import Any
 
 import aiohttp
 import pytest
 
 from core import companion_service as service_module
-from core.companion_service import INPUT_SOURCES, CompanionService, client_kind, ready_line, routing
+from core.brain import CompanionBrain
+from core.companion_service import INPUT_SOURCES, VERSION, CompanionService, client_kind, ready_line, routing
 from core.config import AppConfig, CompanionSection, PathsSection, ServiceSection, load_config, save_config
-from core.history import ChatHistory
+from core.history import DEFAULT_TITLE, ChatHistory
 from core.fakes import FakeBrain, FakeTTS
 from core.service_link import (
     ServiceInfo,
@@ -45,6 +50,14 @@ async def _until(predicate: Any, timeout: float = 3.0) -> None:
             await asyncio.sleep(0.01)
 
     await asyncio.wait_for(loop(), timeout)
+
+
+def ts_keys(interface: str) -> set[str]:
+    """The names in an interface of the desktop app, which has to match what the service sends."""
+    source = (ROOT / "desktop" / "src" / "lib" / "types.ts").read_text(encoding="utf-8")
+    body = re.search(rf"export interface {interface} \{{\n(.*?)\n\}}", source, re.DOTALL)
+    assert body is not None
+    return set(re.findall(r"^  (\w+)\??:", body[1], re.MULTILINE))
 
 
 async def _events(ws: Any, until: str) -> list[dict[str, Any]]:
@@ -264,16 +277,149 @@ async def test_default_status_reads_telemetry_and_mood(tmp_path: Path) -> None:
     )
     cfg = AppConfig(paths=PathsSection(memory_dir=str(tmp_path), requests_log=str(log)))
     cfg.model.default = "m"
-    status = CompanionService(cfg, FakeBrain(), FakeTTS())._default_status()  # noqa: SLF001
+    history = ChatHistory(tmp_path / "history")
+    status = CompanionService(cfg, FakeBrain(), FakeTTS(), history=history)._default_status()  # noqa: SLF001
     assert (status["ok_count"], status["daily_limit"], status["remaining"]) == (1, 500, 499)
     assert status["mood"]["energy"] == 0.9
 
     cfg.model.fallback = "f"
     with log.open("a", encoding="utf-8") as f:
         f.write(log.read_text(encoding="utf-8") * 449)
-    status = CompanionService(cfg, FakeBrain(), FakeTTS())._default_status()  # noqa: SLF001
+    status = CompanionService(cfg, FakeBrain(), FakeTTS(), history=history)._default_status()  # noqa: SLF001
     assert (status["requests"], status["model_limit"], status["model"]) == ({"m": 450, "f": 0}, 500, "f")
     assert (status["ok_count"], status["daily_limit"], status["remaining"]) == (450, 1000, 550)
+    assert (status["requests_today"], status["requests_limit"]) == (450, 1000)
+
+
+def _status_of(tmp_path: Path, **kw: Any) -> tuple[CompanionService, Path]:
+    """A service on an empty folder, and its memory folder, which does not exist yet."""
+    cfg = AppConfig(paths=PathsSection(memory_dir=str(tmp_path / "memory"), requests_log=str(tmp_path / "requests.jsonl")))
+    return CompanionService(cfg, FakeBrain(), FakeTTS(), history=ChatHistory(tmp_path / "history"), **kw), tmp_path / "memory"
+
+
+async def test_status_of_a_new_installation(tmp_path: Path) -> None:
+    server, _ = _status_of(tmp_path, clock=lambda: 1_797_800_000.0)
+    server.config.model.thinking_level = "LOW"
+    base = f"http://127.0.0.1:{await server.start(port=0, background=False)}"
+    q = {"token": server.token}
+
+    async def status() -> dict[str, Any]:
+        async with s.get(f"{base}/status", params=q) as r:
+            assert r.status == 200
+            return await r.json()
+
+    try:
+        async with aiohttp.ClientSession() as s:
+            found = await status()
+            assert set(found) == ts_keys("Status") | {"ok_count", "daily_limit", "remaining"}
+            assert set(found["mood"]) == ts_keys("Mood")
+            assert found["service_up"] is True and found["thinking_level"] == "LOW"
+            assert datetime.fromisoformat(found["service_started_at"]).timestamp() == 1_797_800_000.0
+            assert found["memory"] is None and found["consolidation_last"] is None and found["chats_count"] == 0
+            assert found["active_chat"] == {"chat_id": None, "title": "Companion"}
+            assert (found["bot_connected"], found["bot_in_voice"], found["voice_muted"]) == (False, False, False)
+            assert not list(tmp_path.iterdir())  # asking makes no database, no folder and no chat
+            async with s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as bot:
+                await bot.send_json({"type": "voice_state", "in_voice": True, "muted": True, "channel_id": 1})
+                await _until(lambda: server.bot_in_voice)
+                found = await status()
+                assert (found["bot_connected"], found["bot_in_voice"], found["voice_muted"]) == (True, True, True)
+            await _until(lambda: not server.discord_connected())
+            found = await status()
+            assert (found["bot_connected"], found["bot_in_voice"], found["voice_muted"]) == (False, False, False)
+    finally:
+        await server.stop()
+
+
+def test_the_version_is_that_of_the_project() -> None:
+    assert tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"] == VERSION
+
+
+def test_status_counts_the_facts(tmp_path: Path) -> None:
+    server, memory = _status_of(tmp_path)
+    memory.mkdir()
+
+    def counts() -> dict[str, int] | None:
+        return server._default_status()["memory"]  # noqa: SLF001
+
+    with closing(sqlite3.connect(memory / "vectors.db")) as conn:
+        assert counts() is None  # without a table yet
+        conn.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, kind TEXT, speaker_id TEXT, superseded_by TEXT)")
+        assert counts() == {"facts_total": 0, "facts_owner": 0, "facts_guest": 0}
+        conn.executemany("INSERT INTO memory_entries (kind, speaker_id, superseded_by) VALUES (?, ?, ?)", [
+            ("fact", "owner", None), ("fact", "owner", None), ("fact", "42", None), ("fact", "owner", "manual"),
+            ("fact", "42", "1"), ("turn", "owner", None),
+        ])
+        conn.commit()
+        assert counts() == {"facts_total": 3, "facts_owner": 2, "facts_guest": 1}
+        conn.execute("BEGIN EXCLUSIVE")
+        assert counts() is None  # locked, and the rest of the status is there
+        conn.rollback()
+        server.config.memory.enabled = False
+        assert counts() is None
+        server.config.memory.enabled = True
+        assert counts() is not None
+    (memory / "vectors.db").write_bytes(b"not a database " * 100)
+    assert counts() is None
+
+
+@pytest.mark.parametrize(("state", "last"), [
+    ('{"last_run": "2026-12-22T03:00:00+02:00", "failed_at": null}', "2026-12-22T03:00:00+02:00"),
+    ('{"last_run": null}', None), ('{"last_run": 7}', None), ("{}", None), ("[]", None), ("null", None),
+    ("{", None), ("\xff", None),
+])
+def test_status_knows_the_last_consolidation(tmp_path: Path, state: str, last: str | None) -> None:
+    server, memory = _status_of(tmp_path)
+    memory.mkdir()
+    (memory / "consolidation.json").write_bytes(state.encode("latin-1"))
+    assert server._default_status()["consolidation_last"] == last  # noqa: SLF001
+
+
+def test_status_names_the_active_chat_without_creating_it(tmp_path: Path) -> None:
+    server, _ = _status_of(tmp_path)
+    history = server.history
+    now = [datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)]
+    history._clock = lambda: now[0]  # type: ignore[assignment]  # noqa: SLF001
+    brain = CompanionBrain(server.config, None, history, schema={})  # type: ignore[arg-type]
+
+    def active() -> tuple[str | None, str, int]:
+        status = server._default_status()  # noqa: SLF001
+        return status["active_chat"]["chat_id"], status["active_chat"]["title"], status["chats_count"]
+
+    history.create_roleplay_chat("Companion", "A storm.")  # a title never means a roleplay
+    (history.base_dir / "last.json").write_text("{}", encoding="utf-8")
+    (history.base_dir / "notes.jsonl").write_text("{}", encoding="utf-8")
+    assert active() == (None, "Companion", 1)
+    first, second = history.create_chat("Companion"), history.create_chat("Companion")
+    for chat, minutes in ((first, 5), (second, 6), (first, 7)):  # the most recent one, as for the brain
+        now[0] = datetime(2026, 12, 20, 9, minutes, tzinfo=timezone.utc)
+        history.append(chat, "user", "hi" * minutes)
+        assert active() == (chat, "Companion", 3) and brain.companion_chat_id() == chat
+    history.update_title(first, "Renamed")
+    assert active() == (second, "Companion", 3)
+    history.delete_chat(second)
+    assert active() == (None, "Companion", 2)
+    server.config.discord.active_chat_id = first  # an id
+    assert active() == (first, "Renamed", 2)
+    history._path(first).write_bytes(b"\xff\xfe")  # noqa: SLF001 - damaged
+    assert active() == (first, DEFAULT_TITLE, 2)
+
+
+def test_status_reads_only_the_chats_that_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server, _ = _status_of(tmp_path)
+    history = server.history
+    chats = [history.create_chat(title) for title in ("a", "Companion", "c")]
+    read: list[str] = []
+    get_meta = history.get_meta
+    monkeypatch.setattr(history, "get_meta", lambda chat_id: (read.append(chat_id), get_meta(chat_id))[1])
+    monkeypatch.setattr(history, "get_chat", None)  # reads every message
+    assert server._default_status()["active_chat"]["chat_id"] == chats[1] and sorted(read) == sorted(chats)  # noqa: SLF001
+    read.clear()
+    server._default_status()  # noqa: SLF001
+    assert read == []
+    history.append(chats[2], "user", "hello")
+    read.clear()
+    assert server._default_status()["chats_count"] == 3 and read == [chats[2]]  # noqa: SLF001
 
 
 # ------------------------------------------------------------------ history
@@ -323,7 +469,78 @@ async def test_history_endpoints(tmp_path: Path) -> None:
 async def test_status_reports_the_configured_model(tmp_path: Path) -> None:
     cfg = AppConfig(paths=PathsSection(memory_dir=str(tmp_path), requests_log=str(tmp_path / "r.jsonl")))
     cfg.model.default = "some-model"
-    assert CompanionService(cfg, FakeBrain(), FakeTTS())._default_status()["model"] == "some-model"  # noqa: SLF001
+    server = CompanionService(cfg, FakeBrain(), FakeTTS(), history=ChatHistory(tmp_path / "history"))
+    assert server._default_status()["model"] == "some-model"  # noqa: SLF001
+
+
+async def test_a_new_chat(tmp_path: Path) -> None:
+    history = ChatHistory(tmp_path / "history")
+    server, base = await _start(history=history)
+    headers = {"Authorization": f"Bearer {server.token}"}
+    try:
+        async with aiohttp.ClientSession(headers=headers) as s:
+            async def new(**kw: Any) -> str:
+                """The title of the chat that this request makes."""
+                async with s.post(f"{base}/history/new", **kw) as r:
+                    answer = await r.json()
+                    assert r.status == 200 and set(answer) == {"ok", "chat_id", "title"} and answer["ok"] is True
+                chat = history.get_chat(answer["chat_id"])
+                assert (chat.title, chat.message_count) == (answer["title"], 0)
+                assert history.roleplay_scenario(chat.id) is None
+                return answer["title"]
+
+            assert await new(json={"title": "  Trip\n to   Lisbon "}) == "Trip to Lisbon"
+            assert len(await new(json={"title": "word " * 100})) <= 100
+            assert await new(json={"title": "cut \ud83d"}) == "cut"  # half an emoji
+            for body in ({}, {"title": ""}, {"title": " \n"}, {"title": None}, {"title": 7}, {"title": ["a"]}, [], "x", None):
+                assert await new(json=body) == DEFAULT_TITLE
+            assert await new() == await new(data=b"{") == await new(data=b"\xff") == DEFAULT_TITLE
+            assert await new(data=b"{}", headers={"Content-Type": "application/json; charset=nope"}) == DEFAULT_TITLE
+            assert len(history.list_chats()) == 16 and not (history.base_dir / "last.json").exists()
+        async with aiohttp.ClientSession() as anyone, anyone.post(f"{base}/history/new", json={}) as r:
+            assert r.status == 401
+        assert len(history.list_chats()) == 16
+    finally:
+        await server.stop()
+
+
+class EchoModel:
+    async def generate_json(self, _system: str, contents: list[Any], _schema: Any, *_: Any, **__: Any) -> dict[str, Any]:
+        return {"reply": f"you said: {contents[-1]['parts'][0]['text']}", "mood_delta": {}, "new_memory": None, "react": None}
+
+
+async def test_a_new_chat_is_where_its_messages_go(tmp_path: Path) -> None:
+    """With the real brain, which sends a message for a chat that it does not know to the active one."""
+    history = ChatHistory(tmp_path / "history")
+    companion, open_in_terminal = history.create_chat("Companion"), history.create_chat("At the PC")
+    history.set_last_chat_id(open_in_terminal)
+    brain = CompanionBrain(AppConfig(), EchoModel(), history, mood_path=tmp_path / "mood.json", schema={})
+    server, base = await _start(brain=brain, history=history)
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as ws:
+            async def say(text: str, chat_id: str) -> None:
+                await ws.send_json({"type": "chat", "text": text, "chat_id": chat_id, "request_id": text})
+                event = (await _events(ws, "reply"))[-1]
+                assert (event["reply"], event["chat_id"], event["request_id"]) == (f"you said: {text}", chat_id, text)
+
+            async with s.post(f"{base}/history/new", params=q) as r:
+                new = (await r.json())["chat_id"]
+            assert new not in (companion, open_in_terminal)
+            await say("plan my trip", new)
+            await say("to Lisbon", new)
+            assert [m["content"] for m in history.load_messages(new)] == [
+                "plan my trip", "you said: plan my trip", "to Lisbon", "you said: to Lisbon"]
+            assert history.get_chat(new).title == "plan my trip"  # from its first message
+            async with s.post(f"{base}/history/new", params=q, json={"title": "Mine"}) as r:
+                named = (await r.json())["chat_id"]
+            await say("hello", named)
+            assert history.get_chat(named).title == "Mine" and history.load_messages(companion) == []
+            assert history.last_chat_id() == open_in_terminal  # the terminal opens its own chat again
+            await say("lost", "2020-01-01-0000")
+            assert len(history.load_messages(companion)) == 2
+    finally:
+        await server.stop()
 
 
 # ------------------------------------------------------------ client routing

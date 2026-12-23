@@ -11,16 +11,26 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          ``&client=terminal|discord|other`` tags the client. No tag, or
                                          an unknown one, = ``other``, which behaves like a terminal.
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id, sent while it is made; 404 if unknown.
-- the endpoints of the plug-in features (``core/features/_registry.py``), with the same token.
+- the endpoints of the plug-in features (``core/features/_registry.py``), with the same token. Those of the desktop app:
+  ``GET /settings`` and ``POST /settings``, ``POST /keys`` (``settings_api``), and ``GET /memory/list`` (``memory_list``).
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
 - ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model", "requests", "model_limit"}``.
                                          ``requests`` is today's count of each model, which has a limit of ``model_limit``; the
                                          first three are of all models together. ``model`` is the one that answers now.
+                                         For the desktop app, which asks every 5 seconds, also ``service_up`` (true),
+                                         ``service_started_at``, ``version``, ``thinking_level``, ``requests_today`` and
+                                         ``requests_limit`` (= the first two), ``memory`` ``{"facts_total", "facts_owner",
+                                         "facts_guest"}`` (null: it is off, or cannot be read now), ``consolidation_last``
+                                         (null: never), ``bot_connected``, ``bot_in_voice``, ``voice_muted``, ``active_chat``
+                                         ``{"chat_id", "title"}`` (where turns without a chat go; the id is null until that
+                                         chat exists) and ``chats_count``.
 - ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
 - ``GET  /history/{chat_id}/messages?token=...`` -> ``[{"ts", "role", "content"}]``; 404 if unknown.
 - ``POST /history/append`` ``{"chat_id", "speaker", "turns": [{"role", "content"}]}`` -> ``{"ok", "appended"}``: turns without a
                                          model call (the bot's slash commands). ``chat_id`` may be a title, as in a chat
                                          message, but no chat is created: 400 ``unknown_chat``. 400 ``invalid_turns`` too.
+- ``POST /history/new`` ``{"title"?}``   -> ``{"ok", "chat_id", "title"}``: a new, empty chat. Without a title its first message
+                                         names it. A chat message for an id that does not exist goes to the active chat.
 - ``POST /rp/start``  ``{"scenario", "title"?}`` -> ``{"ok", "chat_id", "title", "scenario"}``: a new roleplay chat.
                                          Without a title the model makes one. 400 for a bad scenario.
 - ``POST /rp/rename`` ``{"chat_id", "new_title"}`` -> ``{"ok"}``; 404 if unknown, 400 without a title.
@@ -107,7 +117,9 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime, timezone
 import hmac
 import json
+import os
 import secrets
+import sqlite3
 import sys
 import time
 import traceback
@@ -125,6 +137,8 @@ from core.features._registry import (
     FeatureContext, Handler, close_features, feature_routes, load_features, tick_features,
 )
 from core.history import (
+    DEFAULT_TITLE,
+    ROLEPLAY_MODE,
     ROLEPLAY_TITLE_MAX_CHARS,
     SCENARIO_MAX_CHARS,
     SCENARIO_PREVIEW_CHARS,
@@ -135,6 +149,7 @@ from core.process_control import stop_on_ctrl_break
 from core.quota import daily_limit, model_now, models, remaining
 from core.telemetry import DailyUsage
 
+VERSION = "0.1.0"  # as in pyproject.toml
 HOST = "127.0.0.1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 MAX_REPLIES = 64
@@ -264,9 +279,17 @@ async def _json_body(request: web.Request) -> dict[str, Any]:
     """The request's JSON object; ``{}`` if it is not one."""
     try:
         data = await request.json()
-    except ValueError:
+    except (ValueError, LookupError, RecursionError):  # LookupError: an unknown charset
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _if_readable(read: Callable[[], Any], otherwise: Any = None) -> Any:
+    """What ``read`` returns, or ``otherwise`` if what it reads is missing, locked or damaged, or a package is not installed."""
+    try:
+        return read()
+    except (ImportError, OSError, ValueError, LookupError, TypeError, sqlite3.Error):
+        return otherwise
 
 
 def _reply_to(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -342,12 +365,14 @@ class CompanionService:
         self.bot_voice_muted = False
         self.bot_voice_channel_id: int | None = None
         self._voice_ws: web.WebSocketResponse | None = None
-        self.history = history if history is not None else ChatHistory()  # only /rp/* writes here
+        self.history = history if history is not None else ChatHistory()  # only /rp/* and /history/new write here
+        self._titles: dict[str, tuple[tuple[int, int], str | None]] = {}  # see _chat_titles
         self._runner: web.AppRunner | None = None
         self._tasks: list[asyncio.Task[Any]] = []
         self.port: int | None = None
         # proactive scheduler: chat is the only sign that the user is there
-        self._last_user_message_at = clock()  # any client's message, but not the /watch timer's
+        self._started_at = clock()
+        self._last_user_message_at = self._started_at  # any client's message, but not the /watch timer's
         self._last_chat_at: float | None = None  # start or end of the last turn, whoever caused it
         self.backup_root = backup_root  # folder holding memory/ and history/; None (tests, --fake) = no backups
         self._backup_retry_at = 0.0
@@ -367,6 +392,7 @@ class CompanionService:
         app.router.add_get("/history/list", self.history_list)
         app.router.add_get("/history/{chat_id}/messages", self.history_messages)
         app.router.add_post("/history/append", self.history_append)
+        app.router.add_post("/history/new", self.history_new)
         app.router.add_post("/rp/start", self.rp_start)
         app.router.add_post("/rp/rename", self.rp_rename)
         app.router.add_get("/rp/meta/{chat_id}", self.rp_meta)
@@ -516,7 +542,12 @@ class CompanionService:
         from core.mood import MoodState
 
         config, used = self.config, self._usage.today()
+        titles = _if_readable(self._chat_titles, {})
+        active = config.discord.active_chat_id
         return {
+            "service_up": True,
+            "service_started_at": datetime.fromtimestamp(self._started_at, timezone.utc).isoformat(),
+            "version": VERSION,
             "ok_count": used.total(),
             "daily_limit": daily_limit(config),
             "remaining": remaining(config, used),
@@ -524,7 +555,58 @@ class CompanionService:
             "model_limit": config.quota.daily_limit,
             "mood": MoodState.load(Path(self.config.paths.memory_dir) / "mood.json").to_dict(),
             "model": model_now(config, used),
+            "thinking_level": config.model.thinking_level,
+            "requests_today": used.total(),
+            "requests_limit": daily_limit(config),
+            "memory": _if_readable(self._fact_counts),
+            "consolidation_last": _if_readable(self._last_consolidation),
+            "bot_connected": self.discord_connected(),
+            "bot_in_voice": self.bot_in_voice,
+            "voice_muted": self.bot_voice_muted,
+            "active_chat": _if_readable(lambda: self._active_chat(titles), {"chat_id": None, "title": active}),
+            "chats_count": len(titles),
         }
+
+    def _fact_counts(self) -> dict[str, int] | None:
+        """How many facts there are. None if the memory is off; an error if ``vectors.db`` is missing, locked or damaged."""
+        from core.features.memory_list import count_facts
+
+        return count_facts(Path(self.config.paths.memory_dir) / "vectors.db") if self.config.memory.enabled else None
+
+    def _last_consolidation(self) -> str | None:
+        state = json.loads((Path(self.config.paths.memory_dir) / "consolidation.json").read_text(encoding="utf-8"))
+        return state["last_run"] if isinstance(state["last_run"], str) else None
+
+    def _chat_titles(self) -> dict[str, str | None]:
+        """The id of every chat -> its title, None for a roleplay.
+
+        ``list_chats`` reads every message of every chat, which is too much for a status. This lists the folder, and reads
+        the first line of what has changed since the last time.
+        """
+        seen: dict[str, tuple[tuple[int, int], str | None]] = {}
+        for file in list(os.scandir(self.history.base_dir)):
+            chat_id, suffix = os.path.splitext(file.name)
+            known = self._titles.get(chat_id)
+            if suffix != ".jsonl" or (known is None and not self.history.exists(chat_id)):  # not the name of a chat
+                continue
+            info = file.stat()
+            stamp = (info.st_mtime_ns, info.st_size)
+            if known is None or known[0] != stamp:
+                meta = self.history.get_meta(chat_id)
+                known = (stamp, None if meta.get("mode") == ROLEPLAY_MODE else str(meta.get("title") or DEFAULT_TITLE))
+            seen[chat_id] = known
+        self._titles = seen
+        return {chat_id: title for chat_id, (_stamp, title) in seen.items()}
+
+    def _active_chat(self, titles: dict[str, str | None]) -> dict[str, str | None]:
+        """The chat that ``CompanionBrain.companion_chat_id`` would choose now, but it is never created here."""
+        wanted = self.config.discord.active_chat_id
+        if self.history.exists(wanted):
+            return {"chat_id": wanted, "title": str(self.history.get_meta(wanted).get("title") or DEFAULT_TITLE)}
+        found = [chat_id for chat_id, title in titles.items() if title == wanted]
+        if len(found) > 1:  # rare, so only then whole chats are read: the most recent one, as in ``ChatHistory.find_titled``
+            found = [max(found, key=lambda chat_id: (self.history.get_chat(chat_id).updated_at, chat_id))]
+        return {"chat_id": found[0] if found else None, "title": wanted}
 
     async def status(self, request: web.Request) -> web.Response:
         if not self._authorized(request):
@@ -579,6 +661,18 @@ class CompanionService:
         if appended is None:
             return web.json_response({"error": "unknown_chat"}, status=400)
         return web.json_response({"ok": True, "appended": appended})
+
+    async def history_new(self, request: web.Request) -> web.Response:
+        """Create an empty chat, for a client that is not at the terminal.
+
+        ``last.json`` stays as it is: it names the chat that is open in the terminal, the one that ``recent.jsonl`` belongs to.
+        """
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        raw = (await _json_body(request)).get("title")
+        text = raw.encode("utf-8", "ignore").decode("utf-8") if isinstance(raw, str) else ""  # half an emoji cannot be saved
+        title = one_line(text, ROLEPLAY_TITLE_MAX_CHARS) or DEFAULT_TITLE  # the limit of /rp/rename
+        return web.json_response({"ok": True, "chat_id": self.history.create_chat(title), "title": title})
 
     async def rp_start(self, request: web.Request) -> web.Response:
         """Create a roleplay chat. Nothing is said in it yet."""
