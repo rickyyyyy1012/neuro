@@ -169,11 +169,9 @@ def decode_audio(data: bytes) -> Any:
 class Whisper:
     """faster-whisper on the CPU. ``load`` and calls are blocking: use a thread. ``unload`` is not."""
 
-    def __init__(self, model_name: str, *, hosted: bool = False) -> None:
+    def __init__(self, model_name: str) -> None:
         self.model_name = model_name
         self.options: dict[str, Any] = {"device": "cpu", "compute_type": "int8"}
-        if hosted:  # a shared fraction of a core; on a PC faster-whisper picks the number of threads
-            self.options["cpu_threads"] = 1
         self._model: Any = None
         self._unloads = 0
 
@@ -234,7 +232,7 @@ class VoiceReceiver:
 
     The Whisper model is in memory only while the bot is in a call and listening.
     What someone says while the bot is speaking, or ``ECHO_TAIL_S`` after, interrupts her once there are ``BARGE_IN_S`` of loud
-    speech, and is then heard from its first word. Less than that is dropped, and so is everything without ``can_interrupt``.
+    speech, and is then heard from its first word. Less than that is dropped, and so is everything with ``barge_in`` off.
     """
 
     def __init__(
@@ -247,7 +245,7 @@ class VoiceReceiver:
     ) -> None:
         self.config = config
         self.on_speech = on_speech
-        self.whisper = Whisper(config.whisper_model, hosted=config.hosted) if transcribe is None else None
+        self.whisper = Whisper(config.whisper_model) if transcribe is None else None
         self.transcribe = transcribe or self.whisper
         self.clock = clock
         self._client: Any | None = None
@@ -335,7 +333,7 @@ class VoiceReceiver:
         if self._client is None:
             return
         speaking = self._bot_is_speaking()
-        if speaking and not self.config.can_interrupt:
+        if speaking and not self.config.barge_in:
             return
         _, segmenter = self._people.get(user_id) or (name, Segmenter())
         self._people[user_id] = (name, segmenter)

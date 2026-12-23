@@ -220,7 +220,6 @@ def test_the_sink_only_decodes_people_neuro_listens_to() -> None:
         sink.write(user, types.SimpleNamespace(packet=packet))
 
     owner_only = DiscordConfig(owner_user_id=OWNER_ID)
-    everyone = DiscordConfig(voice_listen="everyone", voice_wake_word="neuro")
     write(owner_only, _user(OWNER_ID, "ricky"), Packet(1, b"enc:7:x"))
     write(owner_only, None, Packet(1, b"enc:7:x"))  # Discord has not told us the member yet
     write(owner_only, _user(OWNER_ID, "ricky"), Packet(1, b"", lost=True))
@@ -229,11 +228,8 @@ def test_the_sink_only_decodes_people_neuro_listens_to() -> None:
     write(owner_only, _user(GUEST_ID, "Alice"), Packet(2, b"enc:8:x"))
     write(owner_only, None, Packet(99, b"enc:7:x"))  # an unknown stream
     write(owner_only, _user(OWNER_ID, "ricky"), Packet(1, b"junk"))
-    write(everyone, _user(9, "MusicBot", bot=True), Packet(2, b"enc:9:x"))
     write(owner_only, _user(OWNER_ID, "ricky"), None)  # type: ignore[arg-type]  # a bug must not end the listening
     assert heard == []
-    write(everyone, _user(GUEST_ID, "Alice"), Packet(2, b"enc:8:x"))
-    assert heard == [(8, "Alice")]
 
 
 # ----------------------------------------------------------------- gating
@@ -244,9 +240,6 @@ def test_the_sink_only_decodes_people_neuro_listens_to() -> None:
     ("owner", "", 0, "off", False, False),  # nobody is the owner
     ("owner", "computer", OWNER_ID, "owner", False, False),  # the wake word counts for the owner too
     ("owner", "NEURO", OWNER_ID, "owner", True, False),
-    ("everyone", "neuro", 0, "everyone", True, True),
-    ("everyone", "computer", OWNER_ID, "everyone", False, False),
-    ("everyone", "", OWNER_ID, "off", False, False),
     ("off", "neuro", OWNER_ID, "off", False, False),
 ])
 def test_who_may_talk_to_neuro(listen: str, wake: str, owner_id: int, mode: str, owner_ok: bool,
@@ -266,13 +259,14 @@ def test_voice_settings_are_loaded(tmp_path: Path) -> None:
     config = load("")
     assert (config.voice_listen, config.voice_wake_word, config.voice_chat_id) == ("owner", "", "Companion")
     assert config.log_voice_transcripts and config.barge_in and not load("barge_in = false").barge_in
-    config = load('voice_listen = "Everyone"\nvoice_wake_word = " neuro "\nvoice_chat_id = "Calls"\n'
+    config = load('voice_listen = "Off"\nvoice_wake_word = " neuro "\nvoice_chat_id = "Calls"\n'
                   "log_voice_transcripts = false")
     config.validate()
-    assert (config.voice_listen, config.voice_wake_word, config.voice_chat_id) == ("everyone", "neuro", "Calls")
+    assert (config.voice_listen, config.voice_wake_word, config.voice_chat_id) == ("off", "neuro", "Calls")
     assert not config.log_voice_transcripts
-    with pytest.raises(BotConfigError, match="voice_listen must be one of"):
-        load('voice_listen = "friends"').validate()
+    for gone in ("friends", "everyone"):
+        with pytest.raises(BotConfigError, match="voice_listen must be one of: owner, off"):
+            load(f'voice_listen = "{gone}"').validate()
 
 
 # --------------------------------------------------------------- receiver
@@ -356,17 +350,15 @@ async def test_the_times_of_a_turn_are_kept_until_its_answer(rig: Any) -> None:
     assert len(r.transcribed) == 2 and r.receiver.take_turn() is None
 
 
-async def test_people_do_not_mix_and_the_wake_word_decides(rig: Any) -> None:
-    r = rig(voice_listen="everyone", voice_wake_word="neuro")
-    for _ in range(25):  # both talk at once
-        r.hear(FRAME_S)
-        r.hear(FRAME_S, GUEST_ID, "Alice")
+async def test_the_wake_word_decides(rig: Any) -> None:
+    r = rig(voice_wake_word="neuro")
+    r.hear(0.5)
     await r.pause()
-    assert len(r.transcribed) == 2 and r.speech == []  # nobody said it
+    assert len(r.transcribed) == 1 and r.speech == []
     r.says = "Neuro, are you there?"
-    r.hear(0.5, GUEST_ID, "Alice")
+    r.hear(0.5)
     await r.pause()
-    assert r.speech == [(GUEST_ID, "Alice", "Neuro, are you there?")]
+    assert r.speech == [(OWNER_ID, "ricky", "Neuro, are you there?")]
 
 
 async def test_talking_interrupts_and_is_heard_from_the_first_word(rig: Any) -> None:
@@ -409,14 +401,6 @@ async def test_a_sentence_that_goes_on_after_the_bot_is_heard_whole(rig: Any) ->
     r.hear(0.7)
     await r.pause()
     assert len(r.transcribed) == 1 and _seconds(r.transcribed[0]) == pytest.approx(1, abs=0.05)
-
-
-async def test_with_everyone_nobody_interrupts(rig: Any) -> None:
-    r = rig(voice_listen="everyone", voice_wake_word="neuro")
-    r.client.playing = True
-    r.hear(2)
-    await r.pause()
-    assert r.client.playing and r.transcribed == []
 
 
 async def test_without_barge_in_what_it_hears_while_speaking_is_dropped(rig: Any) -> None:
@@ -559,7 +543,7 @@ async def test_the_transcript_can_be_left_out_and_the_chat_can_be_another_one() 
 async def test_only_the_owners_voice_can_trigger_a_screenshot(monkeypatch: pytest.MonkeyPatch) -> None:
     shots: list[int] = []
     monkeypatch.setattr(screen_part, "capture_primary_png", lambda: shots.append(1) or b"\x89PNG")
-    bridge, _channel, service = _bridge(voice_listen="everyone", voice_wake_word="neuro")
+    bridge, _channel, service = _bridge(voice_wake_word="neuro")
     await bridge.on_speech(GUEST_ID, "Alice", "Neuro, look at my screen")
     await bridge.on_speech(OWNER_ID, "ricky", "Neuro, turn it off")
     assert shots == [] and [s["image"] for s in service.sent] == [None, None]

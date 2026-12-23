@@ -44,6 +44,8 @@ There were no phases 12b, 18 and 19 in the documents.
 
 ## Removed, and why
 
+- **Hosted mode** (a Linux host, `start_hosted.sh`) and **listening to everyone in a call**: never used, and the user is the only one who
+  talks to Neuro. The last version with them is `88e69b9`.
 - **Orb** (Electron window, F6, sound effects, `emotion` and `sfx` in the brain's JSON), Phase 10: Discord took over, and the build got lighter.
 - **STT sidecar** (the PC's microphone), Phase 10: speech comes from Discord calls.
 - **Tones** (a voice per mood, `[tts.voices]`), Phase 20: back to one voice for Neuro; the reason was not written down.

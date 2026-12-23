@@ -19,7 +19,7 @@ from core.keys import stored_secret
 
 TOKEN_ENV = "DISCORD_TOKEN"
 KEYRING_SERVICE, KEYRING_USER = "discord", "token"
-LISTEN_MODES = ("owner", "everyone", "off")
+LISTEN_MODES = ("owner", "off")
 WHISPER_MODELS = ("base.en", "tiny.en")
 
 
@@ -41,14 +41,13 @@ class DiscordConfig:
     channels: dict[str, str] = field(default_factory=dict)  # channel id -> chat id or title
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
     voice_listen: str = "owner"  # one of LISTEN_MODES; see ``listen_mode`` for what it comes down to
-    voice_wake_word: str = ""  # speech must contain this; required for "everyone"
-    barge_in: bool = True  # see ``can_interrupt``
+    voice_wake_word: str = ""  # if set, speech must contain this
+    barge_in: bool = True  # talking stops Neuro
     voice_chat_id: str = ""  # "" = active_chat_id
     log_voice_transcripts: bool = True
     whisper_model: str = "base.en"  # one of WHISPER_MODELS
     record_commands: bool = True  # see discord_bot/command_log.py
     record_commands_in_roleplay: bool = False
-    hosted: bool = False  # no screen to look at: /screenshot, /watch and the trigger phrases are off
     watch: WatchSection = field(default_factory=WatchSection)  # the [watch] section
 
     def __post_init__(self) -> None:
@@ -72,8 +71,6 @@ class DiscordConfig:
         """Why the bot listens to nobody in a call, or None if it listens to someone."""
         if self.voice_listen == "owner":
             return None if self.owner_user_id else 'voice_listen = "owner" needs owner_user_id'
-        if self.voice_listen == "everyone":  # without a wake word it would answer every sentence in the call
-            return None if self.voice_wake_word else 'voice_listen = "everyone" needs a voice_wake_word'
         return 'voice_listen = "off"'
 
     @property
@@ -82,12 +79,7 @@ class DiscordConfig:
 
     def hears(self, user_id: int) -> bool:
         """Whether this person's audio is looked at at all."""
-        return self.listen_mode == "everyone" or (self.listen_mode == "owner" and user_id == self.owner_user_id)
-
-    @property
-    def can_interrupt(self) -> bool:
-        """Whether talking stops Neuro. Not with "everyone": people who talk to each other would cut her off all the time."""
-        return self.barge_in and self.listen_mode == "owner"
+        return self.listen_mode == "owner" and user_id == self.owner_user_id
 
     def accepts_speech(self, user_id: int, text: str) -> bool:
         """Whether something said in the call is meant for Neuro."""
@@ -104,8 +96,7 @@ class DiscordConfig:
         if not all(key.isdecimal() and chat for key, chat in self.channels.items()):
             raise BotConfigError('[discord] channels must map channel ids to chat names, like { "123" = "Friends" }')
         if self.voice_listen not in LISTEN_MODES:
-            section = "deployment" if self.hosted else "discord"
-            raise BotConfigError(f"[{section}] voice_listen must be one of: {', '.join(LISTEN_MODES)}")
+            raise BotConfigError(f"[discord] voice_listen must be one of: {', '.join(LISTEN_MODES)}")
         if self.whisper_model not in WHISPER_MODELS:
             raise BotConfigError(f"[discord] whisper_model must be one of: {', '.join(WHISPER_MODELS)}")
 
@@ -138,7 +129,6 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         whisper_model=shared.whisper_model,
         record_commands=shared.record_commands,
         record_commands_in_roleplay=shared.record_commands_in_roleplay,
-        hosted=app_config.deployment.hosted,
         watch=app_config.watch,
     )
 

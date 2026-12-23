@@ -19,7 +19,6 @@ SCREENSHOT_TEXT = "Look at my screen."  # what /screenshot says when no text is 
 SCREENSHOT_FAILED = "I couldn't take a screenshot. The bot's log says why."
 SCREENSHOT_OWNER_ONLY = "Only my owner can show me the screen."
 SCREENSHOT_NO_OWNER = "Screenshots are off until `owner_user_id` is set under [discord] in config.toml."
-NOT_WHEN_HOSTED = "Not available in hosted mode."
 SCREENSHOT_FAILED_NOTE = "[the screenshot could not be taken]"  # goes to the model instead of the image
 
 
@@ -43,18 +42,10 @@ class ScreenTurns:
 
     def _asks_for_screen(self, user_id: int, text: str) -> bool:
         """Whether the owner said one of the ``screen_trigger_phrases``. It is their screen: owner only."""
-        if user_id != self.config.owner_user_id or not self.config.triggers_screenshot(text):
-            return False
-        if self.config.hosted:
-            log.info("no screenshot for a trigger phrase: not available in hosted mode")
-            return False
-        return True
+        return user_id == self.config.owner_user_id and self.config.triggers_screenshot(text)
 
     async def _refuses_screen(self, user: Any, respond: Any) -> bool:
-        """The screen is the owner's: tell anyone else so, and return True. A host has no screen at all."""
-        if self.config.hosted:
-            await respond(NOT_WHEN_HOSTED)
-            return True
+        """The screen is the owner's: tell anyone else so, and return True."""
         if user.id == self.config.owner_user_id:
             return False
         await respond(SCREENSHOT_OWNER_ONLY if self.config.owner_user_id else SCREENSHOT_NO_OWNER)
@@ -86,7 +77,7 @@ class ScreenTurns:
         await respond("Stopped watching." if await self.watch.stop() else "not watching")
 
     async def watch_status_text(self) -> str:
-        return NOT_WHEN_HOSTED if self.config.hosted else self.watch.status_text()
+        return self.watch.status_text()
 
     async def _watch_tick(self, channel: Any, speaker: dict[str, Any]) -> bool:
         image = await take_screenshot()

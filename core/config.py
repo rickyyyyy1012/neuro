@@ -7,7 +7,6 @@ rather than being hardcoded in application logic.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import os
 from pathlib import Path
 import tomllib
 from typing import Any
@@ -20,9 +19,6 @@ DEFAULT_CHAT = "Companion"
 DEFAULT_SCREEN_TRIGGER_PHRASES = (
     "look at my screen", "what's on my screen", "see my screen", "check my screen", "show me my screen",
 )
-HOSTED_ENV = "NEURO_HOSTED"  # 1 or 0; wins over [deployment] mode
-HOSTED_BACKUPS_KEPT = 7
-DEPLOYMENT_MODES = ("local", "hosted")
 
 
 @dataclass(slots=True)
@@ -125,8 +121,8 @@ class DiscordSection:
     owner_user_id: int = 0  # the owner's Discord user id; 0 = nobody on Discord counts as the owner
     channels: dict[str, str] = field(default_factory=dict)  # Discord channel id -> chat id or title
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
-    voice_listen: str = "owner"  # whom the bot listens to in a call: owner | everyone | off
-    voice_wake_word: str = ""  # speech must contain this; required for "everyone"
+    voice_listen: str = "owner"  # whom the bot listens to in a call: owner | off
+    voice_wake_word: str = ""  # if set, speech must contain this
     barge_in: bool = True  # the owner can interrupt Neuro in a call by talking
     voice_chat_id: str = ""  # chat for speech from a call; "" = active_chat_id
     log_voice_transcripts: bool = True  # post what was said in the call to the text channel
@@ -260,22 +256,6 @@ class ConsolidationSection:
 
 
 @dataclass(slots=True)
-class DeploymentSection:
-    """Where the service and the bot run. Edited by hand only, so ``to_dict`` leaves it out.
-
-    ``hosted`` is a headless container (``deploy/hosted.md``): no screenshots, keys from environment variables
-    only, at most ``HOSTED_BACKUPS_KEPT`` backups, never with ``config.toml`` in them.
-    """
-
-    mode: str = "local"  # one of DEPLOYMENT_MODES
-    voice_listen: str = "off"  # hosted: used instead of [discord] voice_listen, because Whisper needs CPU and RAM
-
-    @property
-    def hosted(self) -> bool:
-        return self.mode == "hosted"
-
-
-@dataclass(slots=True)
 class AppConfig:
     app: AppSection = field(default_factory=AppSection)
     model: ModelSection = field(default_factory=ModelSection)
@@ -303,7 +283,6 @@ class AppConfig:
     tts_say: TTSSaySection = field(default_factory=TTSSaySection)
     brief: BriefSection = field(default_factory=BriefSection)
     tools: ToolsSection = field(default_factory=ToolsSection)
-    deployment: DeploymentSection = field(default_factory=DeploymentSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -385,32 +364,10 @@ def _read_toml(path: Path | str) -> dict[str, Any]:
         return tomllib.load(f)
 
 
-def _deployment(raw: dict[str, Any]) -> DeploymentSection:
-    section = raw.get("deployment", {})
-    mode = str(section.get("mode", "local")).strip().lower()
-    if mode not in DEPLOYMENT_MODES:
-        raise ValueError(f"[deployment] mode must be one of: {', '.join(DEPLOYMENT_MODES)}")
-    override = os.environ.get(HOSTED_ENV, "").strip().lower()
-    if override:
-        mode = "local" if override in ("0", "false", "no", "off") else "hosted"
-    return DeploymentSection(mode=mode, voice_listen=str(section.get("voice_listen", "off")).strip().lower())
-
-
-def is_hosted(path: Path | str = DEFAULT_CONFIG_PATH) -> bool:
-    """Hosted mode, for code that has no ``AppConfig`` at hand."""
-    return _deployment(_read_toml(path)).hosted
-
-
 def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     """Load configuration from a TOML file, returning defaults if missing."""
     raw = _read_toml(path)
-    config = _parse(raw) if raw else AppConfig()
-    config.deployment = _deployment(raw)
-    if config.deployment.hosted:
-        config.discord.voice_listen = config.deployment.voice_listen
-        config.backup.keep = min(config.backup.keep, HOSTED_BACKUPS_KEPT)
-        config.backup.include_config = False
-    return config
+    return _parse(raw) if raw else AppConfig()
 
 
 def _parse(raw: dict[str, Any]) -> AppConfig:

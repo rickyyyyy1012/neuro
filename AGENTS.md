@@ -1,7 +1,7 @@
 # AGENTS.md — neuro-chat
 
 Rules for every coding agent in this repository. How the system works, decisions, gotchas and known issues: `HANDOFF.md` (read it
-first in a new session). What happened when: `docs/history.md`. For the user: `discord_bot/README.md`, `deploy/hosted.md`.
+first in a new session). What happened when: `docs/history.md`. For the user: `discord_bot/README.md`.
 
 ## What this is
 
@@ -19,7 +19,7 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 | `providers/` | the model behind `LLMProvider`: Gemini, and a fake one |
 | `ui/`, `app.py` | the terminal chat |
 | `launcher.py`, `neuro_tray.pyw` | start everything, with the terminal or behind a tray icon |
-| `service/`, `deploy/`, `start_hosted.sh` | the service's own venv on the PC; running on a Linux host |
+| `service/` | the service's own venv |
 | `scripts/` | manual checks: `service_check.py` (offline), `live_check.py` (spends one real request) |
 | `tests/` | pytest, offline |
 | `memory/`, `history/`, `backups/`, `logs/`, `.cache/` | runtime data, gitignored |
@@ -43,7 +43,6 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
   | Discord | `DISCORD_TOKEN` | `discord`, `token` |
 
 - `.env*`, `logs/`, `memory/`, `history/`, `backups/` and `discord_bot/thread_registry.json` stay in `.gitignore`.
-- `*.sh` files keep LF line endings.
 
 ## Stack and environments
 
@@ -51,8 +50,7 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
   (`all-MiniLM-L6-v2`, local), discord.py, TOML config (`tomllib`, `tomli-w`), `pytest`. Never add torch or `sentence-transformers`.
 - Three Python environments, on purpose: terminal, tray and tests on 3.15; the service on `service/.venv` (3.12); the bot on
   `discord_bot/.venv` (3.12). Do not merge them.
-- A new import that the service reaches goes into `service/requirements.txt` **and** `requirements-hosted.txt`; one of the bot into
-  `discord_bot/requirements.txt` and `requirements-hosted.txt`. The bot never imports the embedding model, sqlite-vec or google-genai.
+- A new import that the service reaches goes into `service/requirements.txt`; one of the bot into `discord_bot/requirements.txt`. The bot never imports the embedding model, sqlite-vec or google-genai.
 - **Voice pins:** discord.py 2.7.1, davey 0.1.7, discord-ext-voice-recv 0.5.2a179 and faster-whisper 1.2.1 are exact. Never loosen
   them and never patch the libraries: another pair means silent calls, and listening reads discord.py's private DAVE session.
 
@@ -68,7 +66,6 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 - Every real model call is logged to `logs/requests.jsonl` with a `source` of its own. Fish Audio logs to `logs/tts_requests.jsonl`, so
   that it does not count against the Gemini quota. The quota day starts at midnight in Los Angeles.
 - A model call that nobody asked for first checks `QuotaGuard.can_proactive()`.
-- Local behaviour must not depend on hosted mode.
 
 ## Data: who may write what
 

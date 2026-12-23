@@ -231,12 +231,6 @@ async def test_disabled(tmp_path: Path, model: FakeModel) -> None:
     bot.bridge.stop_all_typing()
 
 
-@pytest.mark.parametrize(("listen", "listeners"), [("off", 0), ("owner", 1)])
-def test_hosted_only_if_it_listens_there(tmp_path: Path, listen: str, listeners: int) -> None:
-    bot = _bot(tmp_path, hosted=True, voice_listen=listen)
-    assert len(bot._message_listeners) == len(bot._loops) == listeners
-
-
 @pytest.mark.parametrize("why", ["download", "transcription", "silence"])
 async def test_a_failure_is_said_once_and_the_rest_still_gets_its_turn(
     tmp_path: Path, model: FakeModel, why: str

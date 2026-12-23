@@ -1,8 +1,7 @@
 # Discord bot
 
 Connects Discord text channels to the companion, each with its own chat. The bot is only a client: the brain, history
-and voice live in the companion service, which must be running first. This page is about your own PC; for a Linux host see
-`deploy/hosted.md`.
+and voice live in the companion service, which must be running first.
 
 ## Set up
 
@@ -263,12 +262,10 @@ Settings under `[discord]`; restart the bot after a change:
 
 - `voice_listen`: whom it listens to.
   - `"owner"` (default): only you, so `owner_user_id` must be set. Nobody else's audio is even decoded.
-  - `"everyone"`: anyone, but only sentences with the wake word. Everyone's speech is then transcribed on this PC
-    to look for it, so tell the people in the call. Without a `voice_wake_word` this counts as `"off"`.
   - `"off"`: nobody. The bot joins deafened.
 - `barge_in = true` (default): you can interrupt Neuro. After about 0.4 seconds of talking she stops, and hears your sentence
   from its first word. A cough does not stop her. If she keeps interrupting herself, your speakers are too loud for your
-  microphone: use headphones, or `barge_in = false`, and she hears nothing while she speaks. Only with `voice_listen = "owner"`.
+  microphone: use headphones, or `barge_in = false`, and she hears nothing while she speaks.
 - `voice_wake_word`: if set, a sentence must contain it (upper and lower case do not matter), yours too.
 - `voice_chat_id`: the chat that speech goes to. Transcripts and answers are posted in that chat's channel.
 - `log_voice_transcripts = false` does not post what was said.
@@ -291,8 +288,7 @@ but not posted or logged. If nothing can be made out, the bot says "couldn't hea
 
 Settings under `[voice_notes]`; restart the bot after a change: `enabled = false` turns it off, and larger files than `max_mb = 10`
 are only mentioned to Neuro by name. Of a long recording only the first 5 minutes are heard. The first voice note takes a few
-seconds longer, because the model is loaded; it is freed after 2 minutes without one. On a host this is off unless
-`voice_listen` under `[deployment]` is on.
+seconds longer, because the model is loaded; it is freed after 2 minutes without one.
 
 ## Daily brief
 
