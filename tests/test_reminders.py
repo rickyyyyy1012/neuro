@@ -1,0 +1,341 @@
+"""``/remind``: the store and the bot's part, offline. The clock is a list with the current time in it."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import types
+from typing import Any
+
+import pytest
+
+from core.config import AppConfig, PathsSection, RemindersSection
+from core.features import reminders as core_reminders
+from core.features.reminders import TEXT_MAX_CHARS, ReminderError, ReminderStore, parse_duration
+
+discord = pytest.importorskip("discord")
+
+from discord_bot.bot import NeuroBot  # noqa: E402
+from discord_bot.config import DiscordConfig  # noqa: E402
+from discord_bot.features import reminders as feature  # noqa: E402
+
+CHANNEL_ID, ALICE, BOB = 42, 7, 8
+START = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+MINUTE = timedelta(minutes=1)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = START
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class Channel:
+    def __init__(self, *errors: Exception) -> None:
+        self.errors = list(errors)
+        self.sent: list[tuple[str, Any]] = []
+
+    async def send(self, text: str, *, allowed_mentions: Any = None) -> None:
+        if self.errors:
+            raise self.errors.pop(0)
+        self.sent.append((text, allowed_mentions))
+
+
+class Interaction:
+    def __init__(self, user_id: int = ALICE, channel_id: int = CHANNEL_ID) -> None:
+        self.user, self.channel_id = types.SimpleNamespace(id=user_id), channel_id
+        self.answers: list[str] = []
+        self.response = types.SimpleNamespace(send_message=self._answer, defer=self._defer)
+        self.followup = types.SimpleNamespace(send=self._answer)
+
+    async def _answer(self, text: str, **_kw: Any) -> None:
+        self.answers.append(text)
+
+    async def _defer(self, **_kw: Any) -> None: ...
+
+
+def _http_error(status: int, cls: Any) -> Exception:
+    return cls(types.SimpleNamespace(status=status, reason="nope"), "nope")
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    return tmp_path / "memory" / "reminders.json"
+
+
+def _store(path: Path, clock: Clock, cap: int = 50) -> ReminderStore:
+    return ReminderStore(path, cap, clock=clock, sleep=lambda _s: None)
+
+
+def _bot() -> NeuroBot:
+    return NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), None)  # type: ignore[arg-type]
+
+
+def _reminders(store: ReminderStore, channels: dict[int, Any], fetch_error: Exception | None = None) -> Any:
+    async def fetch_channel(_channel_id: int) -> Any:
+        raise fetch_error or _http_error(404, discord.NotFound)
+
+    return feature.Reminders(types.SimpleNamespace(get_channel=channels.get, fetch_channel=fetch_channel), store)
+
+
+# ------------------------------------------------------------------ durations
+
+
+@pytest.mark.parametrize(("text", "seconds"), [
+    ("10s", 10), ("90s", 90), ("5m", 300), (" 2H ", 7200), ("1d", 86400), ("30d", 30 * 86400), ("720h", 30 * 86400),
+])
+def test_durations(text: str, seconds: int) -> None:
+    assert parse_duration(text) == timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize("text", ["9s", "0m", "31d", "721h", "2592001s", "999999999d"])
+def test_durations_out_of_bounds(text: str) -> None:
+    with pytest.raises(ValueError, match="between 10 seconds and 30 days"):
+        parse_duration(text)
+
+
+@pytest.mark.parametrize("text", ["", "10", "m", "ten m", "-5m", "1.5h", "1h30m", "5 m", "5w", "5m\nx", "٥m", "9" * 5000 + "s"])
+def test_garbage_durations(text: str) -> None:
+    with pytest.raises(ValueError, match="number with s, m, h or d"):
+        parse_duration(text)
+
+
+# ------------------------------------------------------------------ the store
+
+
+def test_reminders_survive_a_restart_and_ids_are_not_reused(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    first = store.add(ALICE, CHANNEL_ID, MINUTE, " tea é ")
+    second = store.add(ALICE, CHANNEL_ID, timedelta(seconds=30), "bus")
+    assert first.text == "tea é" and first.due == START + MINUTE
+    assert json.loads(path.read_text(encoding="utf-8"))["reminders"][0]["due"] == "2026-01-02T03:05:05+00:00"
+
+    again = _store(path, clock)
+    assert again.for_user(ALICE) == [second, first] and again.for_user(BOB) == []
+    assert again.remove(second.id, ALICE)
+    assert _store(path, clock).add(ALICE, CHANNEL_ID, MINUTE, "x").id not in (first.id, second.id)
+
+
+def test_due(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    reminder = store.add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    clock.now += MINUTE - timedelta(seconds=1)
+    assert store.due() == []
+    clock.now += timedelta(seconds=1)
+    assert store.due() == [reminder]
+
+
+def test_cap_is_per_user(path: Path, clock: Clock) -> None:
+    store = _store(path, clock, cap=2)
+    first = store.add(ALICE, CHANNEL_ID, MINUTE, "a")
+    store.add(ALICE, CHANNEL_ID, MINUTE, "b")
+    with pytest.raises(ReminderError, match="already have 2"):
+        store.add(ALICE, CHANNEL_ID, MINUTE, "c")
+    store.add(BOB, CHANNEL_ID, MINUTE, "c")
+    store.remove(first.id, ALICE)
+    store.add(ALICE, CHANNEL_ID, MINUTE, "c")
+
+
+def test_text_limits(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    for text in ("  ", "x" * (TEXT_MAX_CHARS + 1)):
+        with pytest.raises(ReminderError):
+            store.add(ALICE, CHANNEL_ID, MINUTE, text)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("content", [
+    b"{oops", b"", b"\xff\xfe", b"[]", b"null", b'{"next_id": 1}',
+    b'{"next_id": 2, "reminders": [{"id": 1, "user_id": 7, "channel_id": 42, "due": "2026-01-01T00:00:00", "text": "x"}]}',
+])
+def test_a_corrupt_file_is_kept_aside(path: Path, clock: Clock, content: bytes) -> None:
+    path.parent.mkdir()
+    path.write_bytes(content)
+    store = _store(path, clock)
+    assert store.for_user(ALICE) == []
+    store.add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    aside, = path.parent.glob("reminders.corrupt-*.json")
+    assert aside.read_bytes() == content
+    assert len(_store(path, clock).for_user(ALICE)) == 1
+
+
+def _failing_replace(monkeypatch: pytest.MonkeyPatch, failures: int) -> None:
+    left, real = [failures], os.replace
+
+    def replace(source: Any, target: Any) -> None:
+        if left[0]:
+            left[0] -= 1
+            raise PermissionError("in use")
+        real(source, target)
+
+    monkeypatch.setattr(core_reminders.os, "replace", replace)
+
+
+def test_a_file_in_use_is_tried_again(path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store(path, clock)
+    _failing_replace(monkeypatch, core_reminders.FILE_ATTEMPTS - 1)
+    store.add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    assert len(_store(path, clock).for_user(ALICE)) == 1
+
+
+def test_a_reminder_that_cannot_be_saved_is_not_pending(
+    path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(path, clock)
+    _failing_replace(monkeypatch, core_reminders.FILE_ATTEMPTS)
+    with pytest.raises(OSError):
+        store.add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    assert store.for_user(ALICE) == []
+
+
+# ------------------------------------------------------------------ posting
+
+
+async def test_due_reminders_are_posted_once_and_ping_only_their_user(path: Path, clock: Clock) -> None:
+    store, channel = _store(path, clock), Channel()
+    reminders = _reminders(store, {CHANNEL_ID: channel})
+    store.add(ALICE, CHANNEL_ID, MINUTE, "tea @everyone <@8> <@&9>")
+    await reminders.check()
+    assert channel.sent == []
+    clock.now += MINUTE
+    await reminders.check()
+    await reminders.check()
+    (text, mentions), = channel.sent
+    assert text == "⏰ <@7> reminder: tea @everyone <@8> <@&9>"
+    # as discord.py sends it: merged into the bot's own default
+    assert _bot().allowed_mentions.merge(mentions).to_dict() == {"parse": [], "users": [ALICE]}
+    assert _store(path, clock).for_user(ALICE) == []
+
+
+async def test_an_overdue_reminder_fires_after_a_restart(path: Path, clock: Clock) -> None:
+    _store(path, clock).add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    clock.now += timedelta(days=2)
+    channel = Channel()
+    await _reminders(_store(path, clock), {CHANNEL_ID: channel}).check()
+    assert len(channel.sent) == 1
+
+
+async def test_a_temporary_failure_is_retried_and_does_not_stop_the_others(
+    path: Path, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    store, other = _store(path, clock), Channel()
+    flaky = Channel(_http_error(503, discord.DiscordServerError), OSError("no network"))
+    reminders = _reminders(store, {CHANNEL_ID: flaky, 43: other})
+    store.add(ALICE, CHANNEL_ID, MINUTE, "secret tea")
+    store.add(BOB, 43, MINUTE, "bus")
+    clock.now += MINUTE
+    await reminders.check()
+    assert flaky.sent == [] and len(other.sent) == 1 and len(store.for_user(ALICE)) == 1
+    await reminders.check()
+    assert flaky.sent == []
+    await reminders.check()
+    assert len(flaky.sent) == 1 and len(other.sent) == 1 and store.for_user(ALICE) == []
+    assert "not posted (DiscordServerError)" in caplog.text and "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("error", [_http_error(404, discord.NotFound), _http_error(403, discord.Forbidden)])
+@pytest.mark.parametrize("cached", [True, False])
+async def test_an_unreachable_channel_drops_the_reminder(
+    path: Path, clock: Clock, caplog: pytest.LogCaptureFixture, error: Exception, cached: bool
+) -> None:
+    store = _store(path, clock)
+    store.add(ALICE, CHANNEL_ID, MINUTE, "secret tea")
+    clock.now += MINUTE
+    await _reminders(store, {CHANNEL_ID: Channel(error)} if cached else {}, error).check()
+    assert _store(path, clock).for_user(ALICE) == []
+    assert "dropped" in caplog.text and "secret" not in caplog.text
+
+
+async def test_a_posted_reminder_is_not_repeated_when_the_file_cannot_be_written(
+    path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, channel = _store(path, clock), Channel()
+    reminders = _reminders(store, {CHANNEL_ID: channel})
+    store.add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    clock.now += MINUTE
+    _failing_replace(monkeypatch, core_reminders.FILE_ATTEMPTS)
+    await reminders.check()
+    assert len(_store(path, clock).for_user(ALICE)) == 1  # still in the file
+    await reminders.check()
+    assert len(channel.sent) == 1 and _store(path, clock).for_user(ALICE) == []
+
+
+async def test_the_loop_checks_at_once_and_then_every_20_seconds(path: Path, clock: Clock) -> None:
+    store, channel, slept = _store(path, clock), Channel(), []
+    reminders = _reminders(store, {CHANNEL_ID: channel})
+    store.add(ALICE, CHANNEL_ID, timedelta(seconds=30), "tea")
+
+    async def sleep(seconds: float) -> None:
+        slept.append((seconds, len(channel.sent)))
+        clock.now += timedelta(seconds=seconds)
+        if len(slept) == 3:
+            raise asyncio.CancelledError
+
+    reminders._sleep = sleep  # noqa: SLF001
+    with pytest.raises(asyncio.CancelledError):
+        await reminders.run()
+    assert slept == [(20.0, 0), (20.0, 0), (20.0, 1)]
+
+
+# ------------------------------------------------------------------ commands
+
+
+async def test_commands(tmp_path: Path) -> None:
+    bot = _bot()
+    config = AppConfig(paths=PathsSection(memory_dir=str(tmp_path)), reminders=RemindersSection(max_per_user=1))
+    feature.setup(bot, lambda: config)
+    commands = {c.name: c for c in bot.tree.get_commands()}
+    remind = commands["remind"].get_command("in")  # type: ignore[union-attr]
+    assert len(bot._loops) == 1  # noqa: SLF001
+
+    async def call(command: Any, *args: Any, user: int = ALICE, channel: int = CHANNEL_ID) -> str:
+        interaction = Interaction(user, channel)
+        await command.callback(interaction, *args)
+        answer, = interaction.answers
+        return answer
+
+    assert await call(remind, "10m", "tea", channel=43) == "Use this in the companion channel."
+    assert "number with s, m, h or d" in await call(remind, "soon", "tea")
+    assert (await call(remind, "10m", "tea")).startswith("Reminder `1` is set for <t:")
+    assert "already have 1" in await call(remind, "10m", "more tea")
+    listed = await call(commands["reminders"])
+    assert listed.startswith("`1` <t:") and ":R>" in listed and listed.endswith(": tea")
+    assert await call(commands["reminders"], user=BOB) == "You have no reminders."
+
+    assert "You have no reminder `1`" in await call(commands["unremind"], 1, user=BOB)
+    assert await call(commands["reminders"]) == listed
+    assert "cancelled" in await call(commands["unremind"], 1)
+    assert "You have no reminder `1`" in await call(commands["unremind"], 1)
+
+
+async def test_a_reminder_that_cannot_be_saved_is_said(
+    path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reminders, answers = _reminders(_store(path, clock), {}), []
+
+    async def respond(text: str) -> None:
+        answers.append(text)
+
+    _failing_replace(monkeypatch, core_reminders.FILE_ATTEMPTS)
+    await reminders.add(ALICE, CHANNEL_ID, "10m", "tea", respond)
+    assert "couldn't save" in answers[0]
+
+
+def test_messages_fit_in_2000_characters(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    for _ in range(50):
+        store.add(ALICE, CHANNEL_ID, MINUTE, "x" * TEXT_MAX_CHARS)
+    text = feature.list_text(store.for_user(ALICE))
+    shown = text.count("\n")
+    assert len(text) <= 2000 and text.endswith(f"... and {50 - shown} more")
+    assert len(f"⏰ <@{10**19}> reminder: ") + TEXT_MAX_CHARS <= 2000

@@ -17,6 +17,8 @@ Each chat file starts with a metadata line, followed by one message per line::
 empty chat) and ``message_count`` is derived by scanning the file, so appending
 never rewrites existing lines. Renaming rewrites the file's first line.
 
+A reply that Neuro gave as one of a roleplay's characters also has ``"as": "<name>"``.
+
 A roleplay chat has two more metadata fields, ``"mode": "roleplay"`` and ``"scenario": "..."``; a chat
 without ``mode`` is a normal one.
 """
@@ -167,14 +169,16 @@ class ChatHistory:
                 n += 1
                 chat_id = f"{base}-{n}"
 
-    def append(self, chat_id: str, role: str, content: str) -> None:
-        """Append one message. The first user message auto-titles a "New chat"."""
+    def append(self, chat_id: str, role: str, content: str, character: str | None = None) -> None:
+        """Append one message. The first user message auto-titles a "New chat". ``character``: see ``core.features.cast``."""
         if role not in ("user", "assistant"):
             raise ValueError(f"role must be 'user' or 'assistant', got {role!r}")
         path = self._path(chat_id)
         if not path.exists():
             raise FileNotFoundError(chat_id)
         entry = {"ts": self._now().isoformat(), "role": role, "content": content}
+        if character:
+            entry["as"] = character
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         if role == "user" and self.get_meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
@@ -189,9 +193,10 @@ class ChatHistory:
         ]
 
     def load_entries(self, chat_id: str) -> list[dict[str, str]]:
-        """Like ``load_messages`` but with each message's stored ``ts``."""
+        """Like ``load_messages`` but with each message's stored ``ts``, and ``as`` if it has one."""
         return [
-            {"ts": str(item.get("ts", "")), "role": str(item["role"]), "content": str(item.get("content", ""))}
+            {"ts": str(item.get("ts", "")), "role": str(item["role"]), "content": str(item.get("content", "")),
+             **({"as": str(item["as"])} if item.get("as") else {})}
             for item in self._read_lines(chat_id)
             if item.get("type") != "meta" and item.get("role") in ("user", "assistant")
         ]

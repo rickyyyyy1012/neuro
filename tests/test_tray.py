@@ -207,6 +207,21 @@ def test_open_discord(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert discord_url(DiscordConfig()) is None
 
 
+def test_open_brain(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(neuro_tray.webbrowser, "open", opened.append)
+    tray, icon = _tray(tmp_path)
+    write_service_file(tmp_path / "memory" / "service.json", 8765, "secret")
+    tray.open_brain()  # the file was left behind by a service that was killed
+    assert opened == [] and "not running" in icon.notes[0]
+    world.answers = {HEALTH: {"ok": True}}
+    tray.open_brain()
+    assert opened == ["http://127.0.0.1:8765/brain?token=secret"] and len(icon.notes) == 1
+    tray.config.brain_ui.enabled = False
+    tray.open_brain()
+    assert len(opened) == 1 and "[brain_ui]" in icon.notes[1]
+
+
 def test_status(world: World, tmp_path: Path) -> None:
     tray, _icon = _tray(tmp_path)
     assert tray.status_text() == "Service: not running\nDiscord bot: not running"
@@ -236,7 +251,7 @@ def test_the_icon_and_its_menu(world: World, tmp_path: Path, monkeypatch: pytest
     tray, _ = _tray(tmp_path)
     tray.run()
     icon, = built
-    assert list(icon.menu) == ["Open Discord", "Status", "Restart Bot", "Quit Neuro"]
+    assert list(icon.menu) == ["Open Discord", "Open Brain", "Status", "Restart Bot", "Quit Neuro"]
     assert icon.image.size == (64, 64) and icon.visible
     icon.menu["Quit Neuro"](icon, None)
     deadline = time.monotonic() + 5

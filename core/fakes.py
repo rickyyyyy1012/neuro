@@ -63,9 +63,11 @@ class FakeTTS:
         self.started = asyncio.Event()
         self.cancelled = False
         self.texts: list[str] = []
+        self.voices: list[str | None] = []  # voice_id per text
 
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(self, text: str, voice_id: str | None = None) -> bytes:
         self.texts.append(text)
+        self.voices.append(voice_id)
         self.started.set()
         try:
             if self.gate is not None:

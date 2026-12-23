@@ -186,7 +186,9 @@ def _old_database(tmp_path: Path) -> list[tuple[object, ...]]:
     store.add_fact("The user's name is Ricardo.")
     store.add_fact("The user writes Python.")
     assert store._conn is not None  # noqa: SLF001
-    store._conn.execute("ALTER TABLE memory_entries DROP COLUMN speaker_id")  # noqa: SLF001
+    for column in ("speaker_id", *memory_module.LEARNING_COLUMNS):
+        store._conn.execute(f"ALTER TABLE memory_entries DROP COLUMN {column}")  # noqa: SLF001
+    store._conn.execute("DROP TABLE relations")  # noqa: SLF001
     store._conn.commit()  # noqa: SLF001
     rows = store._conn.execute("SELECT * FROM memory_entries").fetchall()  # noqa: SLF001
     store.close()
@@ -201,7 +203,7 @@ def test_an_old_database_is_upgraded_once_without_losing_rows(tmp_path: Path) ->
 
     store = _store(tmp_path)
     assert store._conn is not None  # noqa: SLF001
-    upgraded = store._conn.execute("SELECT * FROM memory_entries").fetchall()  # noqa: SLF001
+    upgraded = store._conn.execute("SELECT id, ts, role, kind, content, speaker_id FROM memory_entries").fetchall()  # noqa: SLF001
     assert upgraded == [(*row, "owner") for row in rows] and store.vector_count() == 3
     assert store.retrieve("name?", 1, speaker_id="owner")[0]["content"] == "The user's name is Ricardo."
     assert store.retrieve("name?", 1, speaker_id="987") == []

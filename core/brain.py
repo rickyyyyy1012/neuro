@@ -21,7 +21,9 @@ from typing import Any, Protocol
 
 from core.config import AppConfig
 from core.emoji import is_emoji
+from core.features.cast import parse_cast, split_speaker
 from core.history import ChatHistory, parse_ts
+from core.learned import Learned
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, roleplay_block
@@ -37,6 +39,7 @@ REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
 TITLE_PROMPT = (
     "Give this roleplay scenario a short title of 3-6 words. Return ONLY the title, no quotes, no trailing punctuation."
 )
+TONES = ("neutral", "cheerful", "angry", "whisper", "sleepy")  # keys of [tts.voices]
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -64,6 +67,8 @@ class BrainResult:
     source: str = "chat"
     mood: dict[str, Any] = field(default_factory=dict)
     react: str | None = None  # emoji to put on the user's message (Discord only)
+    voice_id: str | None = None  # of the roleplay character who says it; wins over the tone
+    tone: str | None = None  # one of TONES: which of the [tts.voices] says it; None = the usual voice
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -94,9 +99,12 @@ def build_schema() -> Any:
             "react": types.Schema(
                 type=T.STRING, nullable=True, description="One emoji to react with. Usually null."
             ),
+            "tone": types.Schema(
+                type=T.STRING, nullable=True, enum=list(TONES), description="How it sounds. Usually neutral."
+            ),
         },
         required=["reply", "mood_delta", "new_memory", "react"],
-        property_ordering=["reply", "mood_delta", "new_memory", "react"],
+        property_ordering=["reply", "mood_delta", "new_memory", "react", "tone"],
     )
 
 
@@ -160,6 +168,8 @@ def build_contents(
         text = _strip_cues(str(msg.get("content", "")))
         if not text:
             continue
+        if msg.get("as"):
+            text = f"[as: {msg['as']}] {text}"
         role = "model" if msg.get("role") == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": text}]})
     if reply_to is not None:
@@ -199,6 +209,7 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     - ``reply``: whitespace-collapsed, must be non-empty, truncated to ``max_reply_chars``.
     - ``mood_delta``: ``energy``/``mischief`` each clamped to +/-0.2 (missing/invalid -> 0).
     - ``new_memory``: trimmed string, or None if absent/empty.
+    - ``tone``: one of ``TONES``, else None.
     - ``react``: an emoji of at most ``MAX_REACT_CHARS``; anything else (text, a shortcode, too long) -> None.
     """
     if not isinstance(raw, dict):
@@ -225,8 +236,12 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     if len(react) > MAX_REACT_CHARS or not is_emoji(react):
         react = None
 
+    tone = raw.get("tone")
+    tone = tone.strip().lower() if isinstance(tone, str) else None
+
     return BrainResult(
         reply=reply, mood_delta=mood_delta, new_memory=new_memory, source=source, react=react,
+        tone=tone if tone in TONES else None,
     )
 
 
@@ -312,10 +327,30 @@ class CompanionBrain:
         self.memory.add_fact(fact, speaker_id=speaker_id)
 
     def _summary(self, speaker_id: str) -> str:
-        """The rolling summary. It is made from the owner's chats, so a guest gets none."""
-        if speaker_id != OWNER or self.memory is None or not getattr(self.memory, "enabled", False):
+        """The rolling summary of the owner's chats, or for a guest the one of their own."""
+        if self.memory is None or not getattr(self.memory, "enabled", False):
             return ""
-        return self.memory.read_summary()
+        if speaker_id == OWNER:
+            return self.memory.read_summary()
+        learned = self._learned
+        return learned.summary(speaker_id) if learned and self.config.memory.summaries.enabled else ""
+
+    @property
+    def _learned(self) -> Learned | None:
+        """What the nightly pass wrote down, or None without a memory."""
+        return getattr(self.memory, "learned", None) if getattr(self.memory, "enabled", False) else None
+
+    def _learn_from(self, speaker_id: str, text: str, reply: str) -> None:
+        """Notes for later about a turn that was answered. Losing them must not cost the user the reply."""
+        learned = self._learned
+        if learned is None:
+            return
+        try:
+            learned.answered(speaker_id, reply)
+            if speaker_id != OWNER and self.config.memory.summaries.enabled:
+                learned.log_turn(speaker_id, text, reply)
+        except (OSError, ValueError) as exc:
+            print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
     def _load_messages(self, chat_id: str) -> list[dict[str, str]]:
         """Stored messages with their ``ts``, or none (with a warning) if the chat file is missing or unreadable."""
@@ -325,10 +360,10 @@ class CompanionBrain:
             print(f"brain warning: could not read chat history ({type(exc).__name__})", file=sys.stderr)
             return []
 
-    def _save_message(self, chat_id: str, role: str, content: str) -> None:
+    def _save_message(self, chat_id: str, role: str, content: str, character: str | None = None) -> None:
         """Append to history; a missing or corrupt chat file must not cost the user the reply."""
         try:
-            self.history.append(chat_id, role, content)
+            self.history.append(chat_id, role, content, character)
         except (FileNotFoundError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
 
@@ -358,25 +393,37 @@ class CompanionBrain:
         )
         facts = [] if in_roleplay else await self._facts(query, memory_of)
         contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
+        learned = None if in_roleplay else self._learned
+        spoken_to = user_text_to_save is not None  # not a proactive turn
         system = build_system_instruction(
             mood, now, "" if in_roleplay else self._summary(memory_of), max_reply_chars=max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
             last_reply_at=None if in_roleplay else last_reply_at(history_messages),
+            notes=learned.notes() if learned else "",
+            relationship=learned.relationship(memory_of) if learned else "",
+            curiosity=learned.next_question(memory_of) if learned and spoken_to else "",
         )
+        cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
         if scenario is not None:
-            system += "\n\n" + roleplay_block(scenario)
+            system += "\n\n" + roleplay_block(scenario, cast)
 
         raw = await self.model.generate_json(system, contents, self.schema, source=source)
         result = parse_and_validate(raw, max_reply_chars, source=source)
+        character = None
+        if cast:
+            character, result.reply = split_speaker(result.reply, cast)
+            result.voice_id = character.voice_id or None if character else None
         result.reply = enforce_cues(result.reply, history_messages)
 
         if user_text_to_save is not None:
             self._save_message(chat_id, "user", user_text_to_save)
-        self._save_message(chat_id, "assistant", result.reply)
+        self._save_message(chat_id, "assistant", result.reply, character.name if character else None)
         if in_roleplay:  # what happens in a scene is not true of the user, nor of Neuro's day
             result.new_memory = None
         else:
             await self._store_fact(result.new_memory, memory_of)
+            if user_text_to_save is not None:
+                self._learn_from(memory_of, user_text_to_save, result.reply)
             mood.apply_delta(result.mood_delta)
             mood.save(self.mood_path)
         result.mood = mood.to_dict()

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 import logging
 from pathlib import Path
 import re
@@ -29,6 +30,7 @@ from core.config import DEFAULT_CONFIG_PATH, load_config
 from core.history import ROLEPLAY_TITLE_MAX_CHARS, SCENARIO_MAX_CHARS, SCENARIO_PREVIEW_CHARS, one_line
 from core.process_control import BOT_LOCK_NAME, claim_single_instance, pid_file, stop_on_ctrl_break
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token
+from discord_bot.features._registry import setup_features
 from discord_bot.rp import REGISTRY_PATH, Entry, ThreadRegistry
 from discord_bot.screen import ScreenCaptureError, capture_primary_png
 from discord_bot.service_client import ServiceClient, ServiceUnavailable
@@ -709,8 +711,21 @@ class NeuroBot(discord.Client):
         self._started = False
         self._service_task: asyncio.Task[None] | None = None
         self._sync_task: asyncio.Task[None] | None = None
+        self._loops: list[Callable[[], Awaitable[None]]] = []  # of the features
+        self._loop_tasks: list[asyncio.Task[None]] = []
         self.tree = app_commands.CommandTree(self)
         self._add_commands()
+
+    def add_loop(self, run: Callable[[], Awaitable[None]]) -> None:
+        """Run this while the bot is connected (for ``discord_bot/features``). Call it before the bot starts."""
+        self._loops.append(run)
+
+    @staticmethod
+    async def _run_loop(run: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await run()
+        except Exception as exc:  # noqa: BLE001 - a feature must not take the bot down, nor end unnoticed
+            log.error("a feature loop has ended (%s)", type(exc).__name__)
 
     def _add_commands(self) -> None:
         @self.tree.command(name="import", description="Replay a chat from history into a new thread")
@@ -894,6 +909,7 @@ class NeuroBot(discord.Client):
             self.service.run(self.bridge.on_event, self.bridge.report_voice, self.bridge.stop_all_typing)
         )
         self.bridge.follow.start()
+        self._loop_tasks = [asyncio.create_task(self._run_loop(run)) for run in self._loops]
         log.info("bridging the companion service and #%s, plus %d more channel(s)", channel, len(self.bridge.channels))
 
     async def _other_channels(self) -> dict[int, Any]:
@@ -942,7 +958,7 @@ class NeuroBot(discord.Client):
     async def close(self) -> None:
         await self.bridge.follow.stop()
         await self.bridge.watch.stop()
-        for task in (self._sync_task, self._service_task):
+        for task in (self._sync_task, self._service_task, *self._loop_tasks):
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -969,7 +985,9 @@ async def run(config_path: str = str(DEFAULT_CONFIG_PATH)) -> int:
         log.warning("owner_user_id is not set under [discord]: everyone is a guest, and screenshots are off")
     if config.hosted and config.voice_enabled and shutil.which("ffmpeg") is None:
         log.warning("ffmpeg not found: voice send will join silently — install ffmpeg (see deploy/hosted.md)")
-    bot = NeuroBot(config, ServiceClient(load_config(config_path)), ThreadRegistry(REGISTRY_PATH))
+    app_config = load_config(config_path)
+    bot = NeuroBot(config, ServiceClient(app_config), ThreadRegistry(REGISTRY_PATH))
+    setup_features(bot, lambda: app_config)
     try:
         async with bot:
             await bot.start(token)

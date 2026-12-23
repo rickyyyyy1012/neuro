@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neuro's brain</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/brain/assets/app.css">
+<script src="/brain/assets/vis-network.min.js" defer></script>
+<script src="/brain/assets/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Neuro's brain</h1>
+  <dl class="stats" aria-label="Statistics">
+    <div><dt>Facts</dt><dd id="stat-facts">–</dd><dd class="sub" id="stat-facts-sub"></dd></div>
+    <div><dt>Recalled, 30 days</dt><dd id="stat-retrieved">–</dd></div>
+    <div><dt>Avg. importance</dt><dd id="stat-importance">–</dd></div>
+    <div><dt>Messages to her</dt><dd id="stat-turns">–</dd><dd class="sub" id="stat-turns-sub"></dd></div>
+    <div><dt>Requests today</dt><dd id="stat-requests">–</dd><dd class="sub" id="stat-requests-sub"></dd></div>
+    <div><dt>Chats</dt><dd id="stat-chats">–</dd></div>
+    <div><dt>Diary entries</dt><dd id="stat-diary">–</dd></div>
+    <div><dt>Last consolidation</dt><dd id="stat-consolidation">–</dd></div>
+  </dl>
+</header>
+<p id="banner" role="status" hidden></p>
+<main>
+  <section id="stage" aria-label="Memory graph">
+    <div id="graph"></div>
+    <p id="empty" hidden>Nothing in here yet. Talk to Neuro for a while, and what she remembers will show up.</p>
+    <ul class="legend" aria-label="Legend">
+      <li><span class="mark owner"></span><span id="legend-owner">Owner</span></li>
+      <li><span class="mark guest"></span>Guests</li>
+      <li><span class="mark topic"></span>Topics</li>
+      <li><span class="mark dim"></span><span class="mark owner"></span>Brighter: recalled recently</li>
+      <li id="legend-size">Bigger: more important</li>
+    </ul>
+    <button type="button" id="fit">Show all</button>
+  </section>
+  <aside aria-label="Details">
+    <section id="details" tabindex="-1" aria-labelledby="details-title" hidden>
+      <div class="row">
+        <h2 id="details-title"></h2>
+        <button type="button" id="close" aria-label="Close details">Close</button>
+      </div>
+      <p id="details-content"></p>
+      <dl id="details-fields"></dl>
+      <div id="details-links"></div>
+    </section>
+    <section aria-labelledby="mood-title">
+      <div class="row"><h2 id="mood-title">Mood</h2><span id="mood-when" class="quiet"></span></div>
+      <ul class="legend" id="mood-legend">
+        <li><span class="line energy"></span>Energy <b id="mood-energy"></b></li>
+        <li><span class="line mischief"></span>Mischief <b id="mood-mischief"></b></li>
+      </ul>
+      <svg id="mood" viewBox="0 0 300 130" role="img" aria-labelledby="mood-title"></svg>
+      <p id="mood-empty" class="quiet" hidden>No mood recorded yet.</p>
+    </section>
+    <section aria-labelledby="recent-title">
+      <h2 id="recent-title">Recent facts</h2>
+      <ul id="recent" class="links"></ul>
+      <p id="recent-empty" class="quiet" hidden>None yet.</p>
+    </section>
+  </aside>
+</main>
+</body>
+</html>

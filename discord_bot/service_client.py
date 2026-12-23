@@ -169,9 +169,9 @@ class ServiceClient:
         """GET a service endpoint; None on 404. Raises ``ServiceUnavailable`` on any other failure."""
         return await self._request("GET", path, REQUEST_TIMEOUT_S, lambda response: response.json())
 
-    async def post_json(self, path: str, body: dict[str, Any]) -> Any:
+    async def post_json(self, path: str, body: dict[str, Any], timeout_s: float | None = None) -> Any:
         """POST to a service endpoint; the results are as for ``get_json``."""
-        return await self._request("POST", path, POST_TIMEOUT_S, lambda response: response.json(), body)
+        return await self._request("POST", path, timeout_s or POST_TIMEOUT_S, lambda response: response.json(), body)
 
     async def get_audio(self, reply_id: str) -> bytes | None:
         """A reply's TTS audio (MP3); None if the service no longer knows the reply."""

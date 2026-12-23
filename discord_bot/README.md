@@ -109,6 +109,10 @@ Limits:
 - Neuro can still say something by itself in the main channel while you play in a thread.
 - If you delete the chat (F4), end the roleplay as well: messages in its thread would start a normal chat.
 
+**Characters with a voice.** Put `Cast: Ana | <Fish voice id> Cast: Bob | <Fish voice id>` in the scenario. In a call each of them
+speaks with that voice, and the narrator with the usual one. A name without `| id` works too. `[roleplay] cast_enabled = false`
+turns it off.
+
 ## Screenshots
 
 The bot can show Neuro the primary monitor of the PC it runs on:
@@ -280,9 +284,16 @@ Limits:
 They work in every mapped channel. All of `/rp` except `list` also works elsewhere on the server.
 
 - `/chats` lists recent chats with their ids.
+- `/diary today` reads Neuro's diary entry of today, and has it written if there is none yet; `/diary list` and
+  `/diary show <2026-12-23>` are for older ones (owner only). The entry is posted in the channel, where everyone can read it.
+- `/doc ask <question>` answers from the stored documents, `/doc list` lists them. `/doc add <file>` (.txt or .md, up to
+  `[doc_rag] max_file_mb`) and `/doc remove <name>` are owner only. Everyone in the channel can ask about every document.
 - `/import <chat_id>` replays a chat into a new public thread of the current channel, oldest first. It takes an id or a
   title. Discord limits how fast bots post, so long chats take a while. Messages you write in the
   thread are not sent to the companion.
+- `/remind in <10m> <text>` reminds you in the same channel (s, m, h or d, from 10 seconds to 30 days). `/reminders` lists
+  yours and `/unremind <id>` cancels one.
+- `/search <query>` looks something up with Google and shows the sources (owner only while `[search] owner_only = true`).
 - `/rp start <scenario> [title]` starts a roleplay in a new thread, `/rp list` lists the running ones. In the thread:
   `/rp status`, `/rp rename <new_title>` and `/rp end`. See Roleplay.
 - `/screenshot [text]` shows Neuro your screen (owner only, see Screenshots).

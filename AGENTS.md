@@ -81,6 +81,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── persona.py         # companion system prompt
 │   ├── brain.py           # companion single-call JSON turns
 │   ├── idle.py            # idle/sleep + proactive scheduler
+│   ├── learned.py         # notes to self, relationship notes, guest summaries, curiosity (files in memory/)
+│   ├── features/          # plug-ins of the service, see _registry.py: diary, web_search, doc_rag, brain_ui, consolidation,
+│   │                      #   guest_summary; plus reminders.py (storage for the bot) and cast.py (roleplay characters)
 │   ├── backups.py         # daily backups/<YYYY-MM-DD-HHMM>/ of memory + history
 │   ├── tts.py             # Fish Audio TTS client (Neuro's voice in Discord calls)
 │   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
@@ -95,6 +98,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── widgets.py         # transcript entries + Rich renderers
 │   └── neuro.tcss         # the single stylesheet
 ├── discord_bot/           # Discord bot (text + voice), a client of the service, own Python 3.12 venv (see its README.md)
+│   └── features/          # plug-ins of the bot, see _registry.py: reminders, diary, web_search, doc_rag
 ├── scripts/               # manual checks: live_check.py (1 real request), service_check.py (offline)
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
@@ -144,6 +148,16 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `discord_bot/thread_registry.json` (gitignored) maps Discord threads to these chats; tests pass their own path or none.
 - **Backups**: the service's scheduler loop calls `CompanionService.backup_tick`; `[backup]` in `config.toml`. Tests must
   never write the real `backups/`: pass `root=tmp_path` to `run_backup`, and `backup_root` to the service (default None = off).
+- **Features**: a new one is a module in `core/features/` and/or `discord_bot/features/` with `setup(...)`, plus its name in that
+  folder's `_registry.py`, whose docstring is the contract (`tick`, `routes`, `close`; `bot._answer`, `bot.add_loop`). It takes
+  paths, model and clock from the context, never from the working directory. Tests and `--fake` run without features.
+- **Model calls of features**: `GeminiProvider.generate_text` / `generate_json` with a `source` of their own. A call nobody asked for
+  first checks `QuotaGuard.can_proactive()`.
+- **Learned files**: only through `core/learned.py`. `notes_to_self.md` is in every guest's prompt, so nothing personal goes in;
+  everything else there is shown to its own speaker only. `valid_speaker()` before an id becomes a file name.
+- **vectors.db rows are never deleted**: `superseded_by` hides one. Reads must filter `superseded_by IS NULL`.
+- **Brain dashboard**: page text only through `textContent` (facts come from guests); the CSP has hashes for the vendored
+  vis-network 10.3.4, see `VIS_STYLE_HASHES` in `core/features/brain_ui.py`. Never load it from a CDN: the URL holds the token.
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
   reset), which needs the `tzdata` package on Windows.
 - **Fish Audio**: key in `FISH_API_KEY` or keyring `("fish-audio", "api_key")`. TTS telemetry goes to

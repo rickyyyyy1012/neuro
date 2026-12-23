@@ -325,3 +325,20 @@ async def test_service_start_makes_the_backup(root: Path) -> None:
         finally:
             await server.stop()
         assert [p.name for p in list_backups(root / "backups")] == [NAME]
+
+
+def test_the_files_of_the_features_are_backed_up(root: Path) -> None:
+    memory = root / "memory"
+    with closing(sqlite3.connect(memory / "doc_vectors.db")) as conn:
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY)")
+        conn.commit()
+    names = ("reminders.json", "notes_to_self.md", "curiosity.json", "consolidation.json", "mood_history.jsonl",
+             "diary/2026-12-22.md", "relationships/owner.md", "summaries/42.md")
+    for name in names:
+        (memory / name).parent.mkdir(exist_ok=True)
+        (memory / name).write_text(name, encoding="utf-8")
+    (memory / "diary" / "2026-12-22.md.tmp").write_text("half", encoding="utf-8")
+    made = _files(run_backup(now=NOW, config=AppConfig(), root=root))
+    assert {*names, "doc_vectors.db", "vectors.db"} <= made
+    assert not any(name.endswith(".tmp") for name in made)
+    assert _integrity(root / "backups" / NAME / "doc_vectors.db") == "ok"

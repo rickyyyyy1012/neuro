@@ -1,4 +1,7 @@
-"""Companion mood: two slow-moving 0..1 dials persisted to ``memory/mood.json``."""
+"""Companion mood: two slow-moving 0..1 dials persisted to ``memory/mood.json``.
+
+``memory/mood_history.jsonl`` keeps how they moved, for the dashboard: ``{"ts", "energy", "mischief"}`` per line.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,9 @@ from typing import Any, Mapping
 DEFAULT_MOOD_PATH = Path("memory/mood.json")
 NEUTRAL = 0.5
 DECAY_PER_HOUR = 0.03
+MOOD_HISTORY_NAME = "mood_history.jsonl"
+HISTORY_INTERVAL_S = 3600.0
+HISTORY_MIN_CHANGE = 0.02  # of either dial; smaller ones, such as the slow decay, wait for the hourly line
 
 
 def _clamp(value: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -98,3 +104,41 @@ class MoodState:
             f"energy {level(self.energy)} ({self.energy:.2f}), "
             f"mischief {level(self.mischief)} ({self.mischief:.2f})"
         )
+
+
+def read_mood_history(memory_dir: Path | str, limit: int = 500) -> list[dict[str, Any]]:
+    """The last ``limit`` points, oldest first. A missing file or a damaged line is no error."""
+    points: list[dict[str, Any]] = []
+    try:
+        lines = (Path(memory_dir) / MOOD_HISTORY_NAME).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in lines[-limit:]:
+        try:
+            raw = json.loads(line)
+            ts = datetime.fromisoformat(str(raw["ts"]))
+            points.append({
+                "ts": (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).isoformat(),
+                "energy": float(raw["energy"]), "mischief": float(raw["mischief"]),
+            })
+        except (ValueError, KeyError, TypeError):
+            continue
+    return points
+
+
+def record_mood(memory_dir: Path | str, now: datetime) -> bool:
+    """Append the mood of ``now`` if it changed since the last line, or that line is an hour old."""
+    folder = Path(memory_dir)
+    mood = MoodState.load(folder / DEFAULT_MOOD_PATH.name)
+    mood.decay(now)
+    last = read_mood_history(folder, limit=1)
+    if last:
+        age_s = (now - datetime.fromisoformat(last[0]["ts"])).total_seconds()
+        moved = max(abs(mood.energy - last[0]["energy"]), abs(mood.mischief - last[0]["mischief"]))
+        if age_s < HISTORY_INTERVAL_S and moved < HISTORY_MIN_CHANGE:
+            return False
+    point = {"ts": now.isoformat(), "energy": round(mood.energy, 4), "mischief": round(mood.mischief, 4)}
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / MOOD_HISTORY_NAME).open("a", encoding="utf-8") as f:
+        f.write(json.dumps(point) + "\n")
+    return True
