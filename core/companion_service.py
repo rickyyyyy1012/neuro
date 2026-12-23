@@ -16,6 +16,9 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 - ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model"}``.
 - ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
 - ``GET  /history/{chat_id}/messages?token=...`` -> ``[{"ts", "role", "content"}]``; 404 if unknown.
+- ``POST /history/append`` ``{"chat_id", "speaker", "turns": [{"role", "content"}]}`` -> ``{"ok", "appended"}``: turns without a
+                                         model call (the bot's slash commands). ``chat_id`` may be a title, as in a chat
+                                         message, but no chat is created: 400 ``unknown_chat``. 400 ``invalid_turns`` too.
 - ``POST /rp/start``  ``{"scenario", "title"?}`` -> ``{"ok", "chat_id", "title", "scenario"}``: a new roleplay chat.
                                          Without a title the model makes one. 400 for a bad scenario.
 - ``POST /rp/rename`` ``{"chat_id", "new_title"}`` -> ``{"ok"}``; 404 if unknown, 400 without a title.
@@ -163,6 +166,7 @@ class Brain(Protocol):
     ) -> Any: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
     async def roleplay_title(self, scenario: str) -> str: ...
+    async def record_turns(self, chat: str, turns: Any, speaker: dict[str, Any]) -> int | None: ...
 
 
 class TTS(Protocol):
@@ -306,6 +310,7 @@ class CompanionService:
         app.router.add_get("/status", self.status)
         app.router.add_get("/history/list", self.history_list)
         app.router.add_get("/history/{chat_id}/messages", self.history_messages)
+        app.router.add_post("/history/append", self.history_append)
         app.router.add_post("/rp/start", self.rp_start)
         app.router.add_post("/rp/rename", self.rp_rename)
         app.router.add_get("/rp/meta/{chat_id}", self.rp_meta)
@@ -466,6 +471,27 @@ class CompanionService:
         if not self.history.exists(chat_id):  # also rejects ids that are not chat ids
             return web.json_response({"error": "not_found"}, status=404)
         return web.json_response(self.history.load_entries(chat_id))
+
+    async def history_append(self, request: web.Request) -> web.Response:
+        """Append turns as they are: no model call, no mood, no facts, and nothing is broadcast."""
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        data = await _json_body(request)
+        turns, speaker = data.get("turns"), _discord_speaker(data)
+        usable = isinstance(turns, list) and turns and all(
+            isinstance(turn, dict) and turn.get("role") in ("user", "assistant") and isinstance(turn.get("content"), str)
+            for turn in turns
+        )
+        # A guest without an id would be taken for the owner.
+        if not usable or speaker is None or not (speaker["is_owner"] or speaker["id"]):
+            return web.json_response({"error": "invalid_turns"}, status=400)
+        try:
+            appended = await self.brain.record_turns(str(data.get("chat_id") or ""), turns, speaker)
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"error": _short_error(exc)}, status=500)
+        if appended is None:
+            return web.json_response({"error": "unknown_chat"}, status=400)
+        return web.json_response({"ok": True, "appended": appended})
 
     async def rp_start(self, request: web.Request) -> web.Response:
         """Create a roleplay chat. Nothing is said in it yet."""

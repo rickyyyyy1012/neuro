@@ -366,7 +366,7 @@ async def test_autovoice_is_registered(world: World, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(world.bridge, "set_auto_voice", record)
     group = world.bot.tree.get_command("autovoice")
     interaction = types.SimpleNamespace(
-        channel_id=CHAT_ID, user=types.SimpleNamespace(id=OWNER_ID), followup=types.SimpleNamespace(send=nothing),
+        channel_id=CHAT_ID, user=types.SimpleNamespace(id=OWNER_ID), followup=types.SimpleNamespace(send=nothing), extras={},
         response=types.SimpleNamespace(defer=nothing, send_message=nothing),
     )
     for name in ("on", "off"):

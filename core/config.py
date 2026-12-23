@@ -130,6 +130,8 @@ class DiscordSection:
     voice_chat_id: str = ""  # chat for speech from a call; "" = active_chat_id
     log_voice_transcripts: bool = True  # post what was said in the call to the text channel
     whisper_model: str = "base.en"  # or "tiny.en", which needs less RAM and mishears more
+    record_commands: bool = True  # write slash commands and their answers into the channel's chat
+    record_commands_in_roleplay: bool = False  # also those used in a roleplay
 
 
 @dataclass(slots=True)
@@ -464,6 +466,8 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             voice_chat_id=str(discord_raw.get("voice_chat_id", "")).strip(),
             log_voice_transcripts=bool(discord_raw.get("log_voice_transcripts", True)),
             whisper_model=str(discord_raw.get("whisper_model", "base.en")).strip().lower(),
+            record_commands=bool(discord_raw.get("record_commands", True)),
+            record_commands_in_roleplay=bool(discord_raw.get("record_commands_in_roleplay", False)),
         ),
         watch=WatchSection(
             interval_s=float(watch_raw.get("interval_s", 600)),

@@ -330,14 +330,19 @@ class MemoryStore:
         self._conn.commit()
         return entry_id
 
-    def add_turn(self, role: str, content: str) -> int:
-        """Persist a conversation turn to recent.jsonl and vectors.db."""
+    def add_turn(self, role: str, content: str, speaker_id: str = OWNER, *, recent: bool = True) -> int:
+        """Persist a conversation turn to vectors.db and, unless ``recent`` is false, to recent.jsonl.
+
+        recent.jsonl belongs to the chat that the owner has open in the terminal: a guest's turn never goes there.
+        """
         if not self.enabled:
             return -1
 
-        entry_id = self._store_entry(role=role, content=content, kind="turn")
-        recent = self.read_recent()
-        recent.append(
+        entry_id = self._store_entry(role=role, content=content, kind="turn", speaker_id=speaker_id)
+        if not recent or speaker_id != OWNER:
+            return entry_id
+        turns = self.read_recent()
+        turns.append(
             {
                 "id": entry_id,
                 "ts": self._now_iso(),
@@ -345,7 +350,7 @@ class MemoryStore:
                 "content": content,
             }
         )
-        trimmed = recent[-self.recent_buffer_size :]
+        trimmed = turns[-self.recent_buffer_size :]
         with self.recent_path.open("w", encoding="utf-8") as f:
             for item in trimmed:
                 f.write(json.dumps(item) + "\n")

@@ -283,6 +283,9 @@ Limits:
 
 They work in every mapped channel. All of `/rp` except `list` also works elsewhere on the server.
 
+Neuro remembers them: a command and its answer are written into the channel's chat, except in a roleplay. `[discord] record_commands
+= false` turns that off, `record_commands_in_roleplay = true` includes roleplays.
+
 - `/chats` lists recent chats with their ids.
 - `/diary today` reads Neuro's diary entry of today, and has it written if there is none yet; `/diary list` and
   `/diary show <2026-12-23>` are for older ones (owner only). The entry is posted in the channel, where everyone can read it.
