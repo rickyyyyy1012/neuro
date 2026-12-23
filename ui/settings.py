@@ -411,8 +411,11 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
                 key_input.value = ""
             self.query_one("#api-key-status", Static).update("Key is currently: stored")
         try:
-            save_config(updated, self.config_path)
+            save_config(updated, self.config_path, base=self.config)
         except OSError as exc:
             self._show_error(f"Could not write {self.config_path.name}: {exc.strerror or exc}")
+            return
+        except ValueError as exc:  # not TOML any more: somebody has edited it by hand
+            self._show_error(f"Not saved, {self.config_path.name} has a mistake in it: {exc}")
             return
         self.dismiss(updated)

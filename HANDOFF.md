@@ -178,6 +178,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   stops, the terminal goes on by itself.
 - Alone it streams its replies, writes the history itself, and loads the embedding model with torch (about 550 MB; the first message waits).
 - A failed reply is not written to the history, and neither is the message that caused it.
+- F1 opens with what is in `config.toml` now and writes only what was changed in it (`save_config(..., base=...)`), so that it does not undo what the
+  desktop app has saved. Whoever writes that file replaces it in one step (`write_toml`): the service may read it at any moment.
 - F1 settings, F2 copy reply, F3 theme, F4 history, Ctrl+N or Ctrl+L new chat. The default icons need a Nerd Font in Windows
   Terminal, or `[ui] icon_set = "ascii"`.
 
@@ -190,8 +192,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Known issues
 
-- F1 in a terminal that was open already writes its old copy of the settings, and undoes what the desktop app has saved since. Saving from either
-  removes the comments in `config.toml`.
+- Saving a setting, with F1 or from the desktop app, removes the comments in `config.toml`.
 - In the desktop app the first answer of a roleplay character has no name, because a reply event does not say who speaks. Labels such as
   "Discord · Sam" are not in the history, so a restart of the app loses them.
 - Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service has no fallback for them.
