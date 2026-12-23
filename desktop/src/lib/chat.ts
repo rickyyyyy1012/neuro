@@ -1,0 +1,393 @@
+/**
+ * The state of the chat page, and what changes it. Pure: nothing here talks to the service or reads the clock.
+ *
+ * What the page shows is, in this order: what the service has stored (`history`), what came in since that was loaded
+ * (`live`), and what this app sent and has no answer to (`outgoing`). A turn is stored only with its answer, so a message
+ * that waits or failed is never in the history.
+ */
+import { parseTime } from "./format";
+import type { ChatInfo, ErrorEvent, HistoryMessage, InputSource, ReplyEvent, ServiceEvent, Status, UserMessageEvent } from "./types";
+
+/** A turn is stored a moment before its event arrives. Both clocks are this PC's. */
+const STORED_BEFORE_MS = 10_000;
+const QUOTE_CHARS = 60;
+const EMPTY_TITLE = "New chat"; // the service's title for a chat without a message
+const IMAGE_ONLY = "[image]"; // what it stores for a message that is only an image
+
+const NOT_ANSWERED = "The connection was lost before an answer came.";
+const PROBLEMS: Partial<Record<string, string>> = {
+  busy: "Neuro still has other messages to answer. Try again in a moment.",
+  GeminiRateLimitError: "Gemini's limit is reached. Try again in a bit.",
+  MissingAPIKeyError: "There is no Gemini key yet. Add one in Settings.",
+};
+const VIA: Record<InputSource, string | undefined> = {
+  terminal: undefined, // also what is typed here
+  proactive: undefined,
+  screenshot: "Screenshot",
+  watch: "Watch",
+  brief: "Daily brief",
+  discord: "Discord",
+  "discord-reaction": "Discord",
+  "discord-voice": "Discord voice",
+};
+
+export interface Entry {
+  key: string;
+  role: "user" | "assistant";
+  text: string;
+  at: number | null;
+  /** The roleplay character who said it. */
+  as?: string;
+  /** Where it came from, if not from a keyboard at this PC. The history does not know. */
+  via?: string;
+  speaker?: string;
+  /** The message that it answers. */
+  quote?: { name: string; text: string };
+  image?: boolean;
+  /** Set if it belongs to another chat than the open one. */
+  chat?: ChatRef;
+  requestId?: string;
+}
+
+export interface ChatRef {
+  /** null: a chat that we do not know, or that does not exist yet. */
+  id: string | null;
+  title: string;
+}
+
+/** A message sent by this app, until its answer is there. */
+export interface Outgoing {
+  requestId: string;
+  /** null: it goes to the new chat, which the service does not have yet. */
+  chatId: string | null;
+  text: string;
+  at: number;
+  /** "lost": the connection broke while it waited. Whether it was answered shows when the chat is loaded again. */
+  state: "waiting" | "lost" | "failed";
+  problem?: string;
+}
+
+export interface ChatState {
+  chats: ChatInfo[] | null;
+  /** Where turns without a chat go. */
+  activeChat: Status["active_chat"] | null;
+  /** null: a new chat, which is created with its first message. undefined: not known before the list is there. */
+  openId: string | null | undefined;
+  history: Entry[] | null;
+  live: Entry[];
+  outgoing: Outgoing[];
+  /** Chats that got an answer to this app, or an error, while another one was open. */
+  unread: string[];
+  /** What was shown of the chats that were open before. */
+  visited: Record<string, Entry[]>;
+  /** Counts up when the open chat should be loaded again. */
+  reloads: number;
+  lastKey: number;
+}
+
+export type ChatAction =
+  | { type: "listed"; chats: ChatInfo[] }
+  | { type: "status"; activeChat: Status["active_chat"] }
+  | { type: "open"; chatId: string | null }
+  | { type: "loaded"; chatId: string; messages: HistoryMessage[]; askedAt: number }
+  | { type: "send"; requestId: string; chatId: string | null; text: string; at: number; retryOf?: string }
+  | { type: "created"; chatId: string; title: string; at: number }
+  | { type: "failed"; requestId: string; problem: string }
+  | { type: "discard"; requestId: string }
+  | { type: "disconnected" }
+  | { type: "event"; event: ServiceEvent; at: number };
+
+export function initialState(openId?: string): ChatState {
+  return {
+    chats: null, activeChat: null, openId, history: null, live: [], outgoing: [], unread: [], visited: {}, reloads: 0, lastKey: 0,
+  };
+}
+
+export function reduce(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case "listed": {
+      const next = nameChats({ ...state, chats: action.chats });
+      if (state.openId === null || action.chats.some((chat) => chat.chat_id === state.openId)) return next;
+      return openChat(next, action.chats.find((chat) => !isEmpty(chat))?.chat_id ?? null); // none yet, or it was deleted
+    }
+    case "status":
+      return { ...state, activeChat: action.activeChat };
+    case "open":
+      return openChat(state, action.chatId);
+    case "loaded":
+      return action.chatId === state.openId ? load(state, action.messages, action.askedAt) : state;
+    case "send": {
+      const { requestId, chatId, text, at } = action;
+      const others = state.outgoing.filter((message) => message.requestId !== action.retryOf);
+      return { ...state, outgoing: [...others, { requestId, chatId, text, at, state: "waiting" }] };
+    }
+    case "created":
+      return created(state, action.chatId, action.title, action.at);
+    case "failed":
+      return {
+        ...state,
+        outgoing: state.outgoing.map((message) =>
+          message.requestId === action.requestId ? { ...message, state: "failed", problem: action.problem } : message),
+      };
+    case "discard":
+      return { ...state, outgoing: state.outgoing.filter((message) => message.requestId !== action.requestId) };
+    case "disconnected":
+      if (!state.outgoing.some((message) => message.state === "waiting")) return state;
+      return {
+        ...state,
+        outgoing: state.outgoing.map((message) => (message.state === "waiting" ? { ...message, state: "lost" } : message)),
+      };
+    case "event":
+      return onEvent(state, action.event, action.at);
+  }
+}
+
+// ------------------------------------------------------------------ chats
+
+const ofOpenChat = (entry: Entry) => !entry.chat;
+const isEmpty = (chat: ChatInfo) => chat.message_count === 0 && chat.title === EMPTY_TITLE;
+
+function openChat(state: ChatState, chatId: string | null): ChatState {
+  if (chatId === state.openId) return state;
+  const visited = state.openId && state.history
+    ? { ...state.visited, [state.openId]: [...state.history, ...state.live.filter(ofOpenChat)] }
+    : state.visited;
+  return {
+    ...state, openId: chatId, history: chatId === null ? [] : (visited[chatId] ?? null), live: [], visited,
+    unread: state.unread.filter((id) => id !== chatId),
+  };
+}
+
+function created(state: ChatState, chatId: string, title: string, at: number): ChatState {
+  const chat = { chat_id: chatId, title, updated_at: new Date(at).toISOString(), message_count: 0 };
+  return {
+    ...state,
+    openId: state.openId === null ? chatId : state.openId,
+    chats: [chat, ...(state.chats ?? []).filter((other) => other.chat_id !== chatId)],
+    outgoing: state.outgoing.map((message) =>
+      message.chatId === null ? { ...message, chatId, state: message.state === "lost" ? "waiting" : message.state } : message),
+  };
+}
+
+/** The chat that an event names: by its id, by its title (Discord), or not at all, which means the active one. */
+export function findChat({ chats, activeChat }: Pick<ChatState, "chats" | "activeChat">, name: string | null | undefined): ChatRef {
+  if (!name && activeChat?.chat_id) return { id: activeChat.chat_id, title: activeChat.title };
+  const wanted = name || activeChat?.title;
+  // Newest first, so of two chats with this title it is the one that the service takes.
+  const found = chats?.find((chat) => chat.chat_id === wanted) ?? chats?.find((chat) => chat.title === wanted);
+  return found ? { id: found.chat_id, title: found.title } : { id: null, title: wanted ?? "unknown" };
+}
+
+/** Entries of a chat that is new, or has a new title, came before we knew. */
+function nameChats(state: ChatState): ChatState {
+  const live = state.live.map((entry) => {
+    if (!entry.chat) return entry;
+    const chat = findChat(state, entry.chat.id ?? entry.chat.title);
+    return chat.id === null || (chat.id === entry.chat.id && chat.title === entry.chat.title) ? entry : { ...entry, chat };
+  });
+  return { ...state, live };
+}
+
+/** For the list: those whose title has every word of the query. A chat that never got a message is left out unless it is open. */
+export function shownChats({ chats, openId }: Pick<ChatState, "chats" | "openId">, query = ""): ChatInfo[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return (chats ?? []).filter((chat) => {
+    const title = chat.title.toLowerCase();
+    return (!isEmpty(chat) || chat.chat_id === openId) && words.every((word) => title.includes(word));
+  });
+}
+
+// ------------------------------------------------------------- transcript
+
+function stored(message: HistoryMessage, index: number): Entry {
+  const image = message.role === "user" && message.content === IMAGE_ONLY;
+  return {
+    key: `stored-${index}`, role: message.role, text: image ? "" : message.content, at: parseTime(message.ts),
+    ...(image && { image }), ...(message.as && { as: message.as }),
+  };
+}
+
+function isStoredAs(entry: Entry, old: Entry): boolean {
+  return old.role === entry.role && old.text.trim() === entry.text.trim()
+    && (old.at ?? 0) >= (entry.at ?? 0) - STORED_BEFORE_MS;
+}
+
+/** The history replaces what is shown, except for what came in after it was read. Messages of other chats go. */
+function load(state: ChatState, messages: HistoryMessage[], askedAt: number): ChatState {
+  const history = messages.map(stored);
+  let next = 0;
+  const known = [...(state.history ?? []).filter((entry) => entry.via), ...state.live.filter(ofOpenChat)];
+  const live = known.filter((entry) => {
+    const index = history.findIndex((old, i) => i >= next && isStoredAs(entry, old));
+    if (index === -1) return (entry.at ?? 0) >= askedAt;
+    history[index] = { ...entry, ...history[index] }; // it keeps its label
+    next = index + 1;
+    return false;
+  });
+  const outgoing = state.outgoing.flatMap((message): Outgoing[] => {
+    if (message.chatId !== state.openId || message.state !== "lost") return [message];
+    const answered = history.some((entry) =>
+      entry.role === "user" && (entry.at ?? 0) >= message.at - 1000 && `\n${entry.text}\n`.includes(`\n${message.text.trim()}\n`));
+    return answered ? [] : [{ ...message, state: "failed", problem: NOT_ANSWERED }];
+  });
+  return { ...state, history, live, outgoing };
+}
+
+/** Whether the history, loaded just now, already ends with this turn, whose event comes only after it was stored. */
+function isLoaded(state: ChatState, turn: Entry[]): boolean {
+  if (!turn.length || !state.history || state.live.some(ofOpenChat)) return false;
+  const end = state.history.slice(-turn.length);
+  return end.length === turn.length && end.every((old, i) => isStoredAs(turn[i], old));
+}
+
+/** Adds what belongs together, all of one chat. */
+function append(state: ChatState, entries: Omit<Entry, "key">[], chat?: ChatRef): ChatState {
+  let { lastKey } = state;
+  const turn = entries.map((entry) => ({ ...entry, key: `live-${++lastKey}`, ...(chat && { chat }) }));
+  if (!chat && isLoaded(state, turn)) return state;
+  return { ...state, live: [...state.live, ...turn], lastKey };
+}
+
+// ----------------------------------------------------------------- events
+
+function onEvent(state: ChatState, event: ServiceEvent, at: number): ChatState {
+  switch (event.type) {
+    case "error":
+      return onError(state, event);
+    case "user_message":
+      return onUserMessage(state, event, at);
+    case "reply":
+    case "proactive":
+      return onReply(state, event, at);
+    default:
+      return state;
+  }
+}
+
+/** Which of our messages an event answers. Messages sent in quick succession can become one turn. */
+function answered(state: ChatState, { request_id, merged = [] }: { request_id?: string | null; merged?: string[] }): Outgoing[] {
+  return state.outgoing.filter(({ requestId }) => requestId === request_id || merged.includes(requestId));
+}
+
+/** null if it is the open one. */
+function otherChat(state: ChatState, name: string | null | undefined): ChatRef | undefined {
+  const chat = findChat(state, name);
+  return chat.id !== null && chat.id === state.openId ? undefined : chat;
+}
+
+function markUnread(state: ChatState, chatId: string | null): string[] {
+  return chatId === null || chatId === state.openId || state.unread.includes(chatId) ? state.unread : [...state.unread, chatId];
+}
+
+function onError(state: ChatState, event: ErrorEvent): ChatState {
+  const mine = answered(state, event);
+  const last = mine.at(-1);
+  if (!last) return state;
+  // They were one turn, so they are one message to try again.
+  const failed: Outgoing = {
+    ...last, text: mine.map((message) => message.text).join("\n"), state: "failed", problem: problemText(event),
+  };
+  return {
+    ...state, unread: markUnread(state, last.chatId),
+    outgoing: state.outgoing.flatMap((message) => (message === last ? [failed] : mine.includes(message) ? [] : [message])),
+  };
+}
+
+function onUserMessage(state: ChatState, event: UserMessageEvent, at: number): ChatState {
+  if (answered(state, event).length) return state;
+  const { reply_to: replyTo, speaker, source } = event;
+  return append(state, [{
+    role: "user", text: event.text, at, via: VIA[source] ?? source,
+    ...(event.request_id && { requestId: event.request_id }),
+    ...(event.has_image && { image: true }),
+    ...(speaker?.name && source !== "discord-reaction" && { speaker: speaker.name }), // the text of a reaction names them
+    ...(replyTo && { quote: { name: replyTo.author_name || "unknown", text: cut(replyTo.content) } }),
+  }], otherChat(state, event.chat_id));
+}
+
+function onReply(state: ChatState, event: ReplyEvent, at: number): ChatState {
+  const mine = answered(state, event);
+  const turn: Omit<Entry, "key">[] = [];
+  const text = event.user_text ?? mine.map((message) => message.text).join("\n");
+  if ((text || event.has_image) && !isShown(state, event, text)) turn.push(said(event, text, at, mine.length > 0));
+  if (event.reply) {
+    turn.push({ role: "assistant", text: event.reply, at, ...(event.input_source === "brief" && { via: VIA.brief }) });
+  }
+  let next = state;
+  let chat: ChatRef | undefined;
+  if (mine.length) {
+    const { chatId } = mine[0];
+    next = { ...state, outgoing: state.outgoing.filter((message) => !mine.includes(message)), unread: markUnread(state, chatId) };
+    if (chatId !== state.openId) return next; // it is there when that chat is opened
+  } else {
+    chat = otherChat(state, event.chat_id);
+  }
+  next = append(next, turn, chat);
+  // An event does not say which roleplay character speaks, only the history does.
+  return !chat && next.history?.some((entry) => entry.as) ? { ...next, reloads: next.reloads + 1 } : next;
+}
+
+/** Whether a "user_message" event has already shown it. Those come only from Discord. */
+function isShown(state: ChatState, event: ReplyEvent, text: string): boolean {
+  return event.input_source.startsWith("discord") && state.live.some((entry) =>
+    entry.role === "user" && entry.text === text && entry.requestId === (event.request_id ?? undefined));
+}
+
+function said(event: ReplyEvent, text: string, at: number, mine: boolean): Omit<Entry, "key"> {
+  const fromDiscord = event.input_source.startsWith("discord");
+  const isScreenshot = event.has_image && !fromDiscord && event.input_source !== "watch"; // whatever its source says
+  const via = mine ? undefined : isScreenshot ? VIA.screenshot : VIA[event.input_source];
+  return {
+    role: "user", text, at, ...(via && { via }), ...(event.request_id && { requestId: event.request_id }),
+    ...(event.has_image && fromDiscord && { image: true }),
+  };
+}
+
+export function problemText({ error, detail }: Pick<ErrorEvent, "error" | "detail">): string {
+  return PROBLEMS[error] ?? `Neuro could not answer: ${detail ?? error}`;
+}
+
+// ---------------------------------------------------------------- to show
+
+export const entriesOf = ({ history, live }: Pick<ChatState, "history" | "live">): Entry[] => [...(history ?? []), ...live];
+
+/** What was sent to the open chat and is not answered. */
+export const unansweredOf = ({ outgoing, openId }: Pick<ChatState, "outgoing" | "openId">): Outgoing[] =>
+  outgoing.filter((message) => message.chatId === openId);
+
+function cut(text: string): string {
+  const letters = [...text.trim().replace(/\s+/g, " ")]; // not half an emoji
+  return letters.length > QUOTE_CHARS ? `${letters.slice(0, QUOTE_CHARS).join("")}…` : letters.join("");
+}
+
+const REACTION = /^\[(.+? reacted \S+) to your message: "(.*)"\]$/s; // built by discord_bot/bridge.py
+
+/** `[NAME reacted EMOJI to your message: "..."]` as a sentence; any other text as it is. */
+export function plainReaction(text: string): string {
+  const match = REACTION.exec(text.trim());
+  return match ? `${match[1]} to “${cut(match[2])}”` : text;
+}
+
+const times = new Intl.DateTimeFormat("en-GB", { timeStyle: "short" });
+const days = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
+const dates = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const daysOfYear = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+
+export const timeLabel = (at: number) => times.format(at);
+
+/** How long ago, as short as it gets: there is little room next to a title. */
+export function age(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h`;
+  return minutes < 7 * 24 * 60 ? `${Math.floor(minutes / 60 / 24)} d` : dates.format(at);
+}
+
+export function dayLabel(at: number, now: number): string {
+  const [day, today, yesterday] = [new Date(at), new Date(now), new Date(now)];
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day.toDateString() === today.toDateString()) return "Today";
+  if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return (day.getFullYear() === today.getFullYear() ? days : daysOfYear).format(at);
+}
