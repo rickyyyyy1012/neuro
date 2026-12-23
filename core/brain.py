@@ -6,7 +6,7 @@ Each turn: load chat history -> retrieve facts -> build prompt -> ``generate_jso
 
 A roleplay chat (``mode`` in its metadata, see ``core.history``) gets the roleplay block in its prompt and
 is kept apart from everything else: no summary, no retrieved facts, no gap line, and the turn changes
-neither memory nor mood.
+neither memory nor mood. The personality (``core.personality``) is for the owner's normal chats.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from core.learned import Learned
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, roleplay_block, with_tools
+from core.personality import DEFAULT, selected
 from providers.gemini import attach_image
 
 HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
@@ -206,6 +207,19 @@ def last_reply_at(history_entries: Sequence[dict[str, str]]) -> datetime | None:
         if entry.get("role") == "assistant":
             return parse_ts(entry.get("ts"))
     return None
+
+
+def in_another_voice(history_entries: Sequence[dict[str, str]], personality: str) -> bool:
+    """Whether a reply of hers in another personality is among the messages that go into the prompt.
+
+    As in ``worn_phrases``, answers to slash commands are not hers.
+    """
+    pairs = list(zip([{}, *history_entries], history_entries))[-HISTORY_TURNS:]
+    return any(
+        entry.get("role") == "assistant" and entry.get("personality", DEFAULT) != personality
+        and not before.get("content", "").startswith("/")
+        for before, entry in pairs
+    )
 
 
 def reply_prefix(reply_to: dict[str, Any]) -> str:
@@ -443,10 +457,12 @@ class CompanionBrain:
             print(f"brain warning: could not read chat history ({type(exc).__name__})", file=sys.stderr)
             return []
 
-    def _save_message(self, chat_id: str, role: str, content: str, character: str | None = None) -> None:
+    def _save_message(
+        self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None
+    ) -> None:
         """Append to history; a missing or corrupt chat file must not cost the user the reply."""
         try:
-            self.history.append(chat_id, role, content, character)
+            self.history.append(chat_id, role, content, character, personality)
         except (FileNotFoundError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
 
@@ -482,6 +498,8 @@ class CompanionBrain:
             prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
         contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
         learned = None if in_roleplay else self._learned
+        to_owner = memory_of == OWNER and not in_roleplay
+        personality = selected(self.mood_path.parent) if to_owner else DEFAULT
         system = build_system_instruction(
             mood, now, "" if in_roleplay else self._summary(memory_of), max_reply_chars=max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
@@ -491,6 +509,7 @@ class CompanionBrain:
             curiosity=learned.next_question(memory_of) if learned and spoken_to else "",
             owner_notes=notes_block(learned.dir) if learned and memory_of == OWNER else "",
             worn=() if in_roleplay else worn_phrases(history_messages),
+            personality=personality, switched=to_owner and in_another_voice(history_messages, personality),
         )
         cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
         if scenario is not None:
@@ -518,7 +537,10 @@ class CompanionBrain:
 
         if user_text_to_save is not None:
             self._save_message(chat_id, "user", user_text_to_save)
-        self._save_message(chat_id, "assistant", result.reply, character.name if character else None)
+        self._save_message(
+            chat_id, "assistant", result.reply, character.name if character else None,
+            personality if personality != DEFAULT else None,
+        )
         if in_roleplay:  # what happens in a scene is not true of the user, nor of Neuro's day
             result.new_memory = None
         else:

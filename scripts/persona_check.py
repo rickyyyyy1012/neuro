@@ -4,7 +4,8 @@ Not a pytest test: a full run is about 35 Gemini requests, one every 6 seconds (
 numbers before and after a change to ``core/persona.py``, and read the replies: the samples are small, so only large
 differences mean something.
 
-    service/.venv/Scripts/python scripts/persona_check.py [--part chat tools proactive self] [--log PATH] [--max-requests N]
+    service/.venv/Scripts/python scripts/persona_check.py [--part chat tools proactive self] [--personality NAME]
+        [--log PATH] [--max-requests N]
 
 It uses temporary folders, never ``memory/`` or ``history/``. The web search is a stub. The requests are logged as ``probe``.
 """
@@ -34,6 +35,7 @@ from core.history import ChatHistory
 from core.idle import SEEDS
 from core.memory import MemoryStore
 from core.mood import MoodState
+from core.personality import DEFAULT, PERSONALITIES, select
 from core.tools import ToolBox
 from providers.gemini import GeminiError, GeminiProvider
 
@@ -97,7 +99,9 @@ def _vector(text: str) -> list[float]:
 class Check:
     """One conversation: a brain with a throwaway memory and history, and a clock of its own."""
 
-    def __init__(self, model: GeminiProvider, folder: Path, past: Sequence[tuple[str, str]] = PAST) -> None:
+    def __init__(
+        self, model: GeminiProvider, folder: Path, past: Sequence[tuple[str, str]] = PAST, personality: str = DEFAULT
+    ) -> None:
         config = model._config
         self.now = datetime.now().astimezone().replace(hour=11, minute=0)
         self.calls: list[str] = []
@@ -125,6 +129,7 @@ class Check:
         self.chat = self.brain.companion_chat_id()
         for role, text in past:
             self.history.append(self.chat, role, text)
+        select(folder / "memory", personality)  # as if it was switched on just now
 
     async def say(self, text: str) -> BrainResult:
         self.now += timedelta(minutes=2)
@@ -160,7 +165,7 @@ def _delta(result: BrainResult) -> str:
     return f"{result.mood_delta['energy']:+.2f} {result.mood_delta['mischief']:+.2f}"
 
 
-async def run(parts: Sequence[str], log_path: Path, most: int) -> None:
+async def run(parts: Sequence[str], log_path: Path, most: int, personality: str = DEFAULT) -> None:
     config = load_config(REPO_ROOT / "config.toml")
     config.paths.requests_log = str(log_path)
     model = GeminiProvider(config)
@@ -176,14 +181,14 @@ async def run(parts: Sequence[str], log_path: Path, most: int) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         for part in parts:
             print(f"\n== {part}")
-            check = Check(model, Path(temp) / part, () if part == "tools" else PAST)
+            check = Check(model, Path(temp) / part, () if part == "tools" else PAST, personality)
             replies: list[str] = []
             if part == "tools":
                 right = 0
                 for text, wanted in TOOLS * 2:
                     if text == TOOLS[0][0]:  # a new conversation each time
                         check.memory.close()
-                        check = Check(model, Path(temp) / f"tools{len(replies)}", ())
+                        check = Check(model, Path(temp) / f"tools{len(replies)}", (), personality)
                     result = await check.say(text)
                     good = set(check.calls) == wanted and len(check.calls) == len(wanted)
                     right += good
@@ -213,11 +218,12 @@ async def run(parts: Sequence[str], log_path: Path, most: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--part", nargs="+", choices=PARTS, default=PARTS)
+    parser.add_argument("--personality", choices=tuple(PERSONALITIES), default=DEFAULT, help="switched on after the old messages")
     parser.add_argument("--log", type=Path, default=REPO_ROOT / "logs" / "requests.jsonl", help="where the requests are logged")
     parser.add_argument("--max-requests", type=int, default=45)
     args = parser.parse_args()
     try:
-        asyncio.run(run(args.part, args.log, args.max_requests))
+        asyncio.run(run(args.part, args.log, args.max_requests, args.personality))
     except GeminiError as exc:
         raise SystemExit(str(exc)) from None
 

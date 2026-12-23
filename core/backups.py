@@ -35,7 +35,8 @@ from core.history import DEFAULT_HISTORY_DIR
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MEMORY_FILES = (
     "summary.md", "mood.json", "idle_state.json", "recent.jsonl", "mood_history.jsonl", "reminders.json",
-    "notes_to_self.md", "persona_notes.md", "curiosity.json", "consolidation.json", "brief_state.json",
+    "notes_to_self.md", "persona_notes.md", "personality.json", "curiosity.json", "consolidation.json",
+    "brief_state.json",
 )
 MEMORY_DIRS = ("diary", "relationships", "summaries")  # of .md files
 NAME_FORMAT = "%Y-%m-%d-%H%M"

@@ -1034,7 +1034,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
 
         memory = MemoryStore(config)
         model, history = GeminiProvider(config), ChatHistory()
-        brain = CompanionBrain(config, model, history, memory)
+        brain = CompanionBrain(config, model, history, memory, mood_path=memory_dir / "mood.json")
         tts = FishTTS(config)
         context = FeatureContext(
             config, model, history, memory, embed=memory.embed, memory_dir=memory_dir,

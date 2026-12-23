@@ -80,7 +80,13 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   That needs `"latency": "balanced"`, mp3, and ffmpeg's `-probesize 32`; a few requests take over 5 s at Fish itself.
 - **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down.
 - She sees only 12 messages, so she cannot notice her habits: `worn_phrases` lists her last openers and repeated phrases in the prompt.
-- `scripts/persona_check.py` runs made-up chats through the real model (it spends requests). Use it after a change to `core/persona.py`.
+- **Personalities** (`core/personality.py`, `/personality`): only who she is and how she talks differs; the output rules in `core/persona.py` are
+  shared. The brain reads `memory/personality.json` on every turn. The history notes the voice of each reply; while one in another voice is
+  among the 12 messages, the prompt tells her not to copy it (`SWITCHED_PROMPT`), else a dry chat stays dry. The command is not recorded in
+  the chat, and `SUMMARY_PROMPT` leaves her tone and role out, so that neither reaches her memory. Guests and roleplays get the default.
+  `[personality] system_prompt` in the config (F1 settings) is something else: the prompt of the terminal without a service.
+- `scripts/persona_check.py` runs made-up chats through the real model (it spends requests), with `--personality NAME` for another one.
+  Use it after a change to `core/persona.py` or `core/personality.py`.
 
 ## Memory and learning
 
@@ -99,8 +105,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `[discord] channels` maps a channel id to a chat title. A Discord turn finds that chat by title or creates it. Turns without a chat go to
   `active_chat_id`. Answers go back to the channel that asked; the terminal mirror goes to `chat_channel_id`.
 - Titles never resolve to a roleplay, so one called "Companion" cannot take over a channel.
-- Every slash command and its answer become two messages of the channel's chat, without a model call. They take up some of the 12 messages
-  in a prompt. `POST /history/append` never creates a chat, and a failed append is not tried again, because it may have been written.
+- Every slash command except `/personality`, and its answer, become two messages of the channel's chat, without a model call. They take
+  up some of the 12 messages in a prompt. `POST /history/append` never creates a chat, and a failed append is not tried again, because it
+  may have been written.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
 - The bot refuses to run twice (a named mutex), else every message is answered twice.
 - `discord_bot/bot.py` is only the entry point and runs as `__main__`: never import it. `NeuroBot` is in `client.py`, `Bridge` in `bridge.py` (with
@@ -168,7 +175,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Not confirmed live
 
-- Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
+- Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, `/personality`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
 - The nightly pass with the real Gemini, the brain page, and the tray with the real service.
 - The streamed voice, the repair of a lost voice connection, a new reply cutting off the last one, and emoji being left out of speech.

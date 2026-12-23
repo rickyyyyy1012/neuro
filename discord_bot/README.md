@@ -317,8 +317,8 @@ the owner only, and so is the web search while `[search] owner_only = true`. A g
 
 They work in every mapped channel. All of `/rp` except `list` also works elsewhere on the server.
 
-Neuro remembers them: a command and its answer are written into the channel's chat, except in a roleplay. `[discord] record_commands
-= false` turns that off, `record_commands_in_roleplay = true` includes roleplays.
+Neuro remembers them: a command and its answer are written into the channel's chat, except `/personality`, and except in a roleplay.
+`[discord] record_commands = false` turns that off, `record_commands_in_roleplay = true` includes roleplays.
 
 - `/chats` lists recent chats with their ids.
 - `/diary today` reads Neuro's diary entry of today, and has it written if there is none yet; `/diary list` and
@@ -332,6 +332,10 @@ Neuro remembers them: a command and its answer are written into the channel's ch
 - `/note add <text>` (owner only) leaves Neuro an instruction on how to behave. It is used when Neuro talks to you, not with
   guests or in roleplays. One line of up to 200 characters, 40 notes at most; the oldest makes room. `/note list` shows them.
   The notes are visible in the channel. To change or remove one, edit `memory/persona_notes.md`.
+- `/personality <name>` (owner only) changes how Neuro talks to you, from your next message on: `default` is the dry, teasing Neuro,
+  `sunny` is happy, open and warm. She stays the same person: memories, mood and the conversation go on. It holds in every
+  channel, in calls, in the terminal (while the service runs) and when she speaks up by herself, until you switch again, also after a restart. Not in
+  roleplays, and her diary and the daily brief keep their usual voice. It costs no request.
 - `/remind in <10m> <text> [private]` reminds you in the same channel (s, m, h or d, from 10 seconds to 30 days). With `private`
   it comes as a direct message, and `/reminders` shows it as "(private)". If Discord refuses the message, Neuro tells you once
   in the channel, without the text, and keeps trying for about a day before dropping it: allow direct messages from server members in

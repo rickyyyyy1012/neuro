@@ -24,7 +24,7 @@ class NoteError(ValueError):
     """The request was refused; the message is meant for the user."""
 
 
-def _retry(action: Callable[[], Any], sleep: Callable[[float], None]) -> Any:
+def retry_in_use(action: Callable[[], Any], sleep: Callable[[float], None] = time.sleep) -> Any:
     """On Windows a file that is open elsewhere (the brain, the backup) cannot be replaced for a moment."""
     for _ in range(FILE_ATTEMPTS - 1):
         try:
@@ -70,7 +70,7 @@ def add_note(memory_dir: Path | str, text: str, *, sleep: Callable[[float], None
         raise NoteError(f"That note is too long: {NOTE_MAX_CHARS} characters at most, this one has {len(note)}.")
     path = Path(memory_dir) / NOTES_NAME
     try:
-        notes = _retry(lambda: load_notes(memory_dir), sleep)
+        notes = retry_in_use(lambda: load_notes(memory_dir), sleep)
     except (OSError, UnicodeError) as exc:
         raise NoteError(f"I can't read `{NOTES_NAME}`, so I left it as it is and did not add the note.") from exc
     notes.append(note)
@@ -78,5 +78,5 @@ def add_note(memory_dir: Path | str, text: str, *, sleep: Callable[[float], None
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text("".join(f"- {line}\n" for line in kept), encoding="utf-8")
-    _retry(lambda: os.replace(tmp, path), sleep)
+    retry_in_use(lambda: os.replace(tmp, path), sleep)
     return len(kept), len(notes) - len(kept)
