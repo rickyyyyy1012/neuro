@@ -37,17 +37,30 @@ def test_proactive_cooldown(tmp_path: Path) -> None:
     assert 180 <= c.next_proactive_at <= 420
     assert c.maybe_proactive(c.next_proactive_at - 1, _Quota()) is None
     t = c.next_proactive_at
+    c.tick(t, last_interaction=t)
     assert c.maybe_proactive(t, _Quota()) is not None
     assert 180 <= c.next_proactive_at - t <= 420
+    c.tick(t + 1, last_interaction=t + 1)
     assert c.maybe_proactive(t + 1, _Quota()) is None
 
 
 def test_proactive_hourly_cap(tmp_path: Path) -> None:
     c = _ctl(tmp_path, proactive_min_s=1, proactive_max_s=1, proactive_max_per_hour=2)
+    said = []
+    for now in (10, 20, 30, 3611):  # at the last one the first has aged out
+        c.tick(now, last_interaction=now)
+        said.append(c.maybe_proactive(now, _Quota()) is not None)
+    assert said == [True, True, False, True]
+
+
+def test_no_second_proactive_until_the_user_said_something(tmp_path: Path) -> None:
+    c = _ctl(tmp_path, proactive_min_s=1, proactive_max_s=1, proactive_max_per_hour=10)
+    c.tick(10, last_interaction=0)
     assert c.maybe_proactive(10, _Quota())
-    assert c.maybe_proactive(20, _Quota())
-    assert c.maybe_proactive(30, _Quota()) is None
-    assert c.maybe_proactive(3611, _Quota())  # first one aged out
+    c.tick(500, last_interaction=0)
+    assert c.state is not IdleState.ASLEEP and c.maybe_proactive(500, _Quota()) is None
+    c.tick(560, last_interaction=510)
+    assert c.maybe_proactive(560, _Quota())
 
 
 def test_proactive_respects_quota_reserve(tmp_path: Path) -> None:
@@ -65,12 +78,15 @@ def test_no_proactive_while_asleep(tmp_path: Path) -> None:
 def test_seed_rotation_never_repeats_last_four_and_persists(tmp_path: Path) -> None:
     c = _ctl(tmp_path, proactive_min_s=1, proactive_max_s=1, proactive_max_per_hour=1000)
     texts = {s.text: s.id for s in SEEDS}
+    kinds = {s.id: s.kind for s in SEEDS}
     used: list[str] = []
     for i in range(40):
+        c.tick(10.0 + i * 2, last_interaction=10.0 + i * 2)
         seed = c.maybe_proactive(10.0 + i * 2, _Quota())
         assert seed is not None
         sid = texts[seed]
         assert sid not in used[-NO_REPEAT:]
+        assert not used or kinds[sid] != kinds[used[-1]]
         used.append(sid)
     reloaded = _ctl(tmp_path)
     assert reloaded.recent_seed_ids == used[-NO_REPEAT:]

@@ -207,7 +207,7 @@ async def test_silence_puts_it_to_sleep_and_a_message_from_any_client_wakes_it(
                 seen.append(((await server.scheduler_tick()) is not None, ctl.state))
             assert seen == [
                 (True, IdleState.AWAKE), (False, IdleState.SLEEPY),  # 1 s later: only the cooldown stops it
-                (True, IdleState.SLEEPY), (False, IdleState.ASLEEP),  # asleep_after_s (600)
+                (False, IdleState.SLEEPY), (False, IdleState.ASLEEP),  # nobody answered the first; asleep_after_s (600)
             ]
 
             await _say(ws, source="watch")  # the bot's timer is not the user; a terminal cannot claim it
