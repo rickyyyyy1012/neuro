@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import discord
 
+from discord_bot.config import DiscordConfig
 from discord_bot.messages import NO_THREAD, send
 
 log = logging.getLogger("discord_bot")
@@ -15,12 +16,23 @@ log = logging.getLogger("discord_bot")
 THREAD_NAME_LIMIT = 100
 CHATS_SHOWN = 15
 IMPORT_FOOTER = "imported from terminal history"
+CHATS_OWNER_ONLY = "Only my owner can see the saved chats."
+CHATS_NO_OWNER = "Saved chats are locked until `owner_user_id` is set under [discord] in config.toml."
 
 
 class HistoryViews:
     """A base class of ``Bridge``, which has what is declared here."""
 
+    config: DiscordConfig
     service: Any
+
+    async def _refuses_chats(self, user: Any, respond: Any) -> bool:
+        """The saved chats, and what they are called, are the owner's: tell anyone else so, and return True."""
+        owner = self.config.owner_user_id
+        if owner and user.id == owner:
+            return False
+        await respond(CHATS_OWNER_ONLY if owner else CHATS_NO_OWNER)
+        return True
 
     async def _find_chat(self, wanted: str) -> dict[str, Any] | None:
         """A chat by id, or by title (newest first, case ignored)."""
@@ -30,6 +42,11 @@ class HistoryViews:
             if chat["chat_id"] == wanted:
                 return chat
         return next((chat for chat in chats if chat["title"].lower() == wanted.lower()), None)
+
+    async def chats(self, user: Any, respond: Any) -> None:
+        """``/chats``. Owner only."""
+        if not await self._refuses_chats(user, respond):
+            await respond(await self.chats_text())
 
     async def chats_text(self) -> str:
         chats = await self.service.get_json("/history/list") or []
@@ -52,8 +69,10 @@ class HistoryViews:
             f"Mood: energy {float(mood.get('energy', 0)):.2f}, mischief {float(mood.get('mischief', 0)):.2f}"
         )
 
-    async def import_chat(self, wanted: str, user_name: str, channel: Any, respond: Any) -> None:
-        """Replay a chat into a new public thread of ``channel``. ``respond(text)`` answers the command."""
+    async def import_chat(self, user: Any, wanted: str, channel: Any, respond: Any) -> None:
+        """Replay a chat into a new public thread of ``channel``. ``respond(text)`` answers the command. Owner only."""
+        if await self._refuses_chats(user, respond):
+            return
         chat = await self._find_chat(wanted)
         messages = await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None
         if messages is None:
@@ -74,7 +93,7 @@ class HistoryViews:
         for done, message in enumerate(messages):
             text = message["content"]
             if message["role"] == "user":
-                text = f"**{user_name}:** {text}"
+                text = f"**{user.display_name}:** {text}"
             if not await send(thread, text):
                 await send(thread, f"Import stopped after {done} of {len(messages)} messages.")
                 return

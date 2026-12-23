@@ -156,8 +156,9 @@ When you close it, it says that the Discord bot is not set up. That is right for
 
 You make a bot of your own on Discord. Neuro logs in as that bot.
 
-> **Use a server with only you and the bot in it.** Everyone who can write in her channel can use up your Gemini requests, and can
-> post any of your saved chats there with `/import`. Her answers to commands, your diary included, are visible to the whole channel.
+> **Use a server with only you and the bot in it.** Everyone who can write in her channel can use up your Gemini requests. What
+> you ask for with a command is visible to the whole channel, such as your diary, the list of your chats, or a chat that you replay with
+> `/import`.
 
 1. **Install the bot's part.** It has a Python environment of its own as well:
 
@@ -318,10 +319,10 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
 | **Roleplay** | |
 | `/rp start <scenario> [title]` \* | starts a roleplay in a new thread |
 | `/rp rename <title>` \*, `/rp end` \* | in its thread: renames or ends it |
-| `/rp status`, `/rp list` | which roleplay this is; all that are running |
+| `/rp status`, `/rp list` \* | which roleplay this is; all that are running |
 | **Chats** | |
-| `/chats` | the 15 newest chats with their ids |
-| `/import <chat>` | replays a saved chat into a new public thread |
+| `/chats` \* | the 15 newest chats with their ids |
+| `/import <chat>` \* | replays a saved chat into a new public thread |
 
 </details>
 

@@ -22,14 +22,12 @@ def add_commands(bot: NeuroBot) -> None:
     """Register them on ``bot.tree``. Each one answers through ``bot._answer``."""
     bridge = bot.bridge
 
-    @bot.tree.command(name="import", description="Replay a chat from history into a new thread")
+    @bot.tree.command(name="import", description="Replay a chat from history into a new thread (owner only)")
     @app_commands.describe(chat_id="Chat id from /chats, or a chat title")
     async def import_(interaction: discord.Interaction, chat_id: str) -> None:
         await bot._answer(
             interaction,
-            lambda respond: bridge.import_chat(
-                chat_id, interaction.user.display_name, interaction.channel, respond
-            ),
+            lambda respond: bridge.import_chat(interaction.user, chat_id, interaction.channel, respond),
         )
 
     @bot.tree.command(name="screenshot", description="Show me your screen (owner only)")
@@ -77,9 +75,9 @@ def add_commands(bot: NeuroBot) -> None:
             interaction, lambda respond: bridge.rp_status(interaction.channel, respond), anywhere=True
         )
 
-    @rp.command(name="list", description="List the running roleplays")
+    @rp.command(name="list", description="List the running roleplays (owner only)")
     async def rp_list(interaction: discord.Interaction) -> None:
-        await bot._answer(interaction, _text_reply(bridge.rp_list_text))
+        await bot._answer(interaction, lambda respond: bridge.rp_list(interaction.user, respond))
 
     @rp.command(name="rename", description="Rename this roleplay (owner only)")
     @app_commands.describe(new_title="The new name of the thread and the chat")
@@ -99,9 +97,9 @@ def add_commands(bot: NeuroBot) -> None:
 
     bot.tree.add_command(rp)
 
-    @bot.tree.command(name="chats", description="List recent chats")
+    @bot.tree.command(name="chats", description="List recent chats (owner only)")
     async def chats(interaction: discord.Interaction) -> None:
-        await bot._answer(interaction, _text_reply(bridge.chats_text))
+        await bot._answer(interaction, lambda respond: bridge.chats(interaction.user, respond))
 
     @bot.tree.command(name="status", description="Requests today, model and mood")
     async def status(interaction: discord.Interaction) -> None:
