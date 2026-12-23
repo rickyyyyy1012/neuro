@@ -21,6 +21,7 @@ from typing import Any, Protocol
 
 from core.config import AppConfig
 from core.emoji import is_emoji
+from core.features.cast import parse_cast, split_speaker
 from core.history import ChatHistory, parse_ts
 from core.learned import Learned
 from core.memory import OWNER
@@ -66,6 +67,7 @@ class BrainResult:
     source: str = "chat"
     mood: dict[str, Any] = field(default_factory=dict)
     react: str | None = None  # emoji to put on the user's message (Discord only)
+    voice_id: str | None = None  # of the roleplay character who says it; wins over the tone
     tone: str | None = None  # one of TONES: which of the [tts.voices] says it; None = the usual voice
 
     def to_dict(self) -> dict[str, Any]:
@@ -166,6 +168,8 @@ def build_contents(
         text = _strip_cues(str(msg.get("content", "")))
         if not text:
             continue
+        if msg.get("as"):
+            text = f"[as: {msg['as']}] {text}"
         role = "model" if msg.get("role") == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": text}]})
     if reply_to is not None:
@@ -356,10 +360,10 @@ class CompanionBrain:
             print(f"brain warning: could not read chat history ({type(exc).__name__})", file=sys.stderr)
             return []
 
-    def _save_message(self, chat_id: str, role: str, content: str) -> None:
+    def _save_message(self, chat_id: str, role: str, content: str, character: str | None = None) -> None:
         """Append to history; a missing or corrupt chat file must not cost the user the reply."""
         try:
-            self.history.append(chat_id, role, content)
+            self.history.append(chat_id, role, content, character)
         except (FileNotFoundError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
 
@@ -399,16 +403,21 @@ class CompanionBrain:
             relationship=learned.relationship(memory_of) if learned else "",
             curiosity=learned.next_question(memory_of) if learned and spoken_to else "",
         )
+        cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
         if scenario is not None:
-            system += "\n\n" + roleplay_block(scenario)
+            system += "\n\n" + roleplay_block(scenario, cast)
 
         raw = await self.model.generate_json(system, contents, self.schema, source=source)
         result = parse_and_validate(raw, max_reply_chars, source=source)
+        character = None
+        if cast:
+            character, result.reply = split_speaker(result.reply, cast)
+            result.voice_id = character.voice_id or None if character else None
         result.reply = enforce_cues(result.reply, history_messages)
 
         if user_text_to_save is not None:
             self._save_message(chat_id, "user", user_text_to_save)
-        self._save_message(chat_id, "assistant", result.reply)
+        self._save_message(chat_id, "assistant", result.reply, character.name if character else None)
         if in_roleplay:  # what happens in a scene is not true of the user, nor of Neuro's day
             result.new_memory = None
         else:

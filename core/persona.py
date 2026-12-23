@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from core.features.cast import Character, cast_block, without_voices
 from core.mood import MoodState
 
 COMPANION_SYSTEM_PROMPT = """\
@@ -62,9 +64,11 @@ otherwise pick something that fits.
 Scenario: """
 
 
-def roleplay_block(scenario: str) -> str:
+def roleplay_block(scenario: str, cast: Sequence[Character] = ()) -> str:
     """Goes at the end of the system instruction in a roleplay chat."""
-    return ROLEPLAY_PROMPT + scenario
+    if not cast:
+        return ROLEPLAY_PROMPT + scenario
+    return f"{ROLEPLAY_PROMPT}{without_voices(scenario)}\n\n{cast_block(cast)}"
 
 
 def _part_of_day(now: datetime) -> str:

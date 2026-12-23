@@ -397,8 +397,8 @@ class CompanionService:
         return event
 
     def _voice_for(self, result: Any) -> str | None:
-        """The voice of the reply's tone; None = ``[tts] voice_id``, also for a tone without a voice of its own."""
-        return self.config.tts.voices.get(result.tone or "") or None
+        """The voice of the roleplay character, or else of the reply's tone; None = ``[tts] voice_id``, also for a tone without a voice of its own."""
+        return result.voice_id or self.config.tts.voices.get(result.tone or "") or None
 
     def _speak(self, input_source: str, reply: str) -> bool:
         """Whether the Discord bot says this reply in its voice call."""

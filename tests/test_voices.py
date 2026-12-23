@@ -66,3 +66,8 @@ def test_the_voice_in_the_request() -> None:
     assert tts._body("x", "other")["reference_id"] == "other"  # noqa: SLF001
     assert tts._body("x")["reference_id"] == "usual"  # noqa: SLF001
     assert "reference_id" not in FishTTS(AppConfig())._body("x")  # noqa: SLF001
+
+
+async def test_a_character_voice_wins_over_the_tone() -> None:
+    config = AppConfig(tts=TTSSection(voices={"angry": "v-angry"}))
+    assert await voice_used(config, tone="angry", voice_id="v-ana") == "v-ana"
