@@ -23,6 +23,12 @@ function ServiceLine() {
   return <div className="link" style={{ "--dot": dot } as React.CSSProperties} title={info?.problem ?? undefined}>{text}</div>;
 }
 
+/** The menu of the browser can reload the page, and what was typed would be gone. It stays where it is needed, for copy and paste. */
+function onContextMenu(event: MouseEvent) {
+  const inText = event.target instanceof Element && event.target.closest("input, textarea");
+  if (!inText && getSelection()?.isCollapsed !== false) event.preventDefault();
+}
+
 const hasDraft = () => {
   const { settings, draft } = store.get();
   return settings !== null && changesOf(settings, draft).length > 0;
@@ -41,6 +47,10 @@ export default function App() {
   const [page, setPage] = useState<Page>("chat");
   const { outdated } = useService();
   const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
+  useEffect(() => {
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
   useEffect(() => onNavigate((to) => to in PAGES && setPage(to as Page)), []);
 
   return (
