@@ -18,6 +18,7 @@ It registers its commands and loops, and may use only this of the bot:
 - ``bot.service.get_json(path)`` / ``post_json(path, body, timeout_s=None)``  the companion service: None for a 404,
                                     ``ServiceUnavailable`` for anything else that is not a 200
 - ``bot.service.post_for_audio(path, body)``  ``(audio, "")`` or ``(b"", message for the user)``
+- ``bot.config.chat_channel_id``    the main channel
 - ``bot.add_loop(run)``             ``run`` is an async function without arguments; it is started once the bot is
                                     connected and cancelled when it closes
 - ``bot.get_channel(id)`` / ``await bot.fetch_channel(id)``

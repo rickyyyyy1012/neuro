@@ -387,7 +387,7 @@ def test_a_file_from_before_private_reminders_loads(path: Path, clock: Clock) ->
     path.write_text(json.dumps({"next_id": 2, "reminders": [old]}), encoding="utf-8")
     reminder, = _store(path, clock).for_user(ALICE)
     assert (reminder.text, reminder.private, reminder.dm_refusals) == ("tea", False, 0)
-    assert core_reminders.read_pending(path) == [reminder]
+    assert core_reminders.pending_for(path.parent, ALICE) == [reminder]
 
 
 @pytest.mark.parametrize("dm_option", [True, False])
@@ -404,7 +404,7 @@ async def test_the_private_option(tmp_path: Path, dm_option: bool) -> None:
         await remind.callback(interaction, "10m", "secret tea", True)
         answer, = interaction.answers
         assert "direct message" in answer and "secret" not in answer
-        saved, = core_reminders.read_pending(tmp_path / feature.STORE_NAME)
+        saved, = core_reminders.pending_for(tmp_path, ALICE)
         assert saved.private and saved.text == "secret tea"
 
 
@@ -460,3 +460,135 @@ def test_messages_fit_in_2000_characters(path: Path, clock: Clock) -> None:
     shown = text.count("\n")
     assert len(text) <= 2000 and text.endswith(f"... and {50 - shown} more")
     assert len(f"⏰ <@{10**19}> reminder: ") + TEXT_MAX_CHARS <= 2000
+
+
+# ------------------------------------------------------------------ the inbox: reminders that the service hands over
+
+
+def _hand_over(path: Path, clock: Clock, text: str = "tea", *, channel: int = CHANNEL_ID, private: bool = False,
+               delay: timedelta = MINUTE, cap: int = 50) -> None:
+    core_reminders.hand_over(path.parent, ALICE, channel, clock.now + delay, text, private=private, max_per_user=cap)
+
+
+def _inbox(path: Path) -> list[str]:
+    return sorted(p.name for p in (path.parent / core_reminders.INBOX_DIR).iterdir())
+
+
+async def test_a_handed_over_reminder_is_posted_when_it_is_due(path: Path, clock: Clock) -> None:
+    channel = Channel()
+    reminders = _reminders(_store(path, clock), {CHANNEL_ID: channel})
+    _hand_over(path, clock)
+    waiting, = core_reminders.pending_for(path.parent, ALICE)
+    assert waiting.id == 0 and waiting.due == START + MINUTE
+    clock.now += MINUTE / 2  # the due time does not shift with the moment the bot takes it
+    await reminders.check()
+    assert channel.sent == [] and _inbox(path) == []
+    saved, = core_reminders.pending_for(path.parent, ALICE)
+    assert (saved.id, saved.due, saved.text) == (1, START + MINUTE, "tea")
+    clock.now += MINUTE / 2
+    await _reminders(_store(path, clock), {CHANNEL_ID: channel}).check()  # after a restart
+    assert [text for text, _ in channel.sent] == [f"⏰ <@{ALICE}> reminder: tea"]
+    assert core_reminders.pending_for(path.parent, ALICE) == []
+
+
+async def test_one_from_the_pc_goes_to_the_main_channel(tmp_path: Path, clock: Clock) -> None:
+    bot = _bot()
+    config = AppConfig(paths=PathsSection(memory_dir=str(tmp_path)))
+    feature.setup(bot, lambda: config)
+    core_reminders.hand_over(tmp_path, ALICE, core_reminders.MAIN_CHANNEL, datetime.now(timezone.utc) + MINUTE, "tea",
+                             private=False, max_per_user=50)
+    interaction = Interaction()
+    await bot.tree.get_command("reminders").callback(interaction)  # type: ignore[union-attr]
+    answer, = interaction.answers
+    assert answer.startswith("`1` <t:") and answer.endswith(": tea")  # at once, not only after the next check
+    saved, = core_reminders.pending_for(tmp_path, ALICE)
+    assert saved.channel_id == CHANNEL_ID
+
+
+async def test_what_waited_while_the_bot_was_off_comes_late_but_comes(path: Path, clock: Clock) -> None:
+    _hand_over(path, clock, private=True)
+    clock.now += timedelta(days=3)
+    user = Channel()
+    await _private(_store(path, clock), user, Channel()).check()
+    assert [text for text, _ in user.sent] == ["⏰ Reminder: tea"] and _inbox(path) == []
+
+
+async def test_a_file_that_cannot_be_deleted_is_not_taken_twice(
+    path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same as a crash between saving and deleting; and here the reminder is even posted before the restart."""
+    def unlink(_path: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("in use")
+
+    channel = Channel()
+    _hand_over(path, clock)
+    clock.now += MINUTE
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        store = _store(path, clock)
+        store.take_inbox(1)
+        store.take_inbox(1)
+        assert len(store.for_user(ALICE)) == len(core_reminders.pending_for(path.parent, ALICE)) == 1
+        await _reminders(store, {CHANNEL_ID: channel}).check()
+        await _reminders(_store(path, clock), {CHANNEL_ID: channel}).check()
+    assert len(channel.sent) == 1 and len(_inbox(path)) == 1
+    await _reminders(_store(path, clock), {CHANNEL_ID: channel}).check()
+    assert len(channel.sent) == 1 and _inbox(path) == []
+
+
+def test_a_request_that_cannot_be_saved_stays(path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store(path, clock)
+    _hand_over(path, clock)
+    with monkeypatch.context() as patch:
+        _failing_replace(patch, core_reminders.FILE_ATTEMPTS)
+        store.take_inbox(1)
+        assert store.for_user(ALICE) == [] and len(_inbox(path)) == 1
+    store.take_inbox(1)
+    assert len(store.for_user(ALICE)) == 1 and _inbox(path) == []
+
+
+@pytest.mark.parametrize("change", [
+    b"{oops", b"[]", {"due": "2026-01-02T03:05:05"}, {"user_id": 0}, {"channel_id": -1}, {"text": " "},
+    {"text": "secret" * 1000}, {"text": "secret \ud800"},
+])
+def test_a_damaged_request_is_set_aside(
+    path: Path, clock: Clock, caplog: pytest.LogCaptureFixture, change: Any
+) -> None:
+    _hand_over(path, clock, "secret one")
+    name, = _inbox(path)
+    file = path.parent / core_reminders.INBOX_DIR / name
+    if isinstance(change, dict):
+        change = json.dumps({**json.loads(file.read_bytes()), **change}).encode()
+    file.write_bytes(change)
+    _hand_over(path, clock, "bus")
+    store = _store(path, clock)
+    store.take_inbox(1)
+    assert [r.text for r in store.for_user(ALICE)] == ["bus"]
+    assert _inbox(path) == [name.replace(".json", ".damaged")]
+    assert name in caplog.text and "secret" not in caplog.text
+
+
+def test_the_cap_of_the_inbox(path: Path, clock: Clock) -> None:
+    store = _store(path, clock, cap=2)
+    first = store.add(ALICE, CHANNEL_ID, timedelta(hours=1), "a")
+    _hand_over(path, clock, "b", cap=2)
+    with pytest.raises(ReminderError, match="already have 2"):
+        _hand_over(path, clock, "c", cap=2)
+    store.add(ALICE, CHANNEL_ID, timedelta(hours=1), "d")  # it got ahead of "b", which the user was promised
+    store.take_inbox(1)
+    assert [r.text for r in store.for_user(ALICE)] == ["a", "d"] and len(_inbox(path)) == 1
+    clock.now += MINUTE
+    store.take_inbox(1)
+    assert [r.text for r in store.due()] == ["b"] and _inbox(path) == []
+    assert store.remove(first.id, ALICE)
+
+
+def test_a_request_that_cannot_be_written_leaves_nothing(
+    path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _failing_replace(monkeypatch, 1)
+    with pytest.raises(OSError):
+        _hand_over(path, clock)
+    with pytest.raises(ValueError):
+        _hand_over(path, clock, "\ud800")
+    assert _inbox(path) == []

@@ -1,6 +1,6 @@
 # Feature matrix: batch 6 (`feat/ultracode-batch-6`)
 
-A-E are built in parallel worktrees, F after them. Merge order: D, B, C, A, E, then F. Shared files (`core/config.py`,
+All six are done (2026-12-23). A-E were built in parallel worktrees, F after them. Merge order: B, A, D, C, E, then F. Shared files (`core/config.py`,
 `core/companion_service.py`, `discord_bot/bot.py`, `core/brain.py`, `core/persona.py`, `core/history.py`, `core/memory.py`, `providers/gemini.py`,
 `core/telemetry.py`, both `_registry.py`, the docs and `config.toml`) are edited by the lead only.
 
@@ -11,7 +11,7 @@ A-E are built in parallel worktrees, F after them. Merge order: D, B, C, A, E, t
 | C | Daily brief | `core/features/daily_brief.py` | core registry, backups | due time, once a day, content, payload |
 | D | Small commands | `discord_bot/features/misc_cmds.py`, `core/features/persona_notes.py`, `discord_bot/features/reminders.py`, `core/features/reminders.py` | bot registry, `core/brain.py`, `core/persona.py` | mood, notes add/list/cap, private reminder |
 | E | Brain page v2 | `core/features/brain_ui.py`, `core/features/brain_ui_assets/`, `core/features/consolidation.py` (pins only) | none | actions and undo, superseded facts stay out, timeline (Node) |
-| F | Tool calling | `core/tools.py` | `core/brain.py`, `core/persona.py`, `providers/gemini.py`, `core/telemetry.py`, `core/companion_service.py` | rounds, limit, errors, guests, every tool |
+| F | Tool calling | `core/tools.py`, both `reminders.py` (the inbox) | `core/brain.py`, `core/persona.py`, `providers/gemini.py`, `core/telemetry.py`, `core/companion_service.py` | rounds, limit, errors, guests, every tool |
 
 Scaffold (Wave 0): the config sections; `FeatureContext.tts`, `.listening`, `.announce`; `CompanionService.announce` and the source `brief`;
 `NeuroBot.add_listener`, `Bridge.listens_to`, `Bridge.on_message(said=, attachments=)`; `ServiceClient.post_for_audio`; `reminders.read_pending`.

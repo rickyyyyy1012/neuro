@@ -17,7 +17,9 @@ use this to orient, then read only files relevant to the next phase.
   and the bot together.**
 - Phase 22a (the brain page as a 3D cloud) is on master, see "Phases". Restart the service for it.
 - Phase 22b (polish of that page) is on master, see "Phases".
-- Tests: 888 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
+- Phase 23 (batch 6: voice notes, `/say`, daily brief, `/mood`, `/note`, private reminders, brain page v2, tools) is on master, see
+  "Phases". **Restart the service and the bot together.** Not tried in Discord yet.
+- Tests: 1091 Python and 15 Node (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 - Phase 21 (slash commands in the history) is on master, see "Phases". Restart the service and the bot together.
@@ -46,6 +48,7 @@ Discord bot   (discord_bot/)     --client=discord---+      brain -> Gemini, hist
 | `discord-reaction` | emoji on one of Neuro's messages | all | no |
 | `discord-voice` | said in the Discord call | all | yes |
 | `watch` | the bot's `/watch` timer (always the owner) | all | yes |
+| `brief` | the daily brief (`CompanionService.announce`), answers nothing | all | no |
 
 `speak` is a bool: true only while the bot is in a call and not muted, and never for an emoji-only reply.
 A new source needs an entry in `INPUT_SOURCES` (service), and a look at `_on_service_event` in `ui/chat.py` and
@@ -329,7 +332,26 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     middle outwards (4 s at most for all).
   - Enter in the search flies to `bestMatch` (typed words, then importance, then last use) and opens it; one Esc undoes all of it.
   - `stats.relations` is new; `stats.topics` counts the different topics of the shown facts, without regard to case.
-  - Still open: light travelling along the edges, a bloom toggle, a timeline, focus on one person.
+  - Light along the edges, bloom, timeline and focus on one person came with Phase 23.
+- Phase 23 — BATCH 6 — DONE (merged; tests, a browser with made-up data, and a few real Gemini turns on a throwaway memory; nothing in
+  Discord). `FEATURE_MATRIX.md` has the files. Settings: `[voice_notes]`, `[tts_say]`, `[brief]` (off), `[reminders] dm_option`, `[brain_ui]
+  actions_enabled / bloom_default`, `[tools]`.
+  - **Tools:** one call shape. google-genai 3.12 and both of our models take `tools` and `response_schema` in the same request; the
+    answer is either function calls or the final JSON (checked live 2026-12-23). `generate_json_with_tools` sends the model's content back
+    unchanged, because it holds the thought signatures. gemini-3.1-flash-lite went on calling the same tool, so after `max_rounds` the
+    tools are switched off (mode NONE). A turn costs 1 to 4 requests; mind the 15 a minute of the free tier.
+  - The history does not show tool calls. In a live check the model set the same reminder again one message later, so the prompt
+    now lists the last calls of that person in that chat (`ToolBox.already_done`, in memory only), and `set_reminder` answers `already_set` for the same text due within 15 minutes.
+  - "Reply with JSON only" in the persona made the model claim "Got it" without calling the tool (2 of 3 times). `persona.with_tools` swaps that line
+    for one that puts the tool first: 9 of 9 right decisions in a small live check. Measure again after changing `TOOLS_PROMPT`.
+  - After a web search nothing can be changed in that turn, and `new_memory` is dropped too.
+  - No screenshot tool: it would need a request from the service to the bot. The trigger phrases and `/screenshot` are there.
+  - **Voice notes:** at most 5 minutes of a file. faster-whisper cannot open files with PyAV 19, see `decode_audio`.
+  - **Daily brief:** `memory/brief_state.json`, `logs/brief.log`. Public in its channel. Tries again 15 minutes after a failure.
+  - **Private reminders:** if Discord refuses the direct message, the user is told once and it is tried for about a day. An older version of
+    the code would post the text in the channel.
+  - **/note** is public in its channel and in the chat history. There is no `/note remove`: edit `memory/persona_notes.md`.
+  - **Brain page:** forgetting hides the fact only. The messages it came from can still be recalled. Undo lasts 12 seconds; no unpin.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -354,7 +376,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - Memory: recent buffer scoped per chat; summary.md is the owner's; vectors.db is per speaker, across chats
 - JSON brain schema: reply, mood_delta, new_memory, react
 - Telemetry log_request has optional source field ("chat" | "proactive" | "title" | "diary" | "search" | "doc" |
-  "consolidation" | "summary")
+  "consolidation" | "summary" | "brief"), and `tool_rounds` on requests that could use tools
 
 ## Gotcha — thinking_level vs max_output_tokens
 At `[model] thinking_level = MINIMAL`, `max_output_tokens=512` is fine.
@@ -374,6 +396,7 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
+- Phase 23: everything in Discord, and the brain page with the real service.
 - Phase 17: everything with the real Gemini, Discord and Fish.
 - Phase 22a: "Open Brain" from the tray with the real service.
 - Phase 16: everything in a real call (join, move, leave, `/leave` while you stay, `/autovoice off`).

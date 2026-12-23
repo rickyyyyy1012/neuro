@@ -82,8 +82,10 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── brain.py           # companion single-call JSON turns
 │   ├── idle.py            # idle/sleep + proactive scheduler
 │   ├── learned.py         # notes to self, relationship notes, guest summaries, curiosity (files in memory/)
+│   ├── tools.py           # what the model may call during a turn (memory, reminders, search, dice)
 │   ├── features/          # plug-ins of the service, see _registry.py: diary, web_search, doc_rag, brain_ui, consolidation,
-│   │                      #   guest_summary; plus brain_layout.py (3D positions for brain_ui), reminders.py (storage for the bot) and cast.py (roleplay characters)
+│   │                      #   guest_summary, tts_say, daily_brief; plus brain_layout.py (3D positions for brain_ui), reminders.py and
+│   │                      #   persona_notes.py (storage for the bot) and cast.py (roleplay characters)
 │   ├── backups.py         # daily backups/<YYYY-MM-DD-HHMM>/ of memory + history
 │   ├── tts.py             # Fish Audio TTS client (Neuro's voice in Discord calls)
 │   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
@@ -98,7 +100,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── widgets.py         # transcript entries + Rich renderers
 │   └── neuro.tcss         # the single stylesheet
 ├── discord_bot/           # Discord bot (text + voice), a client of the service, own Python 3.12 venv (see its README.md)
-│   └── features/          # plug-ins of the bot, see _registry.py: reminders, diary, web_search, doc_rag
+│   └── features/          # plug-ins of the bot, see _registry.py: reminders, diary, web_search, doc_rag, tts_attach (/say),
+│                          #   voice_notes, misc_cmds (/mood, /note)
 ├── scripts/               # manual checks: live_check.py (1 real request), service_check.py (offline)
 ├── tests/                 # pytest suite (offline only)
 ├── memory/                # gitignored runtime data
@@ -158,7 +161,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **vectors.db rows are never deleted**: `superseded_by` hides one. Reads must filter `superseded_by IS NULL`.
 - **Brain dashboard**: page text only through `textContent` (facts come from guests); the CSP allows only our own files, so no inline
   styles or scripts. three.js 0.170.0 is vendored (`brain_ui_assets/vendor/README.txt`): no CDN, no web fonts, no build step. A new
-  file needs an entry in `ASSETS`. View only. Positions come from `core/features/brain_layout.py` (needs numpy; deterministic).
+  file needs an entry in `ASSETS`. Its only write is `POST /brain/action` (`[brain_ui] actions_enabled`): pin (topic `pinned`, which the
+  nightly pass respects), boost, forget (`superseded_by = 'manual'`) and restore, which undoes only a `'manual'` one. Positions come from `core/features/brain_layout.py` (needs numpy; deterministic).
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
   reset), which needs the `tzdata` package on Windows.
 - **Fish Audio**: key in `FISH_API_KEY` or keyring `("fish-audio", "api_key")`. TTS telemetry goes to
@@ -179,6 +183,18 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `core.keys.stored_secret`, never `keyring` directly. `*.sh` files keep LF line endings.
 - **LangSearch** (`/search`): key in `LANGSEARCH_API_KEY` or keyring `("langsearch", "api_key")`. Its calls are in
   `logs/requests.jsonl` as provider `langsearch`, which `core/telemetry.py` leaves out of the Gemini quota. No Gemini grounding.
+- **Messages in the bot**: `discord.Client` has no `add_listener`; `NeuroBot.add_listener(fn, "on_message")` is ours, and `True` from `fn`
+  means that the bridge does not get the message. Never define a second `on_message`.
+- **Announcing**: a message that no turn made goes out through `ctx.announce` (service), which also writes it into the chat's history.
+- **Private reminders**: whatever shows a `Reminder` in a channel, a prompt or a log leaves the text out if it is `private`.
+- **Voice notes**: decode audio files with `voice_receive.decode_audio`, never by giving faster-whisper a file: 1.2.1 cannot open
+  files with PyAV 19. Tests cannot notice, because only the bot's venv has them. Log the filename, never the transcript.
+- **Tools of the brain**: `core/tools.py` (`TOOLS`, `ToolBox`). Whose data a tool touches comes from `Caller`, never from the arguments.
+  A tool that changes something has `changes=True`: it is refused after a web search in the same turn. It must also survive being called
+  again in a later turn, because the chat history does not show tool calls. Descriptions cost tokens on every turn. Calls are in
+  `logs/tool_calls.jsonl`, never with the text of a reminder.
+- **Reminders**: the bot is the only writer of `memory/reminders.json`. The service hands one over with
+  `core.features.reminders.hand_over` (`memory/reminders_inbox/`, one file each) and reads with `pending_for`.
 - **Command log**: `discord_bot/command_log.py` writes every slash command and its answer into the channel's chat through
   `POST /history/append` (no model call). A command answers through `NeuroBot._answer`, whose `respond` notes the text for it. Test
   fakes of an interaction need `extras = {}`.

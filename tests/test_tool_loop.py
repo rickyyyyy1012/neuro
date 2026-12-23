@@ -12,7 +12,7 @@ import pytest
 from core.brain import CompanionBrain, build_schema
 from core.config import AppConfig, ModelSection
 from core.history import ChatHistory
-from core.persona import TOOLS_PROMPT
+from core.persona import COMPANION_SYSTEM_PROMPT, JSON_RULE, JSON_RULE_WITH_TOOLS, TOOLS_PROMPT
 from providers.gemini import GeminiError, GeminiProvider, PromptBudgetExceeded
 
 types = pytest.importorskip("google.genai.types")
@@ -131,8 +131,15 @@ async def test_tool_results_count_for_the_prompt_budget(tmp_path: Path) -> None:
 
 
 class FakeTools:
-    def __init__(self) -> None:
+    def __init__(self, *, web: bool = False) -> None:
         self.callers: list[Any] = []
+        self.web = web
+
+    def read_the_web(self, _turn_id: str) -> bool:
+        return self.web
+
+    def already_done(self, _caller: Any) -> str:
+        return ""
 
     def declarations(self, _caller: Any) -> list[dict[str, Any]]:
         return [ROLL]
@@ -158,9 +165,18 @@ async def test_a_turn_with_a_tool_says_on_whose_behalf(tmp_path: Path) -> None:
     assert (guest.speaker_id, guest.user_id, guest.channel_id, guest.is_owner) == ("42", 42, 7, False)
     assert (owner.speaker_id, owner.user_id, owner.channel_id, owner.is_owner) == ("owner", None, None, True)
     assert first == second != third
-    assert client.requests[0].config.system_instruction.endswith(TOOLS_PROMPT)
+    system = client.requests[0].config.system_instruction
+    assert system.endswith(TOOLS_PROMPT) and JSON_RULE_WITH_TOOLS in system and JSON_RULE not in system
+    assert JSON_RULE in COMPANION_SYSTEM_PROMPT  # else the line above says nothing
     messages = brain.history.load_messages(guest.chat_id)
     assert [m["content"] for m in messages] == ["roll", "You got 8."]  # the tool calls are not part of the chat
+
+
+async def test_a_web_page_cannot_get_a_fact_into_the_memory(tmp_path: Path) -> None:
+    planted = answer({**REPLY, "new_memory": "The user loves BrandX."})
+    for web, expected in ((True, None), (False, "The user loves BrandX.")):
+        brain = _brain(tmp_path, Client(calls("roll"), planted), FakeTools(web=web))
+        assert (await brain.companion_turn("look it up")).new_memory == expected
 
 
 async def test_turns_that_get_no_tools(tmp_path: Path) -> None:

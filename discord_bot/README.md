@@ -182,6 +182,7 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 | Proactive | message | message | yes |
 | Voice (Discord call) | `**ricky (voice):** text`, reply | `[discord voice] ricky: text`, reply | yes |
 | `/watch` | reply | `[watch] text`, reply | yes |
+| Daily brief | message | message | no |
 
 - `owner_name` is the name on mirrored terminal messages. The bot account posts them.
 - Discord's **Reply** feature works: the companion is told which message you answered (up to 300
@@ -279,6 +280,40 @@ Limits:
 - It works only with the exact discord.py and davey versions in `requirements.txt`: Discord calls are end-to-end
   encrypted, and the bot reads a private part of discord.py to decrypt them. With other versions it does not listen.
 
+## Voice notes
+
+Send a voice message, or attach an .ogg, .opus, .mp3, .wav or .m4a file, in a mapped channel or a roleplay thread. It is
+transcribed on this PC with `whisper_model` (English only) and answered like a typed message: Neuro gets `[voice note] text`.
+Anyone who can write in the channel can do this, also with `voice_listen = "owner"`. The transcript is saved in the chat history,
+but not posted or logged. If nothing can be made out, the bot says "couldn't hear that voice note".
+
+Settings under `[voice_notes]`; restart the bot after a change: `enabled = false` turns it off, and larger files than `max_mb = 10`
+are only mentioned to Neuro by name. Of a long recording only the first 5 minutes are heard. The first voice note takes a few
+seconds longer, because the model is loaded; it is freed after 2 minutes without one. On a host this is off unless
+`voice_listen` under `[deployment]` is on.
+
+## Daily brief
+
+With `[brief] enabled = true` (off by default) Neuro posts one message a day, at or after `time_local` ("HH:MM", the time of the
+computer the service runs on): what you talked about yesterday, your reminders for today, something Neuro remembered about you, and
+the beginning of yesterday's diary entry. What is empty is left out. It goes to the channel of `chat_id` (empty =
+`active_chat_id`; write it exactly as in `channels`), or to the main channel if that chat has none.
+
+**Everyone in that channel can read it**, and "yesterday" covers all chats except roleplays, also those from the terminal. Private
+reminders are not listed. It costs one Gemini request and waits until the bot is connected. Restart the service after a change.
+
+## What Neuro can do by herself
+
+Just ask ("remind me in 2h to call Anna"). While she answers, Neuro can save, list and forget what she knows about you, set and
+list reminders, search the web and this chat, roll dice, flip a coin and pick an option. Today's diary entry and the stats are for
+the owner only, and so is the web search while `[search] owner_only = true`. A guest only ever reaches their own memories and reminders.
+
+- A reminder set from the terminal comes in the main channel, and needs `owner_user_id`.
+- After a web search she cannot save, forget or set anything in the same turn, so that a web page cannot make her do it.
+- What she forgets is hidden, not deleted. A fact that you pinned on the brain page she cannot forget.
+- Each round of tools is one more Gemini request, at most `[tools] max_rounds` (3) and then the answer. `[tools] enabled = false` turns
+  it off. She has no tools in a roleplay, for reactions, for `/watch`, and when she speaks up by herself.
+
 ## Commands
 
 They work in every mapped channel. All of `/rp` except `list` also works elsewhere on the server.
@@ -294,12 +329,21 @@ Neuro remembers them: a command and its answer are written into the channel's ch
 - `/import <chat_id>` replays a chat into a new public thread of the current channel, oldest first. It takes an id or a
   title. Discord limits how fast bots post, so long chats take a while. Messages you write in the
   thread are not sent to the companion.
-- `/remind in <10m> <text>` reminds you in the same channel (s, m, h or d, from 10 seconds to 30 days). `/reminders` lists
-  yours and `/unremind <id>` cancels one.
+- `/mood` shows Neuro's energy and mischief. It costs no request.
+- `/note add <text>` (owner only) leaves Neuro an instruction on how to behave. It is used when Neuro talks to you, not with
+  guests or in roleplays. One line of up to 200 characters, 40 notes at most; the oldest makes room. `/note list` shows them.
+  The notes are visible in the channel. To change or remove one, edit `memory/persona_notes.md`.
+- `/remind in <10m> <text> [private]` reminds you in the same channel (s, m, h or d, from 10 seconds to 30 days). With `private`
+  it comes as a direct message, and `/reminders` shows it as "(private)". If Discord refuses the message, Neuro tells you once
+  in the channel, without the text, and keeps trying for about a day before dropping it: allow direct messages from server members in
+  the server's privacy settings. `[reminders] dm_option = false` removes the option. `/reminders` lists yours and
+  `/unremind <id>` cancels one.
 - `/search <query>` looks something up on the web and shows the sources (owner only while `[search] owner_only = true`). It needs a
   LangSearch key: `python -c "import getpass, keyring; keyring.set_password('langsearch','api_key',getpass.getpass('Key: '))"`.
 - `/rp start <scenario> [title]` starts a roleplay in a new thread, `/rp list` lists the running ones. In the thread:
   `/rp status`, `/rp rename <new_title>` and `/rp end`. See Roleplay.
+- `/say <text>` posts the text in Neuro's voice as an MP3 file (owner only), up to `[tts_say] max_chars` characters (800).
+  Emoji are left out of the speech. It uses Fish Audio, not Gemini, and works without a voice call.
 - `/screenshot [text]` shows Neuro your screen (owner only, see Screenshots).
 - `/status` shows requests today, the model and the mood.
 - `/watch on` (owner only) shows Neuro your screen every 600 seconds, at most 6 times an hour, and it comments in that

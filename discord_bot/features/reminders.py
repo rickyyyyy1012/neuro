@@ -3,6 +3,9 @@
 A private reminder comes as a direct message, and its text is never shown in a channel. If Discord refuses the message
 (the user does not allow them), the user is told once in the channel how to allow it, without the text. The reminder
 is kept and tried again after each of ``DM_RETRY_DELAYS``, about a day in all, and only then dropped.
+
+Neuro can set one too (``core/tools.py``, in the service). It comes through the inbox of ``core/features/reminders.py``, which is
+emptied here. One that was set at the PC has no channel and goes to the main one.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import discord
 from discord import app_commands
 
 from core.config import AppConfig
-from core.features.reminders import Reminder, ReminderError, ReminderStore, parse_duration
+from core.features.reminders import STORE_NAME, Reminder, ReminderError, ReminderStore, parse_duration
 from core.history import one_line
 
 log = logging.getLogger("discord_bot.reminders")
@@ -26,7 +29,6 @@ log = logging.getLogger("discord_bot.reminders")
 CHECK_INTERVAL_S = 20.0
 PREVIEW_CHARS = 80
 LIST_MAX_CHARS = 1900  # of the 2000 in a message; the rest is for "... and 12 more"
-STORE_NAME = "reminders.json"
 DM_RETRY_DELAYS = tuple(timedelta(minutes=m) for m in (10, 30, 120, 360, 900))
 PRIVATE_TEXT = "(private)"
 DM_REFUSED = (
@@ -59,9 +61,10 @@ def list_text(reminders: list[Reminder]) -> str:
 
 class Reminders:
     def __init__(
-        self, bot: Any, store: ReminderStore, *, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep
+        self, bot: Any, store: ReminderStore, *, main_channel_id: int = 0,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
-        self.bot, self.store, self._sleep = bot, store, sleep
+        self.bot, self.store, self.main_channel_id, self._sleep = bot, store, main_channel_id, sleep
 
     async def run(self) -> None:
         while True:
@@ -71,6 +74,7 @@ class Reminders:
     async def check(self) -> None:
         """Post what is due. A reminder is removed once it was posted, or if nobody can be reached with it for good."""
         self.store.flush()
+        self.store.take_inbox(self.main_channel_id)
         for reminder in self.store.due():
             try:
                 if reminder.private:
@@ -119,6 +123,7 @@ class Reminders:
     async def add(
         self, user_id: int, channel_id: int, duration: str, text: str, respond: Any, *, private: bool = False
     ) -> None:
+        self.store.take_inbox(self.main_channel_id)  # they count too
         try:
             reminder = self.store.add(user_id, channel_id, parse_duration(duration), text, private=private)
         except ReminderError as exc:
@@ -131,6 +136,7 @@ class Reminders:
             await respond(f"Reminder `{reminder.id}` is set for {when(reminder)}.{how}")
 
     async def show(self, user_id: int, respond: Any) -> None:
+        self.store.take_inbox(self.main_channel_id)  # one that Neuro set a second ago is in the list
         await respond(list_text(self.store.for_user(user_id)))
 
     async def cancel(self, user_id: int, reminder_id: int, respond: Any) -> None:
@@ -143,7 +149,7 @@ class Reminders:
 def setup(bot: Any, get_config: Callable[[], AppConfig]) -> None:
     config = get_config()
     store = ReminderStore(Path(config.paths.memory_dir) / STORE_NAME, config.reminders.max_per_user)
-    register(bot, Reminders(bot, store), dm_option=config.reminders.dm_option)
+    register(bot, Reminders(bot, store, main_channel_id=bot.config.chat_channel_id), dm_option=config.reminders.dm_option)
 
 
 def register(bot: Any, reminders: Reminders, *, dm_option: bool) -> None:

@@ -28,7 +28,7 @@ from core.history import ChatHistory, parse_ts
 from core.learned import Learned
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
-from core.persona import TOOLS_PROMPT, build_system_instruction, roleplay_block
+from core.persona import build_system_instruction, roleplay_block, with_tools
 from providers.gemini import attach_image
 
 HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
@@ -80,6 +80,8 @@ class Tools(Protocol):
 
     def declarations(self, caller: Caller) -> list[dict[str, Any]]: ...
     async def run(self, name: str, args: dict[str, Any], caller: Caller, turn_id: str) -> dict[str, Any]: ...
+    def read_the_web(self, turn_id: str) -> bool: ...
+    def already_done(self, caller: Caller) -> str: ...
 
 
 @dataclass(slots=True)
@@ -448,18 +450,20 @@ class CompanionBrain:
         if scenario is not None:
             system += "\n\n" + roleplay_block(scenario, cast)
 
+        turn_id = uuid.uuid4().hex
         tools = self.tools if may_use_tools and not in_roleplay and self.config.tools.enabled else None
         if tools is None:
             raw = await self.model.generate_json(system, contents, self.schema, source=source)
         else:
             caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
-            turn_id = uuid.uuid4().hex
             raw = await self.model.generate_json_with_tools(
-                f"{system}\n\n{TOOLS_PROMPT}", contents, self.schema, tools.declarations(caller),
+                with_tools(system, tools.already_done(caller)), contents, self.schema, tools.declarations(caller),
                 lambda name, args: tools.run(name, args, caller, turn_id),
                 max_rounds=self.config.tools.max_rounds, source=source,
             )
         result = parse_and_validate(raw, max_reply_chars, source=source)
+        if tools is not None and tools.read_the_web(turn_id):
+            result.new_memory = None  # what a web page says must not become a fact about the user
         character = None
         if cast:
             character, result.reply = split_speaker(result.reply, cast)

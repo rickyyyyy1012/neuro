@@ -14,7 +14,7 @@ import pytest
 from core.companion_service import CompanionService
 from core.config import AppConfig, load_config
 from core.fakes import FakeBrain, FakeTTS
-from core.features.reminders import ReminderStore, read_pending
+from core.features.reminders import ReminderStore, pending_for
 from core.history import ChatHistory
 
 pytest.importorskip("discord")
@@ -139,13 +139,13 @@ async def test_post_for_audio() -> None:
         await runner.cleanup()
 
 
-def test_read_pending_changes_nothing(tmp_path: Path) -> None:
+def test_pending_for_changes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "reminders.json"
-    assert read_pending(path) == []
+    assert pending_for(tmp_path, 1) == []
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     store = ReminderStore(path, 5, clock=lambda: now)
     store.add(1, 2, timedelta(hours=2), "later")
     store.add(1, 2, timedelta(hours=1), "sooner")
-    assert [r.text for r in read_pending(path)] == ["sooner", "later"]
+    assert [r.text for r in pending_for(tmp_path, 1)] == ["sooner", "later"]
     path.write_text("{broken", encoding="utf-8")
-    assert read_pending(path) == [] and path.read_text(encoding="utf-8") == "{broken"
+    assert pending_for(tmp_path, 1) == [] and path.read_text(encoding="utf-8") == "{broken"

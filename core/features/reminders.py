@@ -1,12 +1,19 @@
-"""Reminders: what is pending, and when it is due. Used by the Discord bot only (``discord_bot/features/reminders.py``).
+"""Reminders: what is pending, and when it is due. The Discord bot posts them (``discord_bot/features/reminders.py``).
 
-The bot is the only writer of ``memory/reminders.json``; the service has no part in this, so there is no ``setup``.
-Reminder text is private: it must never be logged.
+The bot is the only writer of ``memory/reminders.json``: its ``ReminderStore`` holds everything in memory. The service, where
+Neuro sets a reminder by herself (``core/tools.py``), hands it over instead: ``hand_over`` writes one file into
+``memory/reminders_inbox/``, and the bot takes it into its store with ``ReminderStore.take_inbox``.
+
+A file is deleted only after its reminder was saved, so a crash loses nothing. ``taken`` in ``reminders.json`` names the files
+that were saved but may still be there, so one that could not be deleted is not taken twice, not even after its
+reminder was posted.
+
+There is no ``setup``: this is not a feature of the service. Reminder text is private: it must never be logged.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -16,6 +23,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any
+import uuid
 
 log = logging.getLogger("discord_bot.reminders")
 
@@ -23,6 +31,9 @@ MIN_DELAY, MAX_DELAY = timedelta(seconds=10), timedelta(days=30)
 TEXT_MAX_CHARS = 1500  # leaves room for the mention in a Discord message of 2000
 FILE_ATTEMPTS = 5
 FILE_RETRY_S = 0.05
+STORE_NAME = "reminders.json"
+INBOX_DIR = "reminders_inbox"
+MAIN_CHANNEL = 0  # as channel_id in the inbox: the bot's main channel, which the service does not know
 
 _DURATION_RE = re.compile(r"([0-9]{1,9})([smhd])")
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
@@ -54,33 +65,116 @@ class Reminder:
     dm_refusals: int = 0  # how often Discord refused that direct message
 
 
+_DAMAGED = (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError)  # what decoding may raise
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _decode(raw: bytes) -> tuple[int, dict[int, Reminder]]:
-    """Raises ValueError, KeyError, TypeError or AttributeError for anything we did not write."""
+def _clean_text(text: str) -> str:
+    text = text.strip()
+    if not text:
+        raise ReminderError("What should I remind you of?")
+    if len(text) > TEXT_MAX_CHARS:
+        raise ReminderError(f"That text is too long: {TEXT_MAX_CHARS} characters at most.")
+    return text
+
+
+def _too_many(max_per_user: int) -> ReminderError:
+    return ReminderError(f"You already have {max_per_user} reminders, the most I keep for one person.")
+
+
+def _by_due(reminders: Iterable[Reminder]) -> list[Reminder]:
+    return sorted(reminders, key=lambda r: (r.due, r.id))
+
+
+def _to_item(reminder: Reminder) -> dict[str, Any]:
+    return {**asdict(reminder), "due": reminder.due.isoformat()}
+
+
+def _from_item(item: dict[str, Any]) -> Reminder:
+    due = datetime.fromisoformat(item["due"])
+    if due.tzinfo is None:
+        raise ValueError("due time without a time zone")
+    return Reminder(
+        int(item["id"]), int(item["user_id"]), int(item["channel_id"]), due, str(item["text"]),
+        private=bool(item.get("private", False)), dm_refusals=int(item.get("dm_refusals", 0)),  # not in older files
+    )
+
+
+def _decode(raw: bytes) -> tuple[int, dict[int, Reminder], set[str]]:
+    """The next id, what is pending, and the inbox files already taken. Raises one of ``_DAMAGED`` if we did not write it."""
     data = json.loads(raw)
-    found: dict[int, Reminder] = {}
-    for item in data["reminders"]:
-        due = datetime.fromisoformat(item["due"])
-        if due.tzinfo is None:
-            raise ValueError("due time without a time zone")
-        reminder = Reminder(
-            int(item["id"]), int(item["user_id"]), int(item["channel_id"]), due, str(item["text"]),
-            private=bool(item.get("private", False)), dm_refusals=int(item.get("dm_refusals", 0)),  # not in older files
-        )
-        found[reminder.id] = reminder
-    return max(int(data["next_id"]), max(found, default=0) + 1), found
+    found = {reminder.id: reminder for reminder in map(_from_item, data["reminders"])}
+    taken = {str(name) for name in data.get("taken", [])}  # not in older files
+    return max(int(data["next_id"]), max(found, default=0) + 1), found, taken
 
 
-def read_pending(path: Path) -> list[Reminder]:
-    """What is pending, the next one first, for anyone but the bot. Changes nothing; empty if the file cannot be read."""
+# --------------------------------------------------------------------- inbox
+
+
+def _inbox_names(inbox: Path) -> list[str]:
+    """The requests in the inbox, oldest first. Raises OSError if the folder cannot be read."""
     try:
-        _, found = _decode(path.read_bytes())
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        return sorted(name for name in os.listdir(inbox) if name.endswith(".json"))
+    except FileNotFoundError:
         return []
-    return sorted(found.values(), key=lambda r: (r.due, r.id))
+
+
+def _decode_request(raw: bytes) -> Reminder:
+    """Raises one of ``_DAMAGED``. The bot must be able to save and post whatever gets through."""
+    reminder = _from_item(json.loads(raw))
+    if reminder.user_id <= 0 or reminder.channel_id < 0:
+        raise ValueError("no such user or channel")
+    _clean_text(reminder.text).encode("utf-8")
+    return replace(reminder, due=reminder.due.astimezone(timezone.utc), dm_refusals=0)
+
+
+def pending_for(memory_dir: Path, user_id: int) -> list[Reminder]:
+    """This user's reminders for anyone but the bot, those in the inbox included (they have the id 0), the next one first."""
+    waiting: dict[str, Reminder] = {}
+    inbox = memory_dir / INBOX_DIR
+    try:
+        for name in _inbox_names(inbox):  # before the store: one that moves over meanwhile must not be missed
+            try:
+                waiting[name] = _decode_request((inbox / name).read_bytes())
+            except (OSError, *_DAMAGED):
+                continue  # taken a moment ago, or damaged: the bot sees to that
+    except OSError:
+        pass
+    try:
+        _, saved, taken = _decode((memory_dir / STORE_NAME).read_bytes())
+    except (OSError, *_DAMAGED):
+        saved, taken = {}, set()
+    found = [*saved.values(), *(reminder for name, reminder in waiting.items() if name not in taken)]
+    return _by_due(reminder for reminder in found if reminder.user_id == user_id)
+
+
+def hand_over(
+    memory_dir: Path, user_id: int, channel_id: int, due: datetime, text: str, *, private: bool, max_per_user: int
+) -> None:
+    """Leave a reminder for the bot to take. ``channel_id`` may be ``MAIN_CHANNEL``.
+
+    Raises ReminderError if refused, and OSError if it could not be written.
+    """
+    text = _clean_text(text)
+    if len(pending_for(memory_dir, user_id)) >= max_per_user:
+        raise _too_many(max_per_user)
+    item = _to_item(Reminder(0, user_id, channel_id, due.astimezone(timezone.utc), text, private))
+    inbox = memory_dir / INBOX_DIR
+    inbox.mkdir(parents=True, exist_ok=True)
+    path = inbox / f"{time.time_ns()}-{uuid.uuid4().hex}.json"  # sorts by age, and is never used again
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+# --------------------------------------------------------------------- store
 
 
 class ReminderStore:
@@ -95,7 +189,8 @@ class ReminderStore:
         self.path, self.max_per_user = path, max_per_user
         self._clock, self._sleep = clock, sleep
         self._unsaved = False
-        self._next_id, self._pending = self._load()
+        self.inbox = path.parent / INBOX_DIR
+        self._next_id, self._pending, self._taken = self._load()
 
     def _retry(self, action: Callable[[], Any]) -> Any:
         """On Windows a file that is being copied (the backup) cannot be replaced for a moment."""
@@ -106,25 +201,26 @@ class ReminderStore:
                 self._sleep(FILE_RETRY_S)
         return action()
 
-    def _load(self) -> tuple[int, dict[int, Reminder]]:
+    def _load(self) -> tuple[int, dict[int, Reminder], set[str]]:
         """A file that cannot be read at all raises OSError: starting empty would overwrite it later."""
         try:
             raw = self._retry(self.path.read_bytes)
         except FileNotFoundError:
-            return 1, {}
+            return 1, {}, set()
         try:
             return _decode(raw)
-        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
+        except _DAMAGED as exc:
             aside = self.path.with_name(f"{self.path.stem}.corrupt-{self._clock():%Y%m%d-%H%M%S-%f}.json")
             self._retry(lambda: os.replace(self.path, aside))
             log.error("%s is damaged (%s): kept as %s, starting empty", self.path.name, type(exc).__name__, aside.name)
-            return 1, {}
+            return 1, {}, set()
 
     def _save(self) -> None:
-        items = [{**asdict(r), "due": r.due.isoformat()} for r in self._pending.values()]
+        items = [_to_item(r) for r in self._pending.values()]
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
-        text = json.dumps({"next_id": self._next_id, "reminders": items}, ensure_ascii=False, indent=1)
+        data = {"next_id": self._next_id, "taken": sorted(self._taken), "reminders": items}
+        text = json.dumps(data, ensure_ascii=False, indent=1)
         tmp.write_text(text, encoding="utf-8")
         self._retry(lambda: os.replace(tmp, self.path))
         self._unsaved = False
@@ -133,13 +229,9 @@ class ReminderStore:
         self, user_id: int, channel_id: int, delay: timedelta, text: str, *, private: bool = False
     ) -> Reminder:
         """Raises ReminderError if refused, and OSError if it could not be saved (it is not pending then)."""
-        text = text.strip()
-        if not text:
-            raise ReminderError("What should I remind you of?")
-        if len(text) > TEXT_MAX_CHARS:
-            raise ReminderError(f"That text is too long: {TEXT_MAX_CHARS} characters at most.")
+        text = _clean_text(text)
         if len(self.for_user(user_id)) >= self.max_per_user:
-            raise ReminderError(f"You already have {self.max_per_user} reminders, the most I keep for one person.")
+            raise _too_many(self.max_per_user)
         due = self._clock().astimezone(timezone.utc) + delay
         reminder = Reminder(self._next_id, user_id, channel_id, due, text, private)
         self._pending[reminder.id] = reminder
@@ -151,13 +243,62 @@ class ReminderStore:
             raise
         return reminder
 
+    def take_inbox(self, main_channel_id: int) -> None:
+        """Take over what the service left in the inbox. Never raises: what cannot be taken now stays there for later.
+
+        Someone who has too many reminders was already told that this one is set, so it waits for room, or until it is due.
+        """
+        try:
+            names = _inbox_names(self.inbox)
+        except OSError as exc:
+            log.warning("cannot read the reminder inbox (%s)", type(exc).__name__)
+            return
+        self._taken.intersection_update(names)
+        for name in names:
+            path = self.inbox / name
+            try:
+                if name not in self._taken:
+                    request = _decode_request(path.read_bytes())
+                    if len(self.for_user(request.user_id)) >= self.max_per_user and request.due > self._clock():
+                        continue
+                    if not self._admit(name, request, main_channel_id):
+                        return
+                path.unlink()
+            except _DAMAGED as exc:
+                log.error("%s in the reminder inbox is damaged (%s): set aside", name, type(exc).__name__)
+                self._set_aside(path)
+            except OSError as exc:
+                log.warning("%s in the reminder inbox has to wait (%s)", name, type(exc).__name__)
+
+    def _admit(self, name: str, request: Reminder, main_channel_id: int) -> bool:
+        """False if it could not be saved: it is not pending then, and the others would fail as well."""
+        reminder = replace(request, id=self._next_id, channel_id=request.channel_id or main_channel_id)
+        self._pending[reminder.id] = reminder
+        self._taken.add(name)
+        self._next_id += 1
+        try:
+            self._save()
+        except OSError as exc:
+            del self._pending[reminder.id]
+            self._taken.discard(name)
+            log.error("could not write %s (%s), trying again later", self.path.name, type(exc).__name__)
+            return False
+        return True
+
+    @staticmethod
+    def _set_aside(path: Path) -> None:
+        try:
+            os.replace(path, path.with_suffix(".damaged"))
+        except OSError as exc:
+            log.warning("%s could not be set aside (%s)", path.name, type(exc).__name__)
+
     def for_user(self, user_id: int) -> list[Reminder]:
         """This user's reminders, the next one first."""
-        return sorted((r for r in self._pending.values() if r.user_id == user_id), key=lambda r: (r.due, r.id))
+        return _by_due(r for r in self._pending.values() if r.user_id == user_id)
 
     def due(self) -> list[Reminder]:
         now = self._clock()
-        return sorted((r for r in self._pending.values() if r.due <= now), key=lambda r: (r.due, r.id))
+        return _by_due(r for r in self._pending.values() if r.due <= now)
 
     def remove(self, reminder_id: int, user_id: int) -> bool:
         """False if this user has no such reminder.

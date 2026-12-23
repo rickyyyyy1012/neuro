@@ -333,7 +333,8 @@ def test_the_files_of_the_features_are_backed_up(root: Path) -> None:
         conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY)")
         conn.commit()
     names = ("reminders.json", "notes_to_self.md", "curiosity.json", "consolidation.json", "mood_history.jsonl",
-             "diary/2026-12-22.md", "relationships/owner.md", "summaries/42.md")
+             "diary/2026-12-22.md", "relationships/owner.md", "summaries/42.md", "persona_notes.md", "brief_state.json",
+             "reminders_inbox/1-a.json")
     for name in names:
         (memory / name).parent.mkdir(exist_ok=True)
         (memory / name).write_text(name, encoding="utf-8")

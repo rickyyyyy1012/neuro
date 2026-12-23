@@ -7,6 +7,7 @@
         doc_vectors.db                                      the same way, if /doc was used
         summary.md  mood.json  idle_state.json  recent.jsonl  and the other files in MEMORY_FILES
         diary/  relationships/  summaries/                  the folders in MEMORY_DIRS
+        reminders_inbox/*.json                              reminders that the bot has not taken over yet
         history/*.jsonl
         config.toml                                         only with [backup] include_config = true
 
@@ -113,6 +114,13 @@ def _build(tmp_dir: Path, config: AppConfig, root: Path) -> None:
         elif name == "vectors.db":
             print(f"backup warning: {database} does not exist, skipped", file=sys.stderr)
 
+    # Before reminders.json: the bot moves them there, and one that is in both is not taken twice.
+    for file in (memory_dir / "reminders_inbox").glob("*.json"):
+        (tmp_dir / "reminders_inbox").mkdir(exist_ok=True)
+        try:
+            shutil.copy2(file, tmp_dir / "reminders_inbox" / file.name)
+        except FileNotFoundError:  # moved just now
+            pass
     for name in MEMORY_FILES:
         if (memory_dir / name).exists():
             shutil.copy2(memory_dir / name, tmp_dir / name)

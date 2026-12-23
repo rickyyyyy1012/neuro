@@ -23,7 +23,7 @@ from typing import Any
 
 from core.features._registry import FeatureContext
 from core.features.diary import fit, messages_of, newest_that_fit, read_entry, strip_cues
-from core.features.reminders import read_pending
+from core.features.reminders import pending_for
 from core.history import parse_ts
 from core.memory import DEFAULT_IMPORTANCE, OWNER
 
@@ -184,8 +184,8 @@ class DailyBrief:
             return ""
         lines = [
             f"- {due:%H:%M} {_flat(reminder.text, REMINDER_MAX_CHARS)}"
-            for reminder in read_pending(Path(self.ctx.memory_dir) / "reminders.json")
-            if reminder.user_id == owner and not getattr(reminder, "private", False)  # the brief is posted in a channel
+            for reminder in pending_for(Path(self.ctx.memory_dir), owner)
+            if not reminder.private  # the brief is posted in a channel
             and (due := reminder.due.astimezone(now.tzinfo)).date() <= now.date()
         ]
         if len(lines) > REMINDERS_SHOWN:

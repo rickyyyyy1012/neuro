@@ -920,6 +920,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         from core.brain import CompanionBrain
         from core.history import ChatHistory
         from core.memory import MemoryStore
+        from core.tools import ToolBox
         from core.tts import FishTTS
         from providers.gemini import GeminiProvider
 
@@ -932,6 +933,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
             logs_dir=Path(config.paths.logs_dir), quota=quota, tts=tts,
         )
         features = load_features(context)
+        brain.tools = ToolBox(context)
         idle = IdleController(config, state_path=memory_dir / "idle_state.json", start=time.time())
         closers += [tts.close, memory.close]
 

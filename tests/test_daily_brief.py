@@ -295,7 +295,7 @@ async def test_only_the_owners_public_reminders_of_today(world: World, monkeypat
     world.remind("a guest's", NOW + timedelta(hours=1), GUEST_ID)
     assert world.brief._reminders(NOW) == "**Reminders today**\n- 23:59 tonight"  # noqa: SLF001
     secret = SimpleNamespace(id=9, user_id=OWNER_ID, due=NOW, text="a present", private=True)
-    monkeypatch.setattr("core.features.daily_brief.read_pending", lambda _path: [secret])
+    monkeypatch.setattr("core.features.daily_brief.pending_for", lambda _dir, _user: [secret])
     assert world.brief._reminders(NOW) == ""  # noqa: SLF001
 
 
