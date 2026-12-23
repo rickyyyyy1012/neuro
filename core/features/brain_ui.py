@@ -71,7 +71,7 @@ FORGOTTEN = "manual"  # in superseded_by: forgotten on the page, not replaced by
 ACTIONS = ("pin", "boost", "forget", "restore")
 LABEL_CHARS = 40
 DETAIL_CHARS = 120
-PREVIEW_CHARS = 120
+DIARY_SHOWN = 30  # entries, the newest; whole ones, and the page asks for them every 5 seconds
 NEW_FACT_EVENTS = 20
 RETRIEVAL_EVENTS = 20
 RETRIEVAL_HOURS = 24
@@ -466,7 +466,7 @@ class BrainUI:
         # The page asks every 5 seconds, and these files only grow: read again what has changed.
         self._chats: dict[str, tuple[_Stamp, Counter[date]]] = {}  # chat id -> user messages per local day
         self._requests: tuple[tuple[_Stamp | None, date], int] | None = None
-        self._diary: dict[str, tuple[_Stamp, str]] = {}  # day -> the start of its entry
+        self._diary: dict[str, tuple[_Stamp, str]] = {}  # day -> its entry
 
     async def tick(self, now: datetime) -> None:
         mood.record_mood(self.memory_dir, now)
@@ -555,7 +555,7 @@ class BrainUI:
         passes = read_consolidation_log(Path(self.ctx.logs_dir) / "consolidation.log")
         self._read_changed_diary()
         written = [
-            (datetime.fromtimestamp(stamp[0] / 1e9, tz=now.tzinfo), day) for day, (stamp, _preview) in self._diary.items()
+            (datetime.fromtimestamp(stamp[0] / 1e9, tz=now.tzinfo), day) for day, (stamp, _text) in self._diary.items()
         ]
         feeling = mood.MoodState.load(self.memory_dir / mood.DEFAULT_MOOD_PATH.name)
         feeling.decay(now)
@@ -588,7 +588,7 @@ class BrainUI:
             ],
             "consolidation_history": [{"ts": entry["ts"], "summary": describe_pass(entry)} for entry in reversed(passes)],
             "diary_entries": [
-                {"date": day, "preview": preview} for day, (_stamp_, preview) in sorted(self._diary.items(), reverse=True)
+                {"date": day, "text": text} for day, (_stamp_, text) in sorted(self._diary.items(), reverse=True)[:DIARY_SHOWN]
             ],
         }
 
@@ -604,7 +604,7 @@ class BrainUI:
                     text = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                known = (stamp, _shorten(_FRONT_MATTER.sub("", text, count=1), PREVIEW_CHARS))
+                known = (stamp, _FRONT_MATTER.sub("", text, count=1).strip())
             seen[path.stem] = known
         self._diary = seen
 
