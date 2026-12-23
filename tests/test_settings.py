@@ -60,7 +60,7 @@ async def test_settings_modal_save_updates_config_preserves_unknown_and_reopens(
     app = ChatApp(provider=FakeProvider(chunk_delay_seconds=0.0), config=cfg, config_path=cfg_path)
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
         patch("keyring.set_password") as mock_set,
     ):
@@ -114,7 +114,7 @@ async def test_fish_voice_id_from_settings_reaches_tts_body(tmp_path: Path, monk
         assert session.calls[0]["headers"]["model"] == "s3-pro-free"
         return session.calls[0]["json"]
 
-    with patch("ui.chat.today_ok_count", return_value=0), patch("keyring.get_password", return_value=None):
+    with patch("ui.chat.requests_today", return_value=0), patch("keyring.get_password", return_value=None):
         async with app.run_test(size=(100, 40)) as pilot:
             assert "reference_id" not in await tts_body()  # default config: blank voice
 
@@ -161,7 +161,7 @@ async def test_settings_api_key_is_masked_and_blank_does_not_overwrite(tmp_path:
     )
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value="secret-existing-key"),
         patch("keyring.set_password") as mock_set,
     ):
@@ -194,7 +194,7 @@ async def test_settings_api_key_stores_new_value_in_keyring_only(tmp_path: Path)
     )
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
         patch("keyring.set_password") as mock_set,
     ):
@@ -224,7 +224,7 @@ async def test_settings_modal_stays_open_on_invalid_integer(tmp_path: Path) -> N
     )
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
     ):
         async with app.run_test(size=(100, 40)) as pilot:
@@ -258,7 +258,7 @@ async def test_thinking_level_hot_reloads_into_gemini_provider(tmp_path: Path) -
     app = ChatApp(provider=provider, config=cfg, config_path=cfg_path)
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
     ):
         async with app.run_test(size=(100, 40)) as pilot:

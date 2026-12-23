@@ -149,8 +149,9 @@ class TTSSection:
 
 @dataclass(slots=True)
 class QuotaSection:
-    daily_limit: int = 500
+    daily_limit: int = 500  # of each model
     reserve_for_user: int = 100
+    switch_model_at: int = 450  # requests of [model] default in a day, then the fallback answers; 0 = never
 
 
 @dataclass(slots=True)
@@ -342,6 +343,7 @@ class AppConfig:
             "quota": {
                 "daily_limit": self.quota.daily_limit,
                 "reserve_for_user": self.quota.reserve_for_user,
+                "switch_model_at": self.quota.switch_model_at,
             },
             "idle": {
                 "sleepy_after_s": self.idle.sleepy_after_s,
@@ -485,6 +487,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
         quota=QuotaSection(
             daily_limit=int(quota_raw.get("daily_limit", 500)),
             reserve_for_user=int(quota_raw.get("reserve_for_user", 100)),
+            switch_model_at=int(quota_raw.get("switch_model_at", 450)),
         ),
         idle=IdleSection(
             sleepy_after_s=float(idle_raw.get("sleepy_after_s", 300)),

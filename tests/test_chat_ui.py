@@ -15,7 +15,7 @@ async def test_chat_app_streams_response_and_updates_counter() -> None:
     provider = FakeProvider(chunks=expected_chunks, chunk_delay_seconds=0.0)
     app = ChatApp(provider=provider, system_prompt="You are helpful.")
 
-    with patch("ui.chat.today_ok_count", side_effect=[0, 1]) as mock_count:
+    with patch("ui.chat.requests_today", side_effect=[0, 1]) as mock_count:
         async with app.run_test() as pilot:
             await pilot.pause()
             counter = app.query_one("#request-counter", Static)
@@ -60,7 +60,7 @@ async def test_chat_app_memory_round_trip(tmp_path) -> None:
     app = ChatApp(provider=provider, system_prompt="Be concise.", memory=store)
 
     try:
-        with patch("ui.chat.today_ok_count", return_value=0):
+        with patch("ui.chat.requests_today", return_value=0):
             async with app.run_test() as pilot:
                 await pilot.pause()
                 assert "Memory: on" in str(app.query_one("#memory-status", Static).render())

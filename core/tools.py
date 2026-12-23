@@ -39,7 +39,8 @@ from core.features.web_search import SearchError, WebSearch, clean_query
 from core.history import one_line, parse_ts
 from core.memory import DEFAULT_IMPORTANCE, OWNER
 from core.mood import MoodState
-from core.telemetry import today_ok_count
+from core.quota import daily_limit
+from core.telemetry import requests_today
 
 LOG_NAME = "tool_calls.jsonl"
 TIMEOUT_S = 20.0
@@ -571,7 +572,7 @@ class ToolBox:
         mood = MoodState.load(self._memory_dir / "mood.json")
         mood.decay(now)
         result: dict[str, Any] = {
-            "requests_today": today_ok_count(config.paths.requests_log, now=now), "daily_limit": config.quota.daily_limit,
+            "requests_today": requests_today(config.paths.requests_log, now=now), "daily_limit": daily_limit(config),
             "mood": mood.describe(),
         }
         try:

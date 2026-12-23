@@ -16,7 +16,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.config import load_config
-from core.telemetry import DEFAULT_REQUESTS_LOG, today_ok_count
+from core.telemetry import DEFAULT_REQUESTS_LOG, requests_today
 from providers.gemini import GeminiProvider
 
 
@@ -30,7 +30,7 @@ async def run_live_check() -> int:
         return 1
 
     log_path = REPO_ROOT / (config.paths.requests_log or DEFAULT_REQUESTS_LOG)
-    before_count = today_ok_count(path=log_path)
+    before_count = requests_today(path=log_path)
     if before_count >= 1:
         print("live_check already ran today; refusing to spend another request")
         return 0
@@ -51,7 +51,7 @@ async def run_live_check() -> int:
         print(chunk, end="", flush=True)
 
     latency_ms = (time.perf_counter() - start) * 1000.0
-    after_count = today_ok_count(path=log_path)
+    after_count = requests_today(path=log_path)
     print()
     print(f"Latency: {latency_ms:.1f} ms")
     print(f"Requests today (after): {after_count}")

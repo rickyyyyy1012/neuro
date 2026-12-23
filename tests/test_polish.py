@@ -86,7 +86,7 @@ async def test_ctrl_c_does_not_quit_and_f2_copies_last_response(tmp_path: Path) 
     )
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("ui.chat.set_clipboard") as mock_set,
     ):
         async with app.run_test(size=(100, 30)) as pilot:
@@ -120,7 +120,7 @@ async def test_right_click_pastes_into_chat_input(tmp_path: Path) -> None:
     )
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("ui.chat.get_clipboard", return_value="pasted text"),
     ):
         async with app.run_test(size=(100, 30)) as pilot:
@@ -143,7 +143,7 @@ async def test_settings_modal_keyboard_navigation_and_escape(tmp_path: Path) -> 
     )
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
         patch("keyring.set_password"),
     ):

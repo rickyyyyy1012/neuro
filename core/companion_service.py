@@ -13,7 +13,9 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id, sent while it is made; 404 if unknown.
 - the endpoints of the plug-in features (``core/features/_registry.py``), with the same token.
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
-- ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model"}``.
+- ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model", "requests", "model_limit"}``.
+                                         ``requests`` is today's count of each model, which has a limit of ``model_limit``; the
+                                         first three are of all models together. ``model`` is the one that answers now.
 - ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
 - ``GET  /history/{chat_id}/messages?token=...`` -> ``[{"ts", "role", "content"}]``; 404 if unknown.
 - ``POST /history/append`` ``{"chat_id", "speaker", "turns": [{"role", "content"}]}`` -> ``{"ok", "appended"}``: turns without a
@@ -130,6 +132,8 @@ from core.history import (
     one_line,
 )
 from core.process_control import stop_on_ctrl_break
+from core.quota import daily_limit, model_now, models, remaining
+from core.telemetry import DailyUsage
 
 HOST = "127.0.0.1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -324,6 +328,7 @@ class CompanionService:
         self.status_source = status_source or self._default_status
         self.idle = idle  # core.idle.IdleController; None disables the proactive scheduler
         self.quota = quota  # core.quota.QuotaGuard
+        self._usage = DailyUsage(config.paths.requests_log)
         self.clock = clock
         self._busy = asyncio.Lock()  # one turn at a time; it lets those who wait in one after the other
         self._waiting: list[tuple[web.WebSocketResponse, dict[str, Any]]] = []  # chat messages without a turn yet
@@ -509,16 +514,16 @@ class CompanionService:
 
     def _default_status(self) -> dict[str, Any]:
         from core.mood import MoodState
-        from core.telemetry import today_ok_count
 
-        ok_count = today_ok_count(self.config.paths.requests_log)
-        limit = self.config.quota.daily_limit
+        config, used = self.config, self._usage.today()
         return {
-            "ok_count": ok_count,
-            "daily_limit": limit,
-            "remaining": max(0, limit - ok_count),
+            "ok_count": used.total(),
+            "daily_limit": daily_limit(config),
+            "remaining": remaining(config, used),
+            "requests": {model: used[model] for model in models(config)},
+            "model_limit": config.quota.daily_limit,
             "mood": MoodState.load(Path(self.config.paths.memory_dir) / "mood.json").to_dict(),
-            "model": self.config.model.default,
+            "model": model_now(config, used),
         }
 
     async def status(self, request: web.Request) -> web.Response:

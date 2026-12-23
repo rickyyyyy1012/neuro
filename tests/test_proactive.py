@@ -144,6 +144,7 @@ async def test_quota_guard_blocks_proactive(tmp_path: Path) -> None:
 async def test_real_quota_guard_keeps_reserve_for_user(tmp_path: Path) -> None:
     """remaining (500 - 401 = 99) is not above reserve_for_user (100): no proactive turn."""
     cfg = _cfg(tmp_path)
+    cfg.model.default = "m"
     log = Path(cfg.paths.requests_log)
     now = datetime.now(timezone.utc)
     for _ in range(401):
@@ -155,8 +156,9 @@ async def test_real_quota_guard_keeps_reserve_for_user(tmp_path: Path) -> None:
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}):
             clock.t += 100
             assert await server.scheduler_tick() is None
-        log_request(provider="g", model="m", est_input_tokens=1, latency_ms=1, ok=False, path=log, ts=now)
-        assert not guard.can_proactive()  # failed requests do not change the count
+        log_request(provider="g", model="m", est_input_tokens=1, latency_ms=1, ok=False, error="rate_limited_429",
+                    path=log, ts=now)
+        assert guard.remaining() == 99  # a refused request does not change the count
     finally:
         await server.stop()
 

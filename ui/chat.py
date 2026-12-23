@@ -28,16 +28,16 @@ from core.config import DEFAULT_CONFIG_PATH, AppConfig
 from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
 from core.persona import roleplay_block
-from core.telemetry import today_ok_count
+from core.quota import daily_limit
+from core.telemetry import requests_today
 from providers.base import LLMProvider
 from ui.history import HistoryResult, HistoryScreen
 from ui.settings import SettingsScreen
 from ui.theme import THEMES, get_icons, next_theme_name, resolve_theme_name
 from ui.widgets import Entry, Palette, render_entry
 
-__all__ = ["ChatApp", "PasteInput", "DAILY_REQUEST_LIMIT"]
+__all__ = ["ChatApp", "PasteInput"]
 
-DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
 REPLY_QUOTE_CHARS = 60  # how much of a replied-to Discord message is shown
@@ -258,7 +258,7 @@ class ChatApp(App[None]):
         return f"Memory: {'on' if self._memory_enabled() else 'off'}"
 
     def _format_counter(self) -> str:
-        return f"Requests today: {self.request_count} / {DAILY_REQUEST_LIMIT}"
+        return f"Requests today: {self.request_count} / {daily_limit(self.config)}"
 
     def _refresh_header(self) -> None:
         self.query_one("#brand", Static).update(f"{self.icons.brand} {self.app_title}")
@@ -282,7 +282,7 @@ class ChatApp(App[None]):
 
     def _refresh_counter(self, *, initial: bool = False) -> None:
         previous = self.request_count
-        self.request_count = today_ok_count(self.config.paths.requests_log)
+        self.request_count = requests_today(self.config.paths.requests_log)
         counter = self.query_one("#request-counter", Static)
         counter.update(self._format_counter())
         if not initial and self.request_count != previous:

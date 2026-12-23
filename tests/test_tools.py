@@ -334,7 +334,7 @@ async def test_owner_only_tools(box: Box) -> None:
     log_request(provider="gemini", model="m", est_input_tokens=1, latency_ms=1, ok=True, ts=NOW,
                 path=box.config.paths.requests_log)
     stats = await box.call("stats")
-    assert (stats["requests_today"], stats["daily_limit"], stats["facts_about_owner"]) == (1, 500, 1)
+    assert (stats["requests_today"], stats["daily_limit"], stats["facts_about_owner"]) == (1, 1000, 1)  # two models
     assert stats["mood"].startswith("energy medium")
     assert "/diary today" in (await box.call("diary_today"))["message"]
     (box.memory_dir / "diary").mkdir()
@@ -486,7 +486,7 @@ async def test_a_guest_who_asks_for_an_owner_tool(box: Box) -> None:
     _, client = await _turn(box, _calls("stats"), speaker=GUEST)
     assert client.results(1)[0]["error"] == "owner_only"
     _, client = await _turn(box, _calls("stats"))
-    assert client.results(1)[0]["daily_limit"] == 500
+    assert client.results(1)[0]["daily_limit"] == 1000
 
 
 async def test_a_repeated_call_that_leaves_out_a_default_is_the_same_change(box: Box) -> None:
