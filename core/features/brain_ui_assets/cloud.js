@@ -1,95 +1,78 @@
-// The 3D cloud: lit points are memories, the dim ones around them only fill the shape. It knows nothing of the page
-// around it; app.js gives it the data and hears about hovers and clicks.
+// The 3D scene: a dot is a memory, its colour is its group. It knows nothing of the page around it; app.js gives it the
+// data and hears about hovers and clicks. Drag the background to turn it, with the right button (or Shift, or two fingers)
+// to move it, and a dot to pull that one somewhere else.
 import * as THREE from "./three.module.min.js";
-import {
-  ambientAlpha, clamp, createdMs, hexToRgb, litSize, lobeView, pointInBall, seededRandom, shadeOf, usedRecently,
-} from "./logic.mjs";
+import { clamp, createdMs, discSize, hexToRgb, lobeView, shadeOf, usedRecently } from "./logic.mjs";
 
-const AMBIENT = 800;
-const SHAPE = [1, 0.72, 0.72]; // semi-axes of the ellipsoid. The server's places are in a ball of radius 1, so they fit in too
-const SCALE = 0.7; // of the ellipsoid: about 65% of the window's height, seen from the start
-const DISTANCE = { start: 1.9, min: 0.6, max: 2.2 };
-const ORBIT_SPEED = 0.02; // rad/s
-const RESUME_MS = 6000;
+const BACKGROUND = "#101318"; // as --ground in app.css
+const SHAPE = [1, 0.74, 0.74]; // the server's places are in a ball; a window is wider than high
+const VIEW_ANGLE = 45; // degrees, of the camera from top to bottom
+const DISTANCE = { start: 1.9, min: 0.45, max: 3.4 };
+const ORBIT_SPEED = 0.025; // rad/s, until somebody takes hold of it: text is hard to read while it moves
 const HOME = { theta: 0.35, phi: 1.36, distance: DISTANCE.start, x: 0, y: 0, z: 0 }; // x, y, z: what the camera looks at
-const CLOSE_UP = 0.75; // distance to a memory that was searched for
-const FLIGHT_MS = 400;
-const LOBE_FLIGHT_MS = 900; // to a person and back
+const REACH = 1.2; // how far from the middle it can be moved
+const CLOSE_UP = 0.85; // distance to a memory that was searched for
+const FLIGHT_MS = 550;
 const LIGHT_MS = 800; // along an edge
-const FADE_MS = 1200;
 const ARRIVE_MS = 450;
 const ARRIVE_STEP_MS = 40;
-const ARRIVE_ALL_MS = 4000; // with many memories the steps are shorter
+const ARRIVE_ALL_MS = 2500; // with many memories the steps are shorter
 const PULSE_MS = 1200;
 const BIRTH_MS = 1600;
-const SWEEP_MS = 1500;
-const LENS_PX = 120;
 const HOVER_PX = 14;
 const CLICK_PX = 5;
-const MAX_LABELS = 28;
+const MAX_LABELS = 40;
+const TURN = 0.005; // rad per pixel
 const FLOWN = Object.keys(HOME);
-const EASED = ["theta", "phi", "distance", "shift"];
-const EASED_SPEED = [14, 14, 9, 5];
-const UNIT = 0.1; // attribute sizes per size in the design (1.2 to 2.5)
+const FLOWN_SPEED = [14, 14, 10, 18, 18, 18];
+const QUAD = 2.6; // the square a dot is drawn in, in diameters: the rest is for its halo
 
 const POINT_VERTEX = `
 attribute vec3 aColor;
-attribute float aSize, aAlpha, aGlow, aPulse, aPhase;
-uniform float uTime, uGain, uSweep, uPixels, uDrift, uFade, uBloom;
-uniform vec3 uShape;
+attribute float aSize, aAlpha, aGlow, aPulse;
+uniform float uRatio, uZoom, uDistance;
 varying vec3 vColor;
-varying float vAlpha, vGlow, vPulse;
-void main() {
-  vec3 at = position * uShape;
-  at += uDrift * length(position) * vec3(sin(uTime * 0.21 + aPhase), sin(uTime * 0.17 + aPhase * 2.3), cos(uTime * 0.19 + aPhase * 1.7));
-  vec4 seen = modelViewMatrix * vec4(at, 1.0);
-  gl_Position = projectionMatrix * seen;
-  float away = max(-seen.z, 0.01);
-  gl_PointSize = min(aSize * (1.0 + 0.45 * uBloom) * uPixels / away, uPixels * 0.7);
-  float fromSweep = (gl_Position.x / gl_Position.w - uSweep) * 3.0;
-  vColor = aColor;
-  vAlpha = aAlpha * uFade * uGain * (1.0 + 1.5 * exp(-fromSweep * fromSweep)) * smoothstep(0.03, 0.3, away);
-  vGlow = aGlow;
-  vPulse = aPulse;
-}`;
-const POINT_FRAGMENT = `
-uniform sampler2D uSprite;
-uniform float uBloom;
-varying vec3 vColor;
-varying float vAlpha, vGlow, vPulse;
-void main() {
-  float light = texture2D(uSprite, gl_PointCoord).r;
-  vec3 color = mix(vColor, vec3(0.749, 0.957, 1.0), vPulse * 0.7);
-  color = mix(color, vec3(0.961, 0.969, 1.0), smoothstep(0.55, 1.0, light) * 0.75);
-  gl_FragColor = vec4(color * light * (1.0 + (vGlow + vPulse + uBloom) * (1.0 - light)), min(vAlpha, 1.6));
-}`;
-const EDGE_VERTEX = `
-attribute float aAlpha, aPulse;
-uniform float uGain, uSweep;
-varying float vAlpha, vPulse;
+varying float vAlpha, vGlow, vPulse, vPixels, vFar;
 void main() {
   vec4 seen = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * seen;
-  float fromSweep = (gl_Position.x / gl_Position.w - uSweep) * 3.0;
-  vAlpha = aAlpha * uGain * (1.0 + 1.5 * exp(-fromSweep * fromSweep)) * smoothstep(0.03, 0.3, -seen.z);
+  float away = max(-seen.z, 0.01);
+  vPixels = aSize * uZoom / away * uRatio;
+  gl_PointSize = vPixels * ${QUAD.toFixed(1)};
+  vColor = aColor;
+  vAlpha = aAlpha * smoothstep(0.03, 0.25, away);
+  vGlow = aGlow;
   vPulse = aPulse;
+  vFar = smoothstep(-0.3, 1.0, away - uDistance);
+}`;
+const POINT_FRAGMENT = `
+uniform vec3 uGround;
+uniform float uGlow;
+varying vec3 vColor;
+varying float vAlpha, vGlow, vPulse, vPixels, vFar;
+void main() {
+  float away = length(gl_PointCoord - 0.5) * vPixels * ${QUAD.toFixed(1)}; // from the middle, in pixels
+  float radius = vPixels * 0.5;
+  float disc = 1.0 - smoothstep(radius - 1.0, radius + 0.5, away);
+  float ring = 1.0 - smoothstep(radius + 1.5, radius + 3.0, away); // sets it off from what is behind it
+  float halo = pow(clamp(1.0 - (away - radius) / (radius * ${(QUAD - 1).toFixed(1)}), 0.0, 1.0), 2.0);
+  vec3 color = mix(mix(vColor, vec3(1.0), 0.35 * vPulse), uGround, 0.5 * vFar);
+  float around = max(halo * min(0.75, 0.3 * vGlow + 0.6 * vPulse + 0.45 * uGlow), 0.0);
+  float alpha = max(max(disc, ring * 0.9), around);
+  vec3 outside = mix(uGround, color, clamp(around, 0.0, 1.0) / max(alpha, 0.001));
+  gl_FragColor = vec4(mix(outside, color, disc), alpha * vAlpha);
+}`;
+const EDGE_VERTEX = `
+attribute float aAlpha;
+varying float vAlpha;
+void main() {
+  vec4 seen = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * seen;
+  vAlpha = aAlpha * smoothstep(0.03, 0.3, -seen.z);
 }`;
 const EDGE_FRAGMENT = `
-varying float vAlpha, vPulse;
-void main() { gl_FragColor = vec4(mix(vec3(0.961, 0.969, 1.0), vec3(0.749, 0.957, 1.0), vPulse), vAlpha); }`;
-
-function sprite() { // white core, then a halo that fades to black; black adds nothing
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 128;
-  const context = canvas.getContext("2d");
-  const light = context.createRadialGradient(64, 64, 0, 64, 64, 64);
-  for (const [at, value] of [[0, 255], [0.1, 250], [0.18, 150], [0.3, 62], [0.5, 20], [0.75, 5], [1, 0]]) {
-    light.addColorStop(at, `rgb(${value}, ${value}, ${value})`);
-  }
-  context.fillStyle = light;
-  context.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(canvas);
-}
+varying float vAlpha;
+void main() { gl_FragColor = vec4(0.71, 0.76, 0.84, vAlpha); }`;
 
 function geometryOf(count, sizes) {
   const geometry = new THREE.BufferGeometry();
@@ -100,33 +83,19 @@ function geometryOf(count, sizes) {
   return geometry;
 }
 
-function starColor(node, color) { // the speaker's; a core memory is nearly white, with a trace of it
-  const own = hexToRgb(color);
-  return node.importance >= 4 ? own.map((value, i) => value * 0.45 + [0.961, 0.969, 1][i] * 0.55) : own;
+const POINT_ATTRIBUTES = { position: 3, aColor: 3, aSize: 1, aAlpha: 1, aGlow: 1, aPulse: 1 };
+const inScene = (node) => node.pos.map((value, axis) => value * SHAPE[axis]);
+const byDepth = (a, b) => b.depth - a.depth; // the nearest is drawn last, over the others
+const byWeight = (a, b) => b.weight - a.weight || a.index - b.index;
+
+const ruler = document.createElement("canvas").getContext("2d");
+function widthOf(text, font) { // of a label, in pixels
+  ruler.font = `${font} "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`;
+  return ruler.measureText(text).width + 4;
 }
-
-const POINT_ATTRIBUTES = { position: 3, aColor: 3, aSize: 1, aAlpha: 1, aGlow: 1, aPulse: 1, aPhase: 1 };
-
-function ambientGeometry() { // a ball of radius 1 that fades towards its rim; the shader stretches it
-  const random = seededRandom(20261223);
-  const geometry = geometryOf(AMBIENT, POINT_ATTRIBUTES);
-  const { position, aColor, aSize, aAlpha, aPhase } = geometry.attributes;
-  for (let i = 0; i < AMBIENT; i += 1) {
-    const { at, r } = pointInBall(random);
-    position.setXYZ(i, ...at);
-    const cold = random() * 0.14;
-    aColor.setXYZ(i, 1 - cold, 1 - cold * 0.5, 1);
-    aSize.setX(i, UNIT * (1.1 + 1.3 * random() ** 3));
-    aAlpha.setX(i, ambientAlpha(r));
-    aPhase.setX(i, random() * 2 * Math.PI);
-  }
-  return geometry;
-}
-
-const byWeight = (a, b) => b.size - a.size || a.index - b.index;
 
 const labelsTouch = (a, b) => a.labelX <= b.labelX + b.labelWidth && b.labelX <= a.labelX + a.labelWidth
-  && Math.abs(a.labelY - b.labelY) <= 16;
+  && Math.abs(a.labelY - b.labelY) <= 19;
 
 export class Cloud {
   // Throws if there is no WebGL. `labels` is an element over the canvas; the callbacks get a node id or null.
@@ -135,63 +104,57 @@ export class Cloud {
     this.labels = labels;
     this.onHover = onHover;
     this.onSelect = onSelect;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
-    this.renderer.setClearColor(0x000000, 1);
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // the colours are used as they are written
+    const ground = hexToRgb(BACKGROUND);
+    this.renderer.setClearColor(new THREE.Color(...ground), 1);
     this.scene = new THREE.Scene();
     this.world = new THREE.Group();
     this.scene.add(this.world);
-    this.camera = new THREE.PerspectiveCamera(45, 1, 0.01, 20);
+    this.camera = new THREE.PerspectiveCamera(VIEW_ANGLE, 1, 0.01, 20);
 
     this.uniforms = {
-      uTime: { value: 0 }, uGain: { value: 1 }, uSweep: { value: -9 }, uPixels: { value: 300 }, uSprite: { value: sprite() }, uBloom: { value: 0 },
+      uRatio: { value: 1 }, uZoom: { value: DISTANCE.start }, uDistance: { value: DISTANCE.start }, uGlow: { value: 0 },
+      uGround: { value: new THREE.Vector3(...ground) },
     };
-    const points = (geometry, shape, drift) => {
-      const made = new THREE.Points(geometry, new THREE.ShaderMaterial({
-        uniforms: { ...this.uniforms, uShape: { value: shape }, uDrift: { value: drift }, uFade: { value: 1 } },
-        vertexShader: POINT_VERTEX, fragmentShader: POINT_FRAGMENT,
-        blending: THREE.AdditiveBlending, transparent: true, depthTest: false, depthWrite: false,
-      }));
-      made.frustumCulled = false; // its bounds would have to follow the moving points
-      this.world.add(made);
-      return made;
+    const material = (vertexShader, fragmentShader) => new THREE.ShaderMaterial({
+      uniforms: this.uniforms, vertexShader, fragmentShader, transparent: true, depthTest: false, depthWrite: false,
+    });
+    const add = (object, order) => {
+      object.frustumCulled = false; // its bounds would have to follow the moving points
+      object.renderOrder = order;
+      object.geometry.setDrawRange(0, 0);
+      this.world.add(object);
+      return object;
     };
-    this.ambient = points(ambientGeometry(), new THREE.Vector3(...SHAPE), 0.02);
-    this.lit = points(geometryOf(1, POINT_ATTRIBUTES), new THREE.Vector3(1, 1, 1), 0);
-    this.lines = new THREE.LineSegments(geometryOf(2, { position: 3, aAlpha: 1, aPulse: 1 }), new THREE.ShaderMaterial({
-      uniforms: { uGain: this.uniforms.uGain, uSweep: this.uniforms.uSweep },
-      vertexShader: EDGE_VERTEX, fragmentShader: EDGE_FRAGMENT,
-      blending: THREE.AdditiveBlending, transparent: true, depthTest: false, depthWrite: false,
-    }));
-    this.lines.frustumCulled = false;
-    this.world.add(this.lines);
-    this.lights = points(geometryOf(1, POINT_ATTRIBUTES), new THREE.Vector3(1, 1, 1), 0); // that travel along the edges
-    this.lights.geometry.setDrawRange(0, 0);
-    this.lights.visible = false;
-    this.lit.geometry.setDrawRange(0, 0);
-    this.lines.geometry.setDrawRange(0, 0);
+    this.lines = add(new THREE.LineSegments(geometryOf(2, { position: 3, aAlpha: 1 }), material(EDGE_VERTEX, EDGE_FRAGMENT)), 0);
+    this.lights = add(new THREE.Points(geometryOf(1, POINT_ATTRIBUTES), material(POINT_VERTEX, POINT_FRAGMENT)), 1); // along the edges
+    this.dots = add(new THREE.Points(geometryOf(1, POINT_ATTRIBUTES), material(POINT_VERTEX, POINT_FRAGMENT)), 2);
 
     this.stars = new Map(); // node id -> what is drawn for it
-    this.starList = []; // the same ones, for the loops of a frame
+    this.starList = []; // the same ones, sorted by depth in each frame
     this.edges = []; // [{a, b, own, sentAt, sentFrom}]: its two stars, its alpha, and the light on it
+    this.captions = []; // the names of the groups
     this.lastLight = -Infinity;
     this.near = new Map(); // node id -> ids of its neighbours
     this.found = null; // ids that match the search, or null
-    this.person = null; // speaker_id of the only one who is not dimmed, or null
+    this.group = null; // the only group that is not dimmed, or null
     this.cutoff = Infinity; // ms; memories from after it are dimmed
-    this.bloom = 0;
+    this.glow = 0;
     this.hovered = null;
     this.selected = null;
-    this.sweepFrom = -Infinity;
-    this.view = { ...HOME, shift: 0 };
-    this.goal = { ...this.view };
+    this.stage = { left: 0, right: 0, bottom: 0 }; // what the page covers, in pixels; the scene is in the middle of the rest
+    this.shift = { x: 0, y: 0 }; // where that middle is now
+    this.view = { ...HOME };
+    this.goal = { ...HOME };
     this.flight = null;
     this.arrived = false; // whether there was data before
-    this.started = performance.now();
+    this.touched = false; // somebody took hold of it: it does not turn by itself any more
     this.spin = 0;
-    this.pausedUntil = 0;
     this.pointers = new Map();
+    this.held = null; // the star that is being pulled
     this.cursor = null; // {x, y} in CSS pixels
-    this.showLabels = false;
+    this.showLabels = true;
     this.labelPool = [];
     this.ranked = []; // both are filled again in each frame
     this.taken = [];
@@ -200,6 +163,8 @@ export class Cloud {
     this.passed = 0; // seconds since the last frame
     this.scratch = new THREE.Vector3();
     this.target = new THREE.Vector3();
+    this.right = new THREE.Vector3();
+    this.up = new THREE.Vector3();
     this.still = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     this.resize();
@@ -211,7 +176,7 @@ export class Cloud {
 
   // ---------------------------------------------------------------- what app.js calls
 
-  setData(nodes, edges, colors, added) { // `added`: ids that are new since the last call, and light up
+  setData(nodes, edges, groups, added) { // `groups`: name -> colour; `added`: ids that are new since the last call, and light up
     const now = performance.now();
     const fresh = new Set(added);
     const arrival = this.arrived ? new Map() : this.arrivals(nodes, now);
@@ -219,47 +184,46 @@ export class Cloud {
     const stars = new Map();
     nodes.forEach((node, index) => {
       const known = this.stars.get(node.id);
-      const recent = usedRecently(node);
+      const place = inScene(node);
       stars.set(node.id, {
-        id: node.id, node, index, time: createdMs(node) ?? -Infinity, goal: node.pos.map((value, axis) => value * SHAPE[axis]),
-        at: known ? known.at : node.pos.map((value, axis) => value * SHAPE[axis]),
+        id: node.id, node, index, weight: node.importance, time: createdMs(node) ?? -Infinity,
+        goal: known?.moved ? known.goal : place, at: known ? known.at : [...place], moved: known?.moved ?? false,
         arrives: known ? known.arrives : arrival.get(node.id) ?? -Infinity, present: known ? known.present : 1,
-        color: starColor(node, colors.get(node.speaker_id)),
-        size: UNIT * litSize(node), alpha: recent ? 1 : 0.9,
-        glow: Math.min(1, node.retrieve_count / 8) * 0.6 + (recent ? 0.5 : 0),
+        color: hexToRgb(groups.get(node.group)), size: discSize(node), glow: usedRecently(node) ? 1 : 0,
         pulse: known ? known.pulse : -Infinity, born: known ? known.born : fresh.has(node.id) ? now : -Infinity,
         shade: known ? known.shade : 1, grow: known ? known.grow : 1, x: 0, y: 0, depth: 0, pixels: 0, pulsing: 0,
-        labelX: 0, labelY: 0, labelWidth: node.label.length * 5.8,
+        label: node.label, className: "", labelX: 0, labelY: 0, labelWidth: widthOf(node.label, "12.5px"),
       });
     });
     this.stars = stars;
     this.starList = [...stars.values()];
+    this.held = this.held && (stars.get(this.held.id) ?? null);
+    const named = groups.size > 1 ? [...groups.keys()] : [];
+    this.captions = named.map((name, index) => ({
+      members: this.starList.filter((star) => star.node.group === name), name, index,
+      label: name, className: "caption", x: 0, y: 0, shade: 1, labelX: 0, labelY: 0, labelWidth: widthOf(name, "600 14px"),
+    })).filter((caption) => caption.members.length > 1 && caption.name !== "other");
 
     const shown = edges.filter((edge) => stars.has(edge.from) && stars.has(edge.to));
-    this.edges = shown.map((edge) => {
-      const weight = clamp(edge.weight ?? 1, 0, 1);
-      const own = edge.type === "relation" ? 0.16 + 0.04 * weight : 0.08 + 0.02 * weight;
-      return { a: stars.get(edge.from), b: stars.get(edge.to), own, sentAt: -Infinity, sentFrom: null };
-    });
+    this.edges = shown.map((edge) => (
+      { a: stars.get(edge.from), b: stars.get(edge.to), own: edge.type === "relation" ? 0.5 : 0.16, sentAt: -Infinity, sentFrom: null }
+    ));
     this.near = new Map(nodes.map((node) => [node.id, new Set()]));
     for (const { from, to } of shown) {
       this.near.get(from).add(to);
       this.near.get(to).add(from);
     }
-    if (this.lit.geometry.attributes.position.count < nodes.length) {
-      this.lit.geometry.dispose();
-      this.lit.geometry = geometryOf(nodes.length + 50, POINT_ATTRIBUTES);
-    }
-    if (this.lines.geometry.attributes.position.count < 2 * this.edges.length) {
-      this.lines.geometry.dispose();
-      this.lines.geometry = geometryOf(2 * this.edges.length + 100, { position: 3, aAlpha: 1, aPulse: 1 });
-    }
-    if (this.lights.geometry.attributes.position.count < this.edges.length) {
-      this.lights.geometry.dispose();
-      this.lights.geometry = geometryOf(this.edges.length + 50, POINT_ATTRIBUTES);
-    }
-    this.lit.geometry.setDrawRange(0, nodes.length);
+    const room = (object, count, attributes) => {
+      if (object.geometry.attributes.position.count >= count) return;
+      object.geometry.dispose();
+      object.geometry = geometryOf(count + 50, attributes);
+    };
+    room(this.dots, nodes.length, POINT_ATTRIBUTES);
+    room(this.lines, 2 * this.edges.length, { position: 3, aAlpha: 1 });
+    room(this.lights, this.edges.length, POINT_ATTRIBUTES);
+    this.dots.geometry.setDrawRange(0, nodes.length);
     this.lines.geometry.setDrawRange(0, 2 * this.edges.length);
+    this.lights.geometry.setDrawRange(0, 0);
     if (!stars.has(this.hovered)) this.hover(null);
   }
 
@@ -274,38 +238,62 @@ export class Cloud {
     if (star) this.fly({ ...this.goal, x: star.goal[0], y: star.goal[1], z: star.goal[2], distance: CLOSE_UP });
   }
 
-  flyHome() { // to the whole cloud, or to the person who is in focus
-    const lobe = this.person === null ? [] : this.starList.filter((star) => star.node.speaker_id === this.person);
-    if (lobe.length) {
-      this.fly({ ...this.goal, ...lobeView(lobe.map((star) => star.goal)) }, LOBE_FLIGHT_MS);
+  flyHome() { // to all of it, or to the group that is chosen
+    const members = this.group === null ? [] : this.starList.filter((star) => star.node.group === this.group);
+    if (members.length) {
+      this.fly({ ...this.goal, ...lobeView(members.map((star) => star.goal)) });
       return;
     }
     const turns = 2 * Math.PI * Math.round((this.goal.theta - HOME.theta) / (2 * Math.PI)); // not back through all of them
     this.fly({ ...HOME, theta: HOME.theta + turns });
   }
 
-  fly(to, ms = FLIGHT_MS) {
-    this.flight = { from: { ...this.view }, to, start: performance.now(), ms };
-    this.rest();
+  reset() { // as it was when the page was opened, with every memory back in its place
+    for (const star of this.starList) {
+      star.goal = inScene(star.node);
+      star.moved = false;
+    }
+    this.flyHome();
+  }
+
+  fly(to) {
+    this.flight = { from: { ...this.view }, to, start: performance.now() };
+    this.touched = true;
   }
 
   setMatches(ids) { this.found = ids; }
 
-  setPerson(speakerId) { // null = everybody
-    if (speakerId === this.person) return;
-    this.person = speakerId;
+  setGroup(name) { // null = all of them
+    if (name === this.group) return;
+    this.group = name;
     this.flyHome();
   }
 
   setCutoff(ms) { this.cutoff = ms; }
 
-  setBloom(on) { this.bloom = on ? 1 : 0; }
+  setGlow(on) { this.glow = on ? 1 : 0; }
 
   setSelected(id) { this.selected = id; }
 
-  setShift(share) { this.goal.shift = share; } // how far right of the middle, as a share of the width
+  setStage(left, right, bottom) {
+    this.stage = { left, right, bottom };
+    this.fit();
+  }
 
   setLabels(on) { this.showLabels = on; }
+
+  zoom(factor) { this.goal.distance = clamp(this.goal.distance * factor, DISTANCE.min, DISTANCE.max); }
+
+  step(factor) { // a button or a key, not the wheel
+    this.take();
+    this.zoom(factor);
+  }
+
+  turn(dx, dy) { // in pixels, as with the mouse
+    this.take();
+    this.goal.theta -= dx * TURN;
+    this.goal.phi = clamp(this.goal.phi - dy * TURN, 0.15, Math.PI - 0.15);
+  }
 
   pulse(ids) {
     if (this.still.matches) return;
@@ -326,36 +314,71 @@ export class Cloud {
     }
   }
 
-  sweep() { if (!this.still.matches) this.sweepFrom = performance.now(); }
-
-  // ---------------------------------------------------------------- pointer
+  // ---------------------------------------------------------------- size and pointer
 
   resize() {
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
-    const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(this.width, this.height, false);
     this.camera.aspect = this.width / this.height;
-    this.uniforms.uPixels.value = 300 * ratio * clamp(this.height / 900, 0.75, 1.5);
-    this.world.scale.setScalar(Math.min(SCALE, 0.72 * this.camera.aspect)); // a narrow window: as wide as fits
+    this.uniforms.uRatio.value = ratio;
+    this.fit();
   }
 
-  rest() { this.pausedUntil = performance.now() + RESUME_MS; }
+  fit() { // as large as there is room for, with some left for the labels
+    const half = DISTANCE.start * Math.tan((VIEW_ANGLE * Math.PI) / 360); // of the window's height, in the scene
+    const wide = half * ((this.width - this.stage.left - this.stage.right) / this.height);
+    const high = half * (1 - this.stage.bottom / this.height);
+    this.scale = Math.max(0.2, Math.min((high * 0.92) / SHAPE[1], wide * 0.72));
+  }
+
+  take() { // whoever takes hold of the camera ends its flight where it is
+    if (this.flight) Object.assign(this.goal, this.view);
+    this.flight = null;
+    this.touched = true;
+  }
+
+  perPixel(depth) { return (2 * depth * Math.tan((VIEW_ANGLE * Math.PI) / 360)) / this.height / this.world.scale.x; }
+
+  slide(dx, dy) { // moves the picture under the pointer
+    const scale = this.perPixel(this.view.distance);
+    const { goal, right, up } = this;
+    const at = this.scratch.set(goal.x, goal.y, goal.z).addScaledVector(right, -dx * scale).addScaledVector(up, dy * scale);
+    at.clampLength(0, REACH);
+    goal.x = at.x;
+    goal.y = at.y;
+    goal.z = at.z;
+  }
+
+  pull(star, dx, dy) { // a memory follows the pointer, at the depth it is at
+    const scale = this.perPixel(Math.max(star.depth, 0.1));
+    const { right, up } = this;
+    star.goal = ["x", "y", "z"].map((axis, i) => clamp(star.goal[i] + (right[axis] * dx - up[axis] * dy) * scale, -REACH, REACH));
+    star.moved = true;
+  }
 
   listen() {
     const canvas = this.canvas;
     let travelled = 0;
+    let sliding = false;
     let gap = 0; // between two fingers
-    const land = () => { // whoever takes hold of the camera ends its flight where it is
-      if (this.flight) this.goal = { ...this.view, shift: this.goal.shift };
-      this.flight = null;
-    };
+    let middle = null;
     const place = (event) => ({ x: event.clientX, y: event.clientY });
+    const between = () => {
+      const [a, b] = [...this.pointers.values()];
+      return { wide: Math.hypot(a.x - b.x, a.y - b.y), at: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+    };
+    canvas.addEventListener("contextmenu", (event) => event.preventDefault()); // the right button moves the picture
     canvas.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      land();
-      if (this.pointers.size === 0) travelled = 0;
+      this.take();
+      if (this.pointers.size === 0) {
+        travelled = 0;
+        sliding = event.button !== 0 || event.shiftKey;
+        const id = sliding ? null : this.pick(place(event), event.pointerType === "touch" ? 22 : HOVER_PX);
+        this.held = id === null ? null : this.stars.get(id);
+      } else this.held = null; // a second finger: neither a click nor a pull
       this.pointers.set(event.pointerId, place(event));
       canvas.setPointerCapture(event.pointerId);
       gap = 0;
@@ -366,40 +389,45 @@ export class Cloud {
       if (!before) return;
       const now = place(event);
       this.pointers.set(event.pointerId, now);
-      travelled += Math.hypot(now.x - before.x, now.y - before.y);
+      const [dx, dy] = [now.x - before.x, now.y - before.y];
+      travelled += Math.hypot(dx, dy);
       if (this.pointers.size === 2) {
-        const [a, b] = [...this.pointers.values()];
-        const wide = Math.hypot(a.x - b.x, a.y - b.y);
-        if (gap) this.zoom(gap / Math.max(wide, 1));
+        const { wide, at } = between();
+        if (gap) {
+          this.zoom(gap / Math.max(wide, 1));
+          this.slide(at.x - middle.x, at.y - middle.y);
+        }
         gap = wide;
+        middle = at;
       } else if (travelled > CLICK_PX) {
-        this.goal.theta -= (now.x - before.x) * 0.005;
-        this.goal.phi = clamp(this.goal.phi - (now.y - before.y) * 0.005, 0.25, Math.PI - 0.25);
+        canvas.classList.add("dragging");
+        if (this.held) this.pull(this.held, dx, dy);
+        else if (sliding) this.slide(dx, dy);
+        else this.turn(dx, dy);
       }
     });
     const release = (event, clicked) => {
       if (!this.pointers.delete(event.pointerId)) return;
       gap = 0;
-      this.rest();
-      if (clicked && this.pointers.size === 0 && travelled <= CLICK_PX) this.onSelect(this.pick(place(event), 22));
+      if (this.pointers.size) return;
+      canvas.classList.remove("dragging");
+      this.held = null;
+      if (clicked && !sliding && travelled <= CLICK_PX) this.onSelect(this.pick(place(event), 22));
     };
     canvas.addEventListener("pointerup", (event) => release(event, true));
     canvas.addEventListener("pointercancel", (event) => release(event, false));
     canvas.addEventListener("pointerleave", () => { this.cursor = null; });
     canvas.addEventListener("wheel", (event) => {
       event.preventDefault();
-      land();
+      this.take();
       const pixels = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
-      this.zoom(Math.exp(clamp(pixels, -240, 240) * 0.0009));
-      this.rest();
+      this.zoom(Math.exp(clamp(pixels, -240, 240) * 0.0011));
     }, { passive: false });
   }
 
-  zoom(factor) { this.goal.distance = clamp(this.goal.distance * factor, DISTANCE.min, DISTANCE.max); }
-
-  isShown(star) { // not dimmed by the search, a person in focus or the timeline
+  isShown(star) { // not dimmed by the search, the chosen group or the timeline
     return (this.found === null || this.found.has(star.id)) && star.time <= this.cutoff
-      && (this.person === null || star.node.speaker_id === this.person);
+      && (this.group === null || star.node.group === this.group);
   }
 
   pick(place, within) { // the memory closest to a place on the screen
@@ -409,7 +437,7 @@ export class Cloud {
       const star = this.starList[i];
       if (star.depth <= 0 || !this.isShown(star)) continue;
       const away = Math.hypot(star.x - place.x, star.y - place.y);
-      if (away < least && away <= Math.max(within, star.pixels * 0.2)) {
+      if (away < least && away <= Math.max(within, star.pixels / 2 + 4)) {
         best = star.id;
         least = away;
       }
@@ -431,34 +459,26 @@ export class Cloud {
   frame(now) {
     this.passed = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
-    const still = this.isStill = this.still.matches;
+    this.isStill = this.still.matches;
     this.moveCamera(now);
-
-    if (this.hovered !== null || this.pointers.size) this.rest();
-    this.uniforms.uTime.value = still ? 0 : now / 1000;
-    this.uniforms.uGain.value = still ? 1 : 1 + 0.06 * Math.sin(2 * Math.PI * 0.15 * (now / 1000));
-    this.uniforms.uBloom.value += (this.bloom - this.uniforms.uBloom.value) * this.ease(6);
-    const swept = (now - this.sweepFrom) / SWEEP_MS;
-    this.uniforms.uSweep.value = swept < 1 && !still ? -2 + 4 * swept : -9;
-    this.ambient.material.uniforms.uFade.value = still ? 1 : clamp((now - this.started) / FADE_MS, 0, 1);
-
-    this.drawStars(now);
+    this.uniforms.uGlow.value += (this.glow - this.uniforms.uGlow.value) * this.ease(6);
+    this.placeStars(now);
+    this.drawStars();
     this.drawEdges();
     this.drawLights(now);
-    this.hover(this.cursor && !this.pointers.size ? this.pick(this.cursor, HOVER_PX) : null);
+    this.hover(this.held ? this.held.id : this.cursor && !this.pointers.size ? this.pick(this.cursor, HOVER_PX) : null);
     this.drawLabels();
     this.renderer.render(this.scene, this.camera);
   }
 
   moveCamera(now) {
-    const still = this.isStill;
-    const { view, goal } = this;
-    const turning = !still && this.pointers.size === 0 && now >= this.pausedUntil;
+    const { view, goal, shift, stage } = this;
+    const turning = !this.isStill && !this.touched;
     this.spin += ((turning ? ORBIT_SPEED : 0) - this.spin) * this.ease(turning ? 1.5 : 8);
-    goal.theta += this.spin * this.passed;
+    if (turning) goal.theta += this.spin * this.passed;
     if (this.flight) {
-      const { from, to, start, ms } = this.flight;
-      const flown = still ? 1 : clamp((now - start) / ms, 0, 1);
+      const { from, to, start } = this.flight;
+      const flown = this.isStill ? 1 : clamp((now - start) / FLIGHT_MS, 0, 1);
       const share = flown * flown * (3 - 2 * flown);
       for (let i = 0; i < FLOWN.length; i += 1) {
         const part = FLOWN[i];
@@ -466,30 +486,38 @@ export class Cloud {
       }
       if (flown === 1) this.flight = null;
     }
-    for (let i = 0; i < EASED.length; i += 1) view[EASED[i]] += (goal[EASED[i]] - view[EASED[i]]) * this.ease(EASED_SPEED[i]);
+    for (let i = 0; i < FLOWN.length; i += 1) view[FLOWN[i]] += (goal[FLOWN[i]] - view[FLOWN[i]]) * this.ease(FLOWN_SPEED[i]);
+    const settle = this.ease(7);
+    shift.x += ((stage.left - stage.right) / 2 - shift.x) * settle;
+    shift.y += (-stage.bottom / 2 - shift.y) * settle;
+    const scale = this.world.scale.x;
+    this.world.scale.setScalar(this.arrived ? scale + (this.scale - scale) * settle : this.scale);
     const target = this.target.set(view.x, view.y, view.z).multiplyScalar(this.world.scale.x);
     this.camera.position.setFromSphericalCoords(view.distance, view.phi, view.theta).add(target);
     this.camera.lookAt(target);
-    // Moves the picture and not the target: the cloud stays in its place while the camera goes around it.
-    this.camera.setViewOffset(this.width, this.height, -view.shift * this.width, 0, this.width, this.height);
+    // Moves the picture and not the target: the scene stays in its place while the camera goes around it.
+    this.camera.setViewOffset(this.width, this.height, -shift.x, -shift.y, this.width, this.height);
     this.camera.updateMatrixWorld();
     this.world.updateMatrixWorld();
+    this.right.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    this.up.setFromMatrixColumn(this.camera.matrixWorld, 1);
+    this.uniforms.uDistance.value = view.distance;
+    this.uniforms.uZoom.value = DISTANCE.start;
   }
 
-  drawStars(now) {
-    const { position, aColor, aSize, aAlpha, aGlow, aPulse } = this.lit.geometry.attributes;
+  placeStars(now) { // where each one is, and how much it stands out
     const still = this.isStill;
     const focus = this.hovered ?? this.selected;
     const near = focus === null ? undefined : this.near.get(focus);
-    const cssPixels = this.uniforms.uPixels.value / this.renderer.getPixelRatio();
-    const glide = this.ease(3);
+    const glide = this.ease(4);
     const dim = this.ease(9);
     const swell = this.ease(14);
     const why = this.why;
     for (let i = 0; i < this.starList.length; i += 1) {
       const star = this.starList[i];
-      const { id, at, goal, index } = star;
-      for (let axis = 0; axis < 3; axis += 1) at[axis] += (goal[axis] - at[axis]) * glide;
+      const { id, at, goal } = star;
+      const follow = star === this.held ? 1 : glide;
+      for (let axis = 0; axis < 3; axis += 1) at[axis] += (goal[axis] - at[axis]) * follow;
 
       const seen = this.scratch.set(at[0], at[1], at[2]).applyMatrix4(this.world.matrixWorld)
         .applyMatrix4(this.camera.matrixWorldInverse);
@@ -499,61 +527,58 @@ export class Cloud {
       star.y = (0.5 - seen.y * 0.5) * this.height;
 
       why.unmatched = this.found !== null && !this.found.has(id);
-      why.others = this.person !== null && star.node.speaker_id !== this.person;
+      why.others = this.group !== null && star.node.group !== this.group;
       why.later = star.time > this.cutoff;
       const apart = near !== undefined && id !== focus && !near.has(id);
-      const shade = shadeOf(why, !apart ? 1 : this.hovered === null ? 0.7 : 0.5);
+      const shade = shadeOf(why, !apart ? 1 : this.hovered === null ? 0.55 : 0.4);
       star.shade += (shade - star.shade) * dim;
-      const grow = id === this.hovered ? 1.4 : id === this.selected ? 1.3 : 1;
+      const grow = id === this.hovered ? 1.25 : id === this.selected ? 1.35 : 1;
       star.grow += (grow - star.grow) * swell;
 
       const pulsed = (now - star.pulse) / PULSE_MS;
-      star.pulsing = pulsed >= 0 && pulsed < 1 && !still ? Math.sin(Math.PI * pulsed) : 0;
       const age = still ? 1 : Math.min(1, (now - star.born) / BIRTH_MS);
-      const burst = age < 1 ? Math.sin(Math.PI * age) : 0;
+      star.pulsing = pulsed >= 0 && pulsed < 1 && !still ? Math.sin(Math.PI * pulsed) : age < 1 ? Math.sin(Math.PI * age) : 0;
       const come = still ? 1 : clamp((now - star.arrives) / ARRIVE_MS, 0, 1);
       star.present = 1 - (1 - come) ** 3;
-      let lens = 0;
-      if (this.cursor) {
-        const away = Math.max(0, 1 - Math.hypot(star.x - this.cursor.x, star.y - this.cursor.y) / LENS_PX);
-        lens = away * away * (3 - 2 * away);
-      }
+      star.pixels = (star.size * star.present * star.grow * (1 + 0.35 * star.pulsing) * DISTANCE.start) / Math.max(star.depth, 0.01);
+    }
+  }
 
-      const size = star.size * star.present * star.grow * (1 + 0.6 * star.pulsing) * (1 + 0.9 * burst) * (1 + 0.25 * lens);
-      star.pixels = (size * cssPixels) / Math.max(star.depth, 0.01);
-      position.setXYZ(index, at[0], at[1], at[2]);
-      aColor.setXYZ(index, star.color[0], star.color[1], star.color[2]);
-      aSize.setX(index, size);
-      aAlpha.setX(index, star.alpha * star.shade * star.present * age * age * (1 + 0.5 * star.pulsing));
-      aGlow.setX(index, star.glow);
-      aPulse.setX(index, Math.max(star.pulsing, burst * 0.7));
+  drawStars() {
+    const { position, aColor, aSize, aAlpha, aGlow, aPulse } = this.dots.geometry.attributes;
+    this.starList.sort(byDepth);
+    for (let i = 0; i < this.starList.length; i += 1) {
+      const star = this.starList[i];
+      position.setXYZ(i, star.at[0], star.at[1], star.at[2]);
+      aColor.setXYZ(i, star.color[0], star.color[1], star.color[2]);
+      aSize.setX(i, star.size * star.present * star.grow * (1 + 0.35 * star.pulsing));
+      aAlpha.setX(i, star.shade * star.present);
+      aGlow.setX(i, star.glow + (star.id === this.selected ? 1 : 0));
+      aPulse.setX(i, star.pulsing);
     }
     position.needsUpdate = aColor.needsUpdate = aSize.needsUpdate = aAlpha.needsUpdate = aGlow.needsUpdate = aPulse.needsUpdate = true;
   }
 
   drawEdges() {
-    const { position, aAlpha, aPulse } = this.lines.geometry.attributes;
+    const { position, aAlpha } = this.lines.geometry.attributes;
     const focus = this.hovered ?? this.selected;
     for (let i = 0; i < this.edges.length; i += 1) {
       const { a, b, own } = this.edges[i];
-      const pulsing = Math.max(a.pulsing, b.pulsing);
-      const touched = a.id === focus || b.id === focus ? 1.6 : 1;
-      const alpha = own * touched * (1 + pulsing) * Math.min(a.shade, b.shade) * Math.min(a.present, b.present);
+      const touched = a.id === focus || b.id === focus;
+      const alpha = (touched ? Math.max(0.6, own) : own) * Math.min(a.shade, b.shade) * Math.min(a.present, b.present);
       position.setXYZ(2 * i, a.at[0], a.at[1], a.at[2]);
       position.setXYZ(2 * i + 1, b.at[0], b.at[1], b.at[2]);
       aAlpha.setX(2 * i, alpha);
       aAlpha.setX(2 * i + 1, alpha);
-      aPulse.setX(2 * i, pulsing);
-      aPulse.setX(2 * i + 1, pulsing);
     }
-    position.needsUpdate = aAlpha.needsUpdate = aPulse.needsUpdate = true;
+    position.needsUpdate = aAlpha.needsUpdate = true;
   }
 
   drawLights(now) { // all of them are one Points object, which is not drawn at all while there are none
     const running = !this.isStill && now - this.lastLight < LIGHT_MS;
     this.lights.visible = running;
     if (!running) return;
-    const { position, aColor, aSize, aAlpha, aGlow } = this.lights.geometry.attributes;
+    const { position, aColor, aSize, aAlpha, aGlow, aPulse } = this.lights.geometry.attributes;
     let count = 0;
     for (let i = 0; i < this.edges.length; i += 1) {
       const { a, b, sentAt, sentFrom } = this.edges[i];
@@ -565,32 +590,59 @@ export class Cloud {
         count, sentFrom.at[0] + (to.at[0] - sentFrom.at[0]) * way, sentFrom.at[1] + (to.at[1] - sentFrom.at[1]) * way,
         sentFrom.at[2] + (to.at[2] - sentFrom.at[2]) * way,
       );
-      aColor.setXYZ(count, 0.749, 0.957, 1);
-      aSize.setX(count, UNIT * 1.5);
+      aColor.setXYZ(count, 0.92, 0.95, 1);
+      aSize.setX(count, 6);
       aAlpha.setX(count, Math.min(1, 4 * Math.sin(Math.PI * gone)) * Math.min(a.shade, b.shade));
       aGlow.setX(count, 1);
+      aPulse.setX(count, 1);
       count += 1;
     }
     this.lights.geometry.setDrawRange(0, count);
-    position.needsUpdate = aColor.needsUpdate = aSize.needsUpdate = aAlpha.needsUpdate = aGlow.needsUpdate = true;
+    position.needsUpdate = aColor.needsUpdate = aSize.needsUpdate = aAlpha.needsUpdate = aGlow.needsUpdate = aPulse.needsUpdate = true;
   }
 
-  drawLabels() { // the most important ones that do not cover each other
+  tryLabel(item, x, y) { // unless it would cover another one or a dot, or the page would cut it off
+    if (x < this.stage.left + 8 || x + item.labelWidth > this.width - this.stage.right - 8) return false;
+    item.labelX = x;
+    item.labelY = y;
+    for (let i = 0; i < this.starList.length; i += 1) {
+      const star = this.starList[i];
+      const radius = star.pixels / 2 + 2;
+      if (star !== item && star.shade > 0.2 && star.x + radius > x && star.x - radius < x + item.labelWidth
+        && star.y + radius > y + 2 && star.y - radius < y + 16) return false;
+    }
+    for (let k = 0; k < this.taken.length; k += 1) if (labelsTouch(item, this.taken[k])) return false;
+    this.taken.push(item);
+    return true;
+  }
+
+  drawLabels() { // the names of the groups, then the most important memories, as long as they do not cover each other
     const { ranked, taken } = this;
     ranked.length = taken.length = 0;
     if (this.showLabels) {
+      for (let i = 0; i < this.captions.length; i += 1) {
+        const caption = this.captions[i];
+        let x = 0;
+        let top = Infinity;
+        let shade = 0;
+        for (let k = 0; k < caption.members.length; k += 1) {
+          const star = caption.members[k];
+          x += star.x / caption.members.length;
+          top = Math.min(top, star.y - star.pixels / 2);
+          shade = Math.max(shade, star.shade * star.present);
+        }
+        caption.shade = shade;
+        if (this.group === null || this.group === caption.name) this.tryLabel(caption, x - caption.labelWidth / 2, top - 30);
+      }
       for (let i = 0; i < this.starList.length; i += 1) {
         const star = this.starList[i];
-        if (star.depth > 0.1 && this.isShown(star)) ranked.push(star);
+        if (star.depth > 0.1 && star.present > 0.5 && this.isShown(star)) ranked.push(star);
       }
       ranked.sort(byWeight);
       for (let i = 0; i < ranked.length && taken.length < MAX_LABELS; i += 1) {
         const star = ranked[i];
-        star.labelX = star.x + 10;
-        star.labelY = star.y - 7;
-        let free = true;
-        for (let k = 0; k < taken.length && free; k += 1) free = !labelsTouch(star, taken[k]);
-        if (free) taken.push(star);
+        const beside = star.pixels / 2 + 7;
+        if (!this.tryLabel(star, star.x + beside, star.y - 9)) this.tryLabel(star, star.x - beside - star.labelWidth, star.y - 9);
       }
     }
     while (this.labelPool.length < taken.length) {
@@ -600,11 +652,13 @@ export class Cloud {
     }
     for (let i = 0; i < this.labelPool.length; i += 1) {
       const label = this.labelPool[i];
-      const star = taken[i];
-      if (label.hidden !== !star) label.hidden = !star;
-      if (!star) continue;
-      if (label.textContent !== star.node.label) label.textContent = star.node.label;
-      label.style.transform = `translate(${star.labelX.toFixed(1)}px, ${star.labelY.toFixed(1)}px)`;
+      const item = taken[i];
+      if (label.hidden !== !item) label.hidden = !item;
+      if (!item) continue;
+      if (label.textContent !== item.label) label.textContent = item.label;
+      if (label.className !== item.className) label.className = item.className;
+      label.style.opacity = clamp(item.shade, 0.25, 1).toFixed(2);
+      label.style.transform = `translate(${item.labelX.toFixed(1)}px, ${item.labelY.toFixed(1)}px)`;
     }
   }
 }

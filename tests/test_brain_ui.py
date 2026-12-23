@@ -38,7 +38,7 @@ STATS = {
     "requests_today", "requests_limit", "consolidation_last", "diary_entries", "chats", "people", "topics", "relations",
 }
 KEYS = {
-    "version", "generated_at", "settings", "stats", "people", "nodes", "edges", "mood", "recent_events", "notes_to_self", "relationships",
+    "version", "generated_at", "settings", "stats", "people", "nodes", "edges", "groups", "mood", "recent_events", "notes_to_self", "relationships",
     "curiosity", "consolidation_history", "diary_entries",
 }
 BASE = "id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, role TEXT NOT NULL, kind TEXT, content TEXT NOT NULL"
@@ -113,11 +113,16 @@ def test_nodes_people_and_edges(tmp_path: Path) -> None:
         "id": "mem:1", "type": "fact", "label": "Likes Python", "content": "Likes Python", "speaker_id": "owner",
         "importance": 2.5, "retrieve_count": 4, "last_retrieved": (NOW - timedelta(days=2)).isoformat(),
         "created": NOW.isoformat(), "updated_at": NOW.isoformat(), "topics": ["Python", "python", "Code"], "category": None,
+        "group": "Python",
     }
+    assert data["groups"] == [
+        {"name": "Python", "color": "#338CED", "count": 1}, {"name": "PYTHON", "color": "#E76624", "count": 1},
+        {"name": "other", "color": "#8A919E", "count": 1},
+    ]
     assert (nodes["mem:2"]["importance"], nodes["mem:2"]["retrieve_count"]) == (1.5, 0)
     assert data["people"] == [
-        {"speaker_id": "owner", "name": "Sam", "is_owner": True, "fact_count": 2, "color": "#7FD4FF"},
-        {"speaker_id": "42", "name": "42", "is_owner": False, "fact_count": 1, "color": "#B7A8FF"},
+        {"speaker_id": "owner", "name": "Sam", "is_owner": True, "fact_count": 2},
+        {"speaker_id": "42", "name": "42", "is_owner": False, "fact_count": 1},
     ]
     relations = [edge for edge in data["edges"] if edge["type"] == "relation"]
     assert relations == [{"from": "mem:1", "to": "mem:5", "type": "relation", "label": "leads to", "weight": 1.0}]
@@ -149,7 +154,7 @@ def test_databases_from_before_the_learning(tmp_path: Path, columns: str) -> Non
 def test_a_missing_database_is_an_empty_answer_and_stays_missing(tmp_path: Path) -> None:
     data = feature(tmp_path).snapshot()
     assert set(data) == KEYS and set(data["stats"]) == STATS
-    for key in ("people", "nodes", "edges", "recent_events", "relationships", "curiosity", "consolidation_history", "diary_entries"):
+    for key in ("people", "nodes", "edges", "groups", "recent_events", "relationships", "curiosity", "consolidation_history", "diary_entries"):
         assert data[key] == []
     assert data["notes_to_self"] == "" and data["mood"] == {"energy": 0.5, "mischief": 0.5}
     assert data["stats"].pop("requests_limit") == 500 and data["stats"].pop("consolidation_last") is None
@@ -157,10 +162,18 @@ def test_a_missing_database_is_an_empty_answer_and_stays_missing(tmp_path: Path)
     assert not list(tmp_path.iterdir())
 
 
-def test_a_guest_keeps_their_colour_when_somebody_new_comes() -> None:
-    before, after = brain_ui.speaker_colors(["9", "5"]), brain_ui.speaker_colors(["9", "5", "1", "7", "3"])
-    assert before.items() <= after.items() and len({after[guest] for guest in "9517"}) == 4
-    assert after["3"] == after["9"]
+def test_groups_keep_their_colour_and_the_rest_is_other() -> None:
+    def groups(*categories: str | None, topics: tuple[str, ...] = ()) -> tuple[list[dict[str, Any]], dict[int, str]]:
+        return brain_ui.build_groups([
+            brain_ui.Fact(n, "x", "owner", NOW, 1.5, None, 0, topics, category, None) for n, category in enumerate(categories, 1)])
+
+    few, _ = groups("pets", "work", "pets")
+    many, names = groups("pets", "work", "pets", "a", "b", "c", "d", "e", "e", None)
+    assert [group["name"] for group in few] == ["pets", "work"] and [group["count"] for group in few] == [2, 1]
+    assert [(g["name"], g["color"]) for g in few] == [(g["name"], g["color"]) for g in many[:2]]
+    assert many[-1] == {"name": "other", "color": brain_ui.OTHER_COLOR, "count": 3} and len(many) == len(brain_ui.GROUP_COLORS) + 1
+    assert names[8] == names[10] == "other" and sum(group["count"] for group in many) == 10
+    assert groups(None, topics=("pinned", "tea"))[1] == {1: "tea"}  # a pin says nothing about the content
 
 
 def test_an_empty_database_is_an_empty_answer(tmp_path: Path) -> None:
@@ -182,7 +195,7 @@ def test_only_the_most_important_facts_are_nodes_but_all_are_counted(
     monkeypatch.setattr(brain_ui, "NEW_FACT_EVENTS", 2)
     rows = [{"content": f"fact {n}", "importance": 3.0 if n == 4 else 1.0} for n in range(1, 21)]
     memory = read_memory(database(tmp_path, BASE + SPEAKER + LEARNING, rows, [("4", "5", "x")]))
-    nodes, edges = brain_ui.build_graph(memory, limit=4)
+    nodes, edges, _ = brain_ui.build_graph(memory, limit=4)
     assert [node["id"] for node in nodes] == ["mem:4", "mem:18", "mem:19", "mem:20"]
     assert "relation" not in {edge["type"] for edge in edges}  # its other end is not shown
     assert len(memory.facts) == 20
@@ -219,14 +232,16 @@ def test_vectors_come_from_the_real_database_and_close_facts_are_neighbours(tmp_
 
     store = MemoryStore(config, embedder=embed, base_dir=tmp_path)
     for text in vectors:
-        store.add_fact(text)
+        entry = store.add_fact(text)
+        store.connection.execute("UPDATE memory_entries SET category = ? WHERE id = ?", (f"kind {vectors[text]}", entry))
+    store.connection.commit()
     store.close()
     memory = read_memory(tmp_path / "memory" / "vectors.db")
     assert set(memory.embeddings) == {1, 2, 3, 4} and all(len(v) == 384 for v in memory.embeddings.values())
-    nodes, edges = brain_ui.build_graph(memory)
+    nodes, edges, groups = brain_ui.build_graph(memory)
     assert {(edge["from"], edge["to"]) for edge in edges} == {("mem:1", "mem:2"), ("mem:3", "mem:4")}
     assert all(edge["type"] == "neighbour" and edge["weight"] == 0.4 for edge in edges)
-    assert (nodes, edges) == brain_ui.build_graph(read_memory(tmp_path / "memory" / "vectors.db"))
+    assert (nodes, edges, groups) == brain_ui.build_graph(read_memory(tmp_path / "memory" / "vectors.db"))
 
 
 def test_damaged_topics_are_no_topics() -> None:

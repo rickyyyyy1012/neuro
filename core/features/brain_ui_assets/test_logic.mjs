@@ -18,15 +18,14 @@ test("new and used memories are found", () => {
   assert.deepEqual(logic.diffNodes(known, now), { retrieved: ["mem:1", "mem:3"], added: ["mem:4"] });
 });
 
-test("search looks at the text, the topics and the name", () => {
+test("search looks at the text, the topics, the group and the name", () => {
   for (const query of ["", "TEA", "tea strong", "drinks", "sam tea"]) assert.ok(logic.matches(node("a"), query, "Sam"), query);
+  assert.ok(logic.matches(node("a", { group: "habits" }), "habits tea"));
   assert.ok(!logic.matches(node("a"), "tea coffee", "Sam"));
 });
 
-test("size follows importance and use", () => {
-  assert.equal(logic.litSize(node("a", { importance: 1 })), 1.2);
-  assert.equal(logic.litSize(node("a", { importance: 9 })), 2.5);
-  assert.equal(logic.litSize(node("a", { importance: 5, retrieve_count: 1 })), 4);
+test("size follows importance", () => {
+  assert.deepEqual([0, 1, 3, 5, 9].map((importance) => logic.discSize(node("a", { importance }))), [9, 9, 15.5, 22, 22]);
 });
 
 test("related memories come once, relations first", () => {
@@ -41,10 +40,11 @@ test("related memories come once, relations first", () => {
 test("words", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   const at = new Date(2026, 11, 23, 3, 0).toISOString();
-  const line = (stats) => logic.statLine({ nodes: [], stats: { consolidation_last: at, ...stats } }, now);
-  assert.equal(line({ facts_total: 81, people: 5, topics: 12, relations: 7 }), "81 memories · 5 people · 12 topics · 7 relations · last learned 03:00");
-  assert.equal(line({ facts_total: 1, people: 1, topics: 1, relations: 0 }), "1 memory · 1 topic · last learned 03:00");
-  assert.equal(line({ facts_total: 0, people: 0, topics: 0, relations: 0, consolidation_last: null }), "0 memories · 0 topics · last learned never");
+  assert.equal(logic.statLine({ facts_total: 81, people: 5, relations: 7 }), "81 · 7 links · 5 people");
+  assert.equal(logic.statLine({ facts_total: 1, people: 1, relations: 1 }), "1 · 1 link");
+  assert.equal(logic.statLine({ facts_total: 0, people: 0, relations: 0 }), "0");
+  assert.equal(logic.lastLearned({ nodes: [node("a", { created: "2026-12-01T00:00:00Z" }), node("b")], stats: { consolidation_last: at } }), at);
+  assert.equal(logic.lastLearned({ nodes: [], stats: { consolidation_last: null } }), null);
   assert.equal(logic.formatWhen(new Date(2026, 10, 2, 9, 5).toISOString(), now), "2 Nov, 09:05");
   assert.equal(logic.formatWhen("nonsense"), "");
   assert.equal(logic.displayName("123456789", "123456789"), "guest …6789");
@@ -52,33 +52,9 @@ test("words", () => {
   assert.equal(logic.cut("a  b\nc", 80), "a b c");
 });
 
-test("colours and random numbers", () => {
+test("colours", () => {
   assert.deepEqual(logic.hexToRgb("#FF0000"), [1, 0, 0]);
   assert.deepEqual(logic.hexToRgb(undefined), [1, 1, 1]);
-  const [a, b] = [logic.seededRandom(7), logic.seededRandom(7)];
-  for (let i = 0; i < 50; i += 1) {
-    const value = a();
-    assert.ok(value >= 0 && value < 1 && value === b());
-  }
-});
-
-test("the last consolidation", () => {
-  const events = [{ type: "diary", ts: "2026-12-23T10:00:00Z" }, { type: "consolidation", ts: "2026-12-22T03:00:00Z" }];
-  assert.equal(logic.lastConsolidation(events), Date.parse("2026-12-22T03:00:00Z"));
-  assert.equal(logic.lastConsolidation([]), 0);
-});
-
-test("ambient points fill a ball and fade towards its rim", () => {
-  const random = logic.seededRandom(3);
-  const radii = Array.from({ length: 4000 }, () => {
-    const { at, r } = logic.pointInBall(random);
-    assert.ok(r <= 1 && Math.abs(Math.hypot(...at) - r) < 1e-9);
-    return r;
-  });
-  const inner = radii.filter((r) => r < 0.5).length / radii.length;
-  assert.ok(Math.abs(inner - 0.125) < 0.03); // an eighth of the volume
-  assert.equal(logic.ambientAlpha(0), 0.16);
-  assert.ok(Math.abs(logic.ambientAlpha(1) - 0.024) < 1e-9);
 });
 
 test("Enter opens the best match", () => {
@@ -121,7 +97,7 @@ test("the strongest reason to be dim wins", () => {
   assert.equal(logic.shadeOf({ later: true, others: true, unmatched: true }), 0.06);
 });
 
-test("a lobe is seen as a whole", () => {
+test("a group is seen as a whole", () => {
   assert.deepEqual(logic.lobeView([[1, 2, 3]]), { x: 1, y: 2, z: 3, distance: 0.85 });
   const { x, y, z, distance } = logic.lobeView([[-0.3, 0, 0], [0.3, 0, 0], [0, 0, 0]]);
   assert.deepEqual([x, y, z], [0, 0, 0]);
@@ -129,11 +105,11 @@ test("a lobe is seen as a whole", () => {
 });
 
 test("one Esc undoes one layer", () => {
-  const open = { confirming: true, zoomed: true, drawer: true, focus: true, person: "42", query: "tea", timeline: true };
+  const open = { confirming: true, zoomed: true, drawer: true, focus: true, group: "pets", query: "tea", timeline: true };
   const order = [];
   for (let layer = logic.topLayer(open); layer; layer = logic.topLayer(open)) {
     order.push(layer);
     open[layer] = false;
   }
-  assert.deepEqual(order, ["confirming", "zoomed", "drawer", "focus", "person", "query", "timeline"]);
+  assert.deepEqual(order, ["confirming", "zoomed", "drawer", "focus", "group", "query", "timeline"]);
 });
