@@ -175,6 +175,14 @@ class Tray:
         else:
             webbrowser.open(url)
 
+    def open_brain(self) -> None:
+        """The memory dashboard, in the browser. Its token changes with every start of the service."""
+        info = read_service_file(service_file(self.config), self.config.service.host) if self.service_is_up() else None
+        if info is None:
+            self.problem("The companion service is not running.")
+        else:
+            webbrowser.open(f"{info.base_url}/brain?token={info.token}")
+
     def status_text(self) -> str:
         service_up = self.service_is_up()
         lines = [
@@ -216,6 +224,7 @@ class Tray:
 
         entries = (
             ("Open Discord", self.open_discord),
+            ("Open Brain", self.open_brain),
             ("Status", lambda: popup(self.status_text())),
             ("Restart Bot", self.restart_bot),
             ("Quit Neuro", self.quit),
