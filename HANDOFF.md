@@ -121,7 +121,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - A lost voice connection is repaired by discord.py; our own check waits 40 s (`RECONNECT_S`) before it rejoins, else the two fight. After a long
   outage of the internet discord.py waits up to minutes between its attempts: restarting the bot is faster.
 - `logs/discord_bot.log` has a line `spoken turn: transcription …, answer …, first audio …` for each answer in a call.
-- Whisper is loaded on joining a call or by a voice note, and freed afterwards. It uses one thread only when hosted; on the PC that doubled the time.
+- Whisper is loaded on joining a call or by a voice note, and freed afterwards.
 - faster-whisper cannot open files with PyAV 19, so voice notes go through our own `decode_audio`.
 
 ## Roleplay
@@ -151,12 +151,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - F1 settings, F2 copy reply, F3 theme, F4 history, Ctrl+N or Ctrl+L new chat. The default icons need a Nerd Font in Windows
   Terminal, or `[ui] icon_set = "ascii"`.
 
-## Backups, hosted mode, tray
+## Backups, tray
 
 - One folder a day in `backups/` (UTC), made by the service on its event loop: on Windows a thread that is copying a file would make the
   brain's rename of it fail. There is no restore command: stop everything and copy the files back.
-- Hosted mode (`NEURO_HOSTED=1` or `[deployment] mode`): no screenshots, no keyring, listening through `[deployment] voice_listen`. See
-  `deploy/hosted.md`.
 - Launcher and tray use what already runs and stop only what they started. They send Ctrl+Break, which `core/process_control.py` turns into a
   clean Ctrl+C.
 
@@ -172,7 +170,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
-- The nightly pass with the real Gemini, the brain page and the tray with the real service, and everything on Linux.
+- The nightly pass with the real Gemini, the brain page, and the tray with the real service.
 - The streamed voice, the repair of a lost voice connection, a new reply cutting off the last one, and emoji being left out of speech.
 
 ## Ideas, nothing decided

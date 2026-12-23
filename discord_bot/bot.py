@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-import shutil
 import sys
 
 import discord
@@ -55,8 +54,6 @@ async def run(config_path: str = str(DEFAULT_CONFIG_PATH)) -> int:
         return 1
     if not config.owner_user_id:
         log.warning("owner_user_id is not set under [discord]: everyone is a guest, and screenshots are off")
-    if config.hosted and config.voice_enabled and shutil.which("ffmpeg") is None:
-        log.warning("ffmpeg not found: voice send will join silently — install ffmpeg (see deploy/hosted.md)")
     app_config = load_config(config_path)
     bot = NeuroBot(config, ServiceClient(app_config), ThreadRegistry(REGISTRY_PATH))
     setup_features(bot, lambda: app_config)

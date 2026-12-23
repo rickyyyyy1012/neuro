@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from core.config import is_hosted
-
 
 def stored_secret(service: str, username: str) -> str:
-    """The stored value, or "" if there is none, there is no usable store, or this is a hosted deployment."""
+    """The stored value, or "" if there is none, or no usable store."""
     try:
-        if is_hosted():
-            return ""
         import keyring
 
         return (keyring.get_password(service, username) or "").strip()

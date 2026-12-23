@@ -63,7 +63,7 @@ def resolve_api_key() -> str:
 
     Resolution order:
       1. Environment variable ``GEMINI_API_KEY``
-      2. OS keyring entry (service ``"neuro-chat"``, username ``"api_key"``); not in hosted mode
+      2. OS keyring entry (service ``"neuro-chat"``, username ``"api_key"``)
     """
     env_key = os.environ.get(ENV_API_KEY, "").strip()
     if env_key:

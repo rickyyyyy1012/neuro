@@ -39,7 +39,7 @@ class VoiceNotes:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.bot, self.get_config, self.clock = bot, get_config, clock
-        self.whisper = whisper or Whisper(bot.config.whisper_model, hosted=bot.config.hosted)
+        self.whisper = whisper or Whisper(bot.config.whisper_model)
         self._lock = asyncio.Lock()  # held from the download to the text
         self._last_used = 0.0
         self._closing = False
@@ -124,9 +124,6 @@ class VoiceNotes:
 
 
 def setup(bot: Any, get_config: Callable[[], AppConfig]) -> None:
-    if bot.config.hosted and bot.config.voice_listen == "off":
-        log.info("voice notes are off: Whisper needs CPU and RAM, see voice_listen under [deployment]")
-        return
     notes = VoiceNotes(bot, get_config)
     bot.add_listener(notes.on_message, "on_message")
     bot.add_loop(notes.run)
