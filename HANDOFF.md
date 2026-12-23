@@ -15,7 +15,8 @@ use this to orient, then read only files relevant to the next phase.
   is on master, see "Phases".
 - Phase 20 (tones removed, `/search` through LangSearch) is on master, see "Phases". **Restart the service
   and the bot together.**
-- Tests: 870 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
+- Phase 22a (the brain page as a 3D cloud) is on master, see "Phases". Restart the service for it.
+- Tests: 887 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 - Phase 21 (slash commands in the history) is on master, see "Phases". Restart the service and the bot together.
@@ -303,6 +304,24 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     command in the chat that is open in the terminal; ordinary Discord turns never go there.
   - A failed append is not tried again: after a timeout it may have been written, and would be there twice.
   - Commands take up some of the 12 messages of history in a prompt, and `/diary today` reads them as part of the day.
+- Phase 22a — CONSTELLATION BRAIN — DONE (merged; looked at in a browser with made-up data and with a
+  copy of the real memory, not yet through the real service and tray):
+  - **Page:** `brain_ui_assets/`: `app.js` (page), `cloud.js` (three.js scene), `logic.mjs` (pure helpers, `test_logic.mjs`),
+    `vendor/three.module.min.js` 0.170.0. Tabs Mind, Memories, Learnings, Activity; a drawer per memory; search; labels; focus mode.
+  - **`/brain/data`** (`BrainUI.snapshot`): `version, generated_at, stats, people, nodes, edges, mood, recent_events, notes_to_self,
+    relationships, curiosity, consolidation_history, diary_entries`. Node ids are `mem:<rowid>`. `mood_history` and `recent_facts` are gone from it
+    (`memory/mood_history.jsonl` is still written). `recent_events` are derived, there is no event log.
+  - **Layout** (`brain_layout.py`): the owner's lobe is at (0.25, 0, 0), the guests' on a tilted ring of radius 0.6. In a lobe (radius 0.35):
+    the first three principal components of the stored embeddings, then facts that nearly cover each other are pushed apart. Fewer than 3
+    vectors: places from a hash of the row id. A new fact moves its lobe a little; the page glides there.
+  - The layout is kept while the same facts are shown: 20 ms for 100 facts, but 0.4 s for 600, on the event loop.
+  - Guests' names are not stored anywhere, so `name` is their id and the page shows "guest …6789". Colours go by order of appearance;
+    the fifth guest has the colour of the first.
+  - **Motion:** slow orbit, drift, breathing; a pulse for a recalled memory (poll every 5 s); a burst for a new one; a sweep after a
+    consolidation; lens around the cursor. `prefers-reduced-motion` turns all of it off.
+  - The token goes in a header, not in the address of `/brain/data`: a failed request would show it in the browser console. After a restart
+    of the service it is a new one, so an open page says "link expired" and has to be opened from the tray again.
+  - Candidates for 22b: light travelling along the edges, a bloom toggle, a timeline, focus on one person.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -347,7 +366,8 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
-- Phase 17: everything with the real Gemini, Discord and Fish. The dashboard was looked at in a browser with made-up data.
+- Phase 17: everything with the real Gemini, Discord and Fish.
+- Phase 22a: "Open Brain" from the tray with the real service.
 - Phase 16: everything in a real call (join, move, leave, `/leave` while you stay, `/autovoice off`).
 - Phase 14: everything on Linux (the packages resolve for it; the start script ran under Git Bash only), and `/join` + `/leave`
   with the new Whisper loading in a real call.

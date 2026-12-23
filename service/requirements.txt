@@ -5,7 +5,7 @@
 aiohttp>=3.9  # HTTP and WebSocket server, Fish Audio client
 google-genai>=1.0.0
 fastembed>=0.7.0
-numpy>=1.26  # used by fastembed
+numpy>=1.26  # used by fastembed and core/features/brain_layout.py
 sqlite-vec>=0.1.6
 keyring>=25.0.0  # API keys
 tomli-w>=1.0.0  # core/config.py

@@ -149,7 +149,8 @@ async def test_the_dashboard_reads_the_result(world: World) -> None:
     a, b, c = world.facts("one", "two", "three")
     await world.run(merges=[{"keep": a, "drop": b}], topics=[{"id": a, "topics": ["numbers"]}],
                     relations=[{"src": a, "dst": c, "relation": "before"}])
-    facts, relations = read_memory(world.memory.vectors_path)
+    found = read_memory(world.memory.vectors_path)
+    facts, relations = found.facts, found.relations
     assert [fact.id for fact in facts] == [a, c] and facts[0].topics == ("numbers",) and relations == [(a, c, "before")]
     assert setup_brain_ui(world.context()).snapshot()["stats"]["consolidation_last"] == NIGHT.isoformat()
 

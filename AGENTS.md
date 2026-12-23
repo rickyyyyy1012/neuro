@@ -83,7 +83,7 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 │   ├── idle.py            # idle/sleep + proactive scheduler
 │   ├── learned.py         # notes to self, relationship notes, guest summaries, curiosity (files in memory/)
 │   ├── features/          # plug-ins of the service, see _registry.py: diary, web_search, doc_rag, brain_ui, consolidation,
-│   │                      #   guest_summary; plus reminders.py (storage for the bot) and cast.py (roleplay characters)
+│   │                      #   guest_summary; plus brain_layout.py (3D positions for brain_ui), reminders.py (storage for the bot) and cast.py (roleplay characters)
 │   ├── backups.py         # daily backups/<YYYY-MM-DD-HHMM>/ of memory + history
 │   ├── tts.py             # Fish Audio TTS client (Neuro's voice in Discord calls)
 │   ├── companion_service.py # always-on local service: brain, WS, TTS, history API (aiohttp)
@@ -156,8 +156,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Learned files**: only through `core/learned.py`. `notes_to_self.md` is in every guest's prompt, so nothing personal goes in;
   everything else there is shown to its own speaker only. `valid_speaker()` before an id becomes a file name.
 - **vectors.db rows are never deleted**: `superseded_by` hides one. Reads must filter `superseded_by IS NULL`.
-- **Brain dashboard**: page text only through `textContent` (facts come from guests); the CSP has hashes for the vendored
-  vis-network 10.3.4, see `VIS_STYLE_HASHES` in `core/features/brain_ui.py`. Never load it from a CDN: the URL holds the token.
+- **Brain dashboard**: page text only through `textContent` (facts come from guests); the CSP allows only our own files, so no inline
+  styles or scripts. three.js 0.170.0 is vendored (`brain_ui_assets/vendor/README.txt`): no CDN, no web fonts, no build step. A new
+  file needs an entry in `ASSETS`. View only. Positions come from `core/features/brain_layout.py` (needs numpy; deterministic).
 - **Quota day**: `core/telemetry.today_ok_count()` counts from midnight America/Los_Angeles (Gemini's
   reset), which needs the `tzdata` package on Windows.
 - **Fish Audio**: key in `FISH_API_KEY` or keyring `("fish-audio", "api_key")`. TTS telemetry goes to

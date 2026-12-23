@@ -1,19 +1,22 @@
-"""The brain dashboard: a page that shows what Neuro remembers, as a graph.
+"""The brain dashboard ("Constellation Brain"): a page that shows what Neuro remembers, as a cloud of points in 3D.
 
 - ``GET /brain``                 the page, and ``GET /brain/assets/<name>`` its files. No token: they hold no data.
-- ``GET /brain/data``            what it shows (token needed): ``nodes``, ``edges``, ``stats``, ``mood_history``,
-  ``recent_facts``. ``200 {"error": "database_unreadable"}`` if ``vectors.db`` is locked or damaged.
+- ``GET /brain/data``            what it shows (token needed), see ``BrainUI.snapshot``.
+  ``200 {"error": "database_unreadable"}`` if ``vectors.db`` is locked or damaged.
 
 The page is opened as ``/brain?token=...`` and sends the token as a header. It only reads: ``vectors.db`` is opened
 read-only for every request, so the memory's own connection is never shared.
+
+``recent_events`` are worked out from what is there anyway (facts, ``logs/consolidation.log``, diary files); nothing
+is logged for the page.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
 import math
@@ -25,35 +28,27 @@ from typing import Any
 from urllib.parse import quote
 
 from aiohttp import web
+import numpy as np
 
 from core import mood, telemetry
+from core.features import brain_layout
 from core.features._registry import FeatureContext, Route
 from core.history import one_line, parse_ts
+from core.learned import Learned
 from core.memory import OWNER
 
 ASSETS_DIR = Path(__file__).resolve().parent / "brain_ui_assets"
 ASSETS = {  # everything that is served; a name from a request is only ever looked up here
     "app.js": (ASSETS_DIR / "app.js", "text/javascript"),
+    "cloud.js": (ASSETS_DIR / "cloud.js", "text/javascript"),
+    "logic.mjs": (ASSETS_DIR / "logic.mjs", "text/javascript"),
     "app.css": (ASSETS_DIR / "app.css", "text/css"),
-    "vis-network.min.js": (ASSETS_DIR / "vendor" / "vis-network.min.js", "text/javascript"),
+    "three.module.min.js": (ASSETS_DIR / "vendor" / "three.module.min.js", "text/javascript"),
 }
-# vis-network adds seven <style> elements when it is loaded, first empty (the first hash) and then with their text.
-# A hash allows exactly that text, and nothing else.
-# They belong to version 10.3.4: after an update of the file, the browser console names the new ones.
-VIS_STYLE_HASHES = (
-    "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
-    "sha256-OutIf5hnp68ctx4ThtV5J02g5HTJ5bbu/hkNfqVXWWo=",
-    "sha256-4cgFR0//m8/eHo2G/esYsuZetUHlzCUWYM59sfgE9zY=",
-    "sha256-uepMTym1NwItBa/XV6ef6fQobLL0A0CNVDM5km5L+nQ=",
-    "sha256-gGUn/VMBXCeWm86qX/pOf+4ZDSbe0JcaXXb4rJjw1mA=",
-    "sha256-QuPewnJYr+SnQiTnCNHFBw99ExTsz9f8w5320PimEPw=",
-    "sha256-IY7YKNHjbzQ1NfAKrBZvBZohgXMtxrqB9PaqhAaT3vg=",
-    "sha256-QE7TOEDW7YIlMzvUUnm8boDWeNBN7PBbaaYJjnp34WI=",
-)
 CSP = "; ".join((
     "default-src 'none'",
     "script-src 'self'",
-    f"style-src 'self' {' '.join(repr(value) for value in VIS_STYLE_HASHES)}",
+    "style-src 'self'",
     "img-src 'self' data:",
     "connect-src 'self'",
     "base-uri 'none'",
@@ -63,18 +58,34 @@ CSP = "; ".join((
 COMMON_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
 PAGE_HEADERS = {**COMMON_HEADERS, "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer"}
 
+DATA_VERSION = 1
+OWNER_COLOR = "#7FD4FF"
+GUEST_COLORS = ("#B7A8FF", "#8FE3C0", "#FFD08A", "#FF9D8A")
 MAX_FACT_NODES = 600
-RECENT_FACTS = 12
 RETRIEVED_DAYS = 30
 DEFAULT_IMPORTANCE = 1.5
-LABEL_CHARS = 26
-SQLITE_TIMEOUT_S = 0.5  # the event loop waits for it; the page asks again in 15 seconds
+LABEL_CHARS = 40
+DETAIL_CHARS = 120
+PREVIEW_CHARS = 120
+NEW_FACT_EVENTS = 20
+RETRIEVAL_EVENTS = 20
+RETRIEVAL_HOURS = 24
+CONSOLIDATION_EVENTS = 10
+DIARY_EVENTS = 10
+MAX_EVENTS = 50
+SQLITE_TIMEOUT_S = 0.5  # the event loop waits for it; the page asks again in 5 seconds
+PASS_KINDS = {  # what the nightly pass counts -> how the page says it, for one and for more
+    "importance": ("rating", "ratings"), "merges": ("merge", "merges"), "topics": ("fact sorted by topic", "facts sorted by topic"),
+    "relations": ("link", "links"), "notes_to_self": ("note to self", "notes to self"),
+    "relationship_notes": ("relationship note", "relationship notes"), "curiosity": ("question", "questions"),
+}
 _DIARY_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.md")
+_FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
 
 # Column -> what stands in for it in a database that does not have it yet.
 _COLUMNS = {
     "id": "NULL", "ts": "NULL", "content": "''", "speaker_id": "NULL", "importance": "NULL", "last_retrieved": "NULL",
-    "retrieve_count": "0", "topics": "NULL",
+    "retrieve_count": "0", "topics": "NULL", "category": "NULL", "consolidated_at": "NULL",
 }
 
 
@@ -88,14 +99,30 @@ class Fact:
     last_retrieved: datetime | None
     retrieve_count: int
     topics: tuple[str, ...]
+    category: str | None
+    consolidated: datetime | None
 
     @property
     def node_id(self) -> str:
-        return f"fact:{self.id}"
+        return f"mem:{self.id}"
+
+    @property
+    def updated(self) -> datetime | None:
+        return max((at for at in (self.created, self.consolidated) if at), default=None)
 
     @property
     def age_key(self) -> tuple[float, int]:
         return (self.created.timestamp() if self.created else 0.0, self.id)
+
+
+@dataclass(frozen=True, slots=True)
+class Memory:
+    """What is in ``vectors.db`` at one moment."""
+
+    facts: list[Fact] = field(default_factory=list)  # those that still count, oldest id first
+    relations: list[tuple[int, int, str]] = field(default_factory=list)
+    embeddings: dict[int, np.ndarray] = field(default_factory=dict)  # of the facts; may lack some, or all
+    guests: list[str] = field(default_factory=list)  # everybody who ever said something, in order of appearance
 
 
 # ---------------------------------------------------------------- reading vectors.db
@@ -131,15 +158,32 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
-def read_memory(path: Path) -> tuple[list[Fact], list[tuple[int, int, str]]]:
-    """Every fact that still counts, oldest id first, and the relations. No file, or no table yet: nothing."""
+def _read_embeddings(conn: sqlite3.Connection, wanted: Iterable[int]) -> dict[int, np.ndarray]:
+    """The stored vectors. Without the table or the sqlite-vec extension there are none, and the layout does without."""
+    try:
+        import sqlite_vec
+
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        # One by one: any other query reads the vectors of all turns as well, and there are far more of those.
+        rows = ((key, conn.execute("SELECT embedding FROM memory_vectors WHERE entry_id = ?", (key,)).fetchone())
+                for key in wanted)
+        return {key: np.frombuffer(row[0], dtype=np.float32) for key, row in rows if row is not None}
+    except (ImportError, AttributeError, ValueError, TypeError, sqlite3.Error):
+        return {}
+
+
+def read_memory(path: Path) -> Memory:
+    """Every fact that still counts, with its vector, and the relations. No file, or no table yet: nothing."""
     if not path.is_file():
-        return [], []
+        return Memory()
     with closing(sqlite3.connect(read_only_uri(path), uri=True, timeout=SQLITE_TIMEOUT_S)) as conn:
         conn.text_factory = lambda raw: raw.decode("utf-8", "replace")
+        conn.execute("BEGIN")  # all of it from the same moment
         present = _columns(conn, "memory_entries")
         if not present:
-            return [], []
+            return Memory()
         wanted = ", ".join(name if name in present else default for name, default in _COLUMNS.items())
         current = " AND superseded_by IS NULL" if "superseded_by" in present else ""
         rows = conn.execute(f"SELECT {wanted} FROM memory_entries WHERE kind = 'fact'{current} ORDER BY id").fetchall()
@@ -148,8 +192,9 @@ def read_memory(path: Path) -> tuple[list[Fact], list[tuple[int, int, str]]]:
                 id=int(entry_id), content=str(content), speaker_id=str(speaker or OWNER), created=parse_ts(ts),
                 importance=_number(importance, DEFAULT_IMPORTANCE), last_retrieved=parse_ts(retrieved),
                 retrieve_count=int(_number(count, 0)), topics=parse_topics(topics),
+                category=one_line(str(category), 60) if category else None, consolidated=parse_ts(consolidated),
             )
-            for entry_id, ts, content, speaker, importance, retrieved, count, topics in rows
+            for entry_id, ts, content, speaker, importance, retrieved, count, topics, category, consolidated in rows
         ]
         relations: list[tuple[int, int, str]] = []
         if {"src_id", "dst_id", "relation"} <= _columns(conn, "relations"):
@@ -158,68 +203,181 @@ def read_memory(path: Path) -> tuple[list[Fact], list[tuple[int, int, str]]]:
                     relations.append((int(src), int(dst), one_line(str(relation or ""), 60)))
                 except (TypeError, ValueError):
                     continue
-        return facts, relations
+        guests: list[str] = []
+        if "speaker_id" in present:  # rows are never deleted, so this order only ever grows at its end
+            speakers = conn.execute("SELECT speaker_id FROM memory_entries GROUP BY speaker_id ORDER BY MIN(id)")
+            guests = [str(speaker) for (speaker,) in speakers if speaker and speaker != OWNER]
+        return Memory(facts, relations, _read_embeddings(conn, [fact.id for fact in facts]), guests)
 
 
 # ---------------------------------------------------------------- the graph
 
 
+def newest_first(facts: Iterable[Fact]) -> list[Fact]:
+    return sorted(facts, key=lambda fact: fact.age_key, reverse=True)
+
+
 def shown_facts(facts: list[Fact], limit: int = MAX_FACT_NODES) -> list[Fact]:
     """The newest few, because the page lists them, then the most important and recent; oldest id first."""
-    newest = sorted(facts, key=lambda fact: fact.age_key, reverse=True)[:RECENT_FACTS]
     ranked = sorted(facts, key=lambda fact: (fact.importance, fact.age_key), reverse=True)
     chosen: dict[int, Fact] = {}
-    for fact in (*newest, *ranked):
+    for fact in (*newest_first(facts)[:NEW_FACT_EVENTS], *ranked):
         if len(chosen) >= limit:
             break
         chosen[fact.id] = fact
     return [chosen[key] for key in sorted(chosen)]
 
 
-def _shorten(text: str, limit: int = LABEL_CHARS) -> str:
+def _shorten(text: str, limit: int) -> str:
     flat = " ".join(text.split())
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
-
-
-def person_label(speaker_id: str, owner_name: str) -> str:
-    """No names of guests are stored, so theirs is the end of their id."""
-    if speaker_id == OWNER:
-        return owner_name
-    return f"Guest {speaker_id}" if len(speaker_id) <= 6 else f"Guest …{speaker_id[-4:]}"
 
 
 def _iso(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment else None
 
 
-def build_graph(
-    facts: list[Fact], relations: Iterable[tuple[int, int, str]], owner_name: str, limit: int = MAX_FACT_NODES
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    shown = shown_facts(facts, limit)
-    speakers = dict.fromkeys([OWNER, *(fact.speaker_id for fact in facts)])
-    nodes: list[dict[str, Any]] = [
-        {"id": f"person:{speaker}", "type": "person", "label": person_label(speaker, owner_name), "speaker_id": speaker}
-        for speaker in speakers
+def person_name(speaker_id: str, owner_name: str) -> str:
+    """No names of guests are stored anywhere, so theirs is their id."""
+    return owner_name if speaker_id == OWNER else speaker_id
+
+
+def speaker_colors(guests: Sequence[str]) -> dict[str, str]:
+    """By order of appearance, so nobody changes colour when somebody new comes along. The fifth guest repeats the first."""
+    return {OWNER: OWNER_COLOR, **{guest: GUEST_COLORS[n % len(GUEST_COLORS)] for n, guest in enumerate(guests)}}
+
+
+def build_people(memory: Memory, owner_name: str) -> list[dict[str, Any]]:
+    """Everybody with facts, the owner first."""
+    counts = Counter(fact.speaker_id for fact in memory.facts)
+    colors = speaker_colors(memory.guests)
+    return [
+        {
+            "speaker_id": speaker, "name": person_name(speaker, owner_name), "is_owner": speaker == OWNER,
+            "fact_count": counts[speaker], "color": colors[speaker],
+        }
+        for speaker in (OWNER, *memory.guests) if counts[speaker]
     ]
-    topics: dict[str, str] = {}  # without case -> as the oldest fact writes it, so that a label does not change
+
+
+def build_edges(
+    facts: Sequence[Fact], relations: Iterable[tuple[int, int, str]], positions: dict[int, brain_layout.Position]
+) -> list[dict[str, Any]]:
+    """The relations, then the close pairs that have none, up to ``EDGES_PER_NODE`` for each fact on average."""
     edges: list[dict[str, Any]] = []
-    for fact in shown:
-        nodes.append({
-            "id": fact.node_id, "type": "fact", "label": _shorten(fact.content), "speaker_id": fact.speaker_id,
-            "importance": fact.importance, "content": fact.content, "created": _iso(fact.created),
-            "last_retrieved": _iso(fact.last_retrieved), "retrieve_count": fact.retrieve_count,
-        })
-        edges.append({"from": fact.node_id, "to": f"person:{fact.speaker_id}", "type": "speaker"})
-        for name in fact.topics:
-            topics.setdefault(name.casefold(), name)
-        for key in dict.fromkeys(name.casefold() for name in fact.topics):
-            edges.append({"from": fact.node_id, "to": f"topic:{key}", "type": "topic"})
-    nodes += [{"id": f"topic:{key}", "type": "topic", "label": name} for key, name in topics.items()]
-    ids = {fact.id for fact in shown}
+    joined: set[tuple[int, int]] = set()
     for src, dst, relation in dict.fromkeys(relations):
-        if src != dst and src in ids and dst in ids:
-            edges.append({"from": f"fact:{src}", "to": f"fact:{dst}", "type": "relation", "label": relation})
-    return nodes, edges
+        if src != dst and src in positions and dst in positions:
+            edges.append({"from": f"mem:{src}", "to": f"mem:{dst}", "type": "relation", "label": relation, "weight": 1.0})
+            joined.add((min(src, dst), max(src, dst)))
+    for pair in brain_layout.neighbours(((fact.id, fact.speaker_id) for fact in facts), positions):
+        if pair not in joined:
+            edges.append({
+                "from": f"mem:{pair[0]}", "to": f"mem:{pair[1]}", "type": "neighbour",
+                "weight": brain_layout.NEIGHBOUR_WEIGHT,
+            })
+    return edges[: brain_layout.EDGES_PER_NODE * len(facts)]
+
+
+class Layout:
+    """The last layout, kept while the same facts are shown: with some hundred of them it takes a third of a second."""
+
+    def __init__(self) -> None:
+        self._key: object = None
+        self._positions: dict[int, brain_layout.Position] = {}
+
+    def of(self, shown: Sequence[Fact], memory: Memory) -> dict[int, brain_layout.Position]:
+        facts = [(fact.id, fact.speaker_id) for fact in shown]
+        speakers = {speaker for _, speaker in facts}
+        guests = [guest for guest in memory.guests if guest in speakers]
+        key = (facts, guests, set(memory.embeddings))  # the vector of a fact never changes
+        if key != self._key:
+            self._key, self._positions = key, brain_layout.lay_out(facts, memory.embeddings, guests)
+        return self._positions
+
+
+def build_graph(
+    memory: Memory, limit: int = MAX_FACT_NODES, layout: Layout | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    shown = shown_facts(memory.facts, limit)
+    positions = (layout or Layout()).of(shown, memory)
+    nodes = [
+        {
+            "id": fact.node_id, "type": "fact", "label": _shorten(fact.content, LABEL_CHARS), "content": fact.content,
+            "speaker_id": fact.speaker_id, "importance": fact.importance, "retrieve_count": fact.retrieve_count,
+            "last_retrieved": _iso(fact.last_retrieved), "created": _iso(fact.created), "updated_at": _iso(fact.updated),
+            "topics": list(fact.topics), "category": fact.category, "pos": list(positions[fact.id]),
+        }
+        for fact in shown
+    ]
+    return nodes, build_edges(shown, memory.relations, positions)
+
+
+# ---------------------------------------------------------------- what happened
+
+
+def read_consolidation_log(path: Path) -> list[dict[str, Any]]:
+    """The passes in ``logs/consolidation.log``, oldest first. Lines that cannot be read are left out."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    passes: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(raw, dict) and parse_ts(raw.get("ts")) is not None:
+            passes.append(raw)
+    return passes
+
+
+def describe_pass(entry: dict[str, Any]) -> str:
+    """``15 new facts: 3 ratings, 4 merges``."""
+    if not entry.get("ok"):
+        return f"Failed ({one_line(str(entry.get('error') or 'unknown error'), 60)})"
+    new = int(_number(entry.get("new"), 0))
+    text = f"{new} new fact{'' if new == 1 else 's'}"
+    applied = entry.get("applied")
+    counts = {str(kind): int(_number(n, 0)) for kind, n in applied.items()} if isinstance(applied, dict) else {}
+    done = ", ".join(f"{n} {PASS_KINDS.get(kind, (kind, kind))[n != 1]}" for kind, n in counts.items() if n > 0)
+    return f"{text}: {done}" if done else text
+
+
+def consolidation_events(passes: Iterable[dict[str, Any]], facts: Iterable[Fact]) -> list[tuple[datetime, str]]:
+    """The passes that worked, newest first. Without a log, the facts still know when they were gone through."""
+    found = [(at, describe_pass(entry)) for entry in passes if entry.get("ok") and (at := parse_ts(entry["ts"]))]
+    if not found:
+        times = Counter(fact.consolidated for fact in facts if fact.consolidated)
+        found = [(at, f"{n} fact{'' if n == 1 else 's'} gone through") for at, n in times.items()]
+    return sorted(found, reverse=True)[:CONSOLIDATION_EVENTS]
+
+
+def build_events(
+    facts: list[Fact], shown: set[str], passes: Iterable[dict[str, Any]], diary: Iterable[tuple[datetime, str]],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """The newest ``MAX_EVENTS``. ``shown``: the ids of the nodes, so that no event leads nowhere. ``diary``: when, which day."""
+    events: list[tuple[datetime, str, str | None, str]] = []
+
+    def about(at: datetime, kind: str, fact: Fact) -> None:
+        events.append((at, kind, fact.node_id if fact.node_id in shown else None, _shorten(fact.content, DETAIL_CHARS)))
+
+    for fact in newest_first(facts)[:NEW_FACT_EVENTS]:
+        if fact.created:
+            about(fact.created, "new_fact", fact)
+    since = now - timedelta(hours=RETRIEVAL_HOURS)
+    used = [(fact.last_retrieved, fact.id, fact) for fact in facts if fact.last_retrieved and fact.last_retrieved >= since]
+    for at, _id, fact in sorted(used, key=lambda item: item[:2], reverse=True)[:RETRIEVAL_EVENTS]:
+        about(at, "retrieval", fact)
+    events += [(at, "consolidation", None, text) for at, text in consolidation_events(passes, facts)]
+    events += [(at, "diary", None, f"Entry for {day}") for at, day in sorted(diary, reverse=True)[:DIARY_EVENTS]]
+    events.sort(key=lambda event: event[0], reverse=True)
+    return [
+        {"ts": at.isoformat(), "type": kind, "node_id": node_id, "detail": detail}
+        for at, kind, node_id, detail in events[:MAX_EVENTS]
+    ]
 
 
 # ---------------------------------------------------------------- the feature
@@ -239,9 +397,12 @@ class BrainUI:
     def __init__(self, ctx: FeatureContext) -> None:
         self.ctx = ctx
         self.memory_dir = Path(ctx.memory_dir)
-        # The page asks every 15 seconds, and these files only grow: read again what has changed.
+        self.learned = Learned(self.memory_dir)
+        self._layout = Layout()
+        # The page asks every 5 seconds, and these files only grow: read again what has changed.
         self._chats: dict[str, tuple[_Stamp, Counter[date]]] = {}  # chat id -> user messages per local day
         self._requests: tuple[tuple[_Stamp | None, date], int] | None = None
+        self._diary: dict[str, tuple[_Stamp, str]] = {}  # day -> the start of its entry
 
     async def tick(self, now: datetime) -> None:
         mood.record_mood(self.memory_dir, now)
@@ -276,22 +437,59 @@ class BrainUI:
 
     def snapshot(self) -> dict[str, Any]:
         now = self.ctx.clock()
-        facts, relations = read_memory(self.memory_dir / "vectors.db")
-        nodes, edges = build_graph(facts, relations, self.ctx.config.discord.owner_name)
-        newest = sorted(facts, key=lambda fact: fact.age_key, reverse=True)[:RECENT_FACTS]
+        owner_name = self.ctx.config.discord.owner_name
+        memory = read_memory(self.memory_dir / "vectors.db")
+        nodes, edges = build_graph(memory, layout=self._layout)
+        people = build_people(memory, owner_name)
+        passes = read_consolidation_log(Path(self.ctx.logs_dir) / "consolidation.log")
+        self._read_changed_diary()
+        written = [
+            (datetime.fromtimestamp(stamp[0] / 1e9, tz=now.tzinfo), day) for day, (stamp, _preview) in self._diary.items()
+        ]
+        feeling = mood.MoodState.load(self.memory_dir / mood.DEFAULT_MOOD_PATH.name)
+        feeling.decay(now)
         return {
+            "version": DATA_VERSION,
+            "generated_at": now.isoformat(),
+            "stats": {
+                **self._fact_stats(memory.facts, now), **self._activity_stats(now), "people": len(people),
+                "topics": len({topic.casefold() for fact in memory.facts for topic in fact.topics}),
+            },
+            "people": people,
             "nodes": nodes,
             "edges": edges,
-            "stats": {**self._fact_stats(facts, now), **self._activity_stats(now)},
-            "mood_history": [
-                point for point in mood.read_mood_history(self.memory_dir)
-                if math.isfinite(point["energy"]) and math.isfinite(point["mischief"])
+            "mood": {"energy": round(feeling.energy, 4), "mischief": round(feeling.mischief, 4)},
+            "recent_events": build_events(memory.facts, {node["id"] for node in nodes}, passes, written, now),
+            "notes_to_self": self.learned.notes(),
+            "relationships": [
+                {"speaker_id": speaker, "name": person_name(speaker, owner_name), "note": note}
+                for speaker in self.learned.relationship_speakers() if (note := self.learned.relationship(speaker))
             ],
-            "recent_facts": [
-                {"id": fact.node_id, "content": fact.content, "created": _iso(fact.created), "speaker_id": fact.speaker_id}
-                for fact in newest
+            "curiosity": [
+                {"speaker_id": speaker, "name": person_name(speaker, owner_name), "questions": questions}
+                for speaker, questions in self.learned.curiosity().items() if questions
+            ],
+            "consolidation_history": [{"ts": entry["ts"], "summary": describe_pass(entry)} for entry in reversed(passes)],
+            "diary_entries": [
+                {"date": day, "preview": preview} for day, (_stamp_, preview) in sorted(self._diary.items(), reverse=True)
             ],
         }
+
+    def _read_changed_diary(self) -> None:
+        seen: dict[str, tuple[_Stamp, str]] = {}
+        for path in (self.memory_dir / "diary").glob("*.md"):
+            stamp = _stamp(path)
+            if stamp is None or not _DIARY_NAME.fullmatch(path.name):
+                continue
+            known = self._diary.get(path.stem)
+            if known is None or known[0] != stamp:
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                known = (stamp, _shorten(_FRONT_MATTER.sub("", text, count=1), PREVIEW_CHARS))
+            seen[path.stem] = known
+        self._diary = seen
 
     # --------------------------------------------------------------- stats
 
@@ -304,7 +502,7 @@ class BrainUI:
             "facts_owner": owners,
             "facts_guest": len(facts) - owners,
             "facts_retrieved_30d": sum(fact.last_retrieved is not None and fact.last_retrieved >= since for fact in facts),
-            "avg_importance": round(sum(fact.importance for fact in facts) / len(facts), 2) if facts else None,
+            "avg_importance": round(sum(fact.importance for fact in facts) / len(facts), 2) if facts else 0.0,
         }
 
     def _activity_stats(self, now: datetime) -> dict[str, Any]:
@@ -318,9 +516,7 @@ class BrainUI:
             "requests_today": self._requests_today(now),
             "requests_limit": self.ctx.config.quota.daily_limit,
             "consolidation_last": self._last_consolidation(),
-            "diary_entries": sum(
-                _DIARY_NAME.fullmatch(path.name) is not None for path in (self.memory_dir / "diary").glob("*.md")
-            ),
+            "diary_entries": len(self._diary),
             "chats": len(self._chats),
         }
 
