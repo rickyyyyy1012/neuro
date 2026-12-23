@@ -16,7 +16,7 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 20 (tones removed, `/search` through LangSearch) is on master, see "Phases". **Restart the service
   and the bot together.**
 - Phase 22a (the brain page as a 3D cloud) is on master, see "Phases". Restart the service for it.
-- Phase 22b (polish of that page) is on the branch `feat/brain-constellation-polish`, not merged, see "Phases".
+- Phase 22b (polish of that page) is on master, see "Phases".
 - Tests: 888 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
@@ -322,7 +322,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     consolidation; lens around the cursor. `prefers-reduced-motion` turns all of it off.
   - The token goes in a header, not in the address of `/brain/data`: a failed request would show it in the browser console. After a restart
     of the service it is a new one, so an open page says "link expired" and has to be opened from the tray again.
-- Phase 22b — BRAIN POLISH — DONE (branch `feat/brain-constellation-polish`, checked in a browser with made-up data):
+- Phase 22b — BRAIN POLISH — DONE (merged; checked in a browser with made-up data):
   - 800 ambient points in an ellipsoid (1, 0.72, 0.72), fading to its rim. `cloud.js` puts the server's places into the same one, so
     nothing lies outside it and it no longer grows with the data. `SCALE` = its size in the window.
   - Relations have alpha 0.16-0.20, neighbours 0.08-0.10; x1.6 on hover, x2 in a pulse. Entrance: memories appear 40 ms apart from the
