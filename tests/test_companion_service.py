@@ -473,6 +473,13 @@ async def test_status_reports_the_configured_model(tmp_path: Path) -> None:
     assert server._default_status()["model"] == "some-model"  # noqa: SLF001
 
 
+def test_the_desktop_app_has_the_same_version() -> None:
+    desktop = Path(__file__).resolve().parents[1] / "desktop"
+    for name in ("package.json", "src-tauri/tauri.conf.json"):
+        assert json.loads((desktop / name).read_text(encoding="utf-8"))["version"] == VERSION
+    assert tomllib.loads((desktop / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"] == VERSION
+
+
 async def test_a_new_chat(tmp_path: Path) -> None:
     history = ChatHistory(tmp_path / "history")
     server, base = await _start(history=history)

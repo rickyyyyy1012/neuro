@@ -35,7 +35,10 @@ async function request<T>(info: ServiceInfo, method: "GET" | "POST", path: strin
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    data = await response.json().catch(() => null);
+    data = await response.json().catch((error) => {
+      if (response.ok) throw error; // it broke off
+      return null;
+    });
   } catch {
     throw new ApiError("unreachable", 0, "Neuro's service does not answer.");
   }

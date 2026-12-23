@@ -59,9 +59,11 @@ select.input option { background: #101114; }
 .card { padding: 16px 18px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; }
 .quiet { color: var(--quiet); }
 .empty { padding: 48px 16px; text-align: center; color: var(--quiet); }
+.empty > .btn { margin-top: 12px; color: var(--text); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-.toasts { position: fixed; z-index: 20; right: 24px; bottom: 24px; display: grid; gap: 8px; max-width: 420px; }
+/* Above the chat's message box, and never in the way of the mouse. */
+.toasts { position: fixed; z-index: 20; right: 24px; bottom: 88px; display: grid; gap: 8px; max-width: 420px; pointer-events: none; }
 .toast { padding: 10px 16px; background: #101114; border: 1px solid var(--line-strong); border-radius: 8px; }
 .toast.bad { border-color: var(--bad); }
 

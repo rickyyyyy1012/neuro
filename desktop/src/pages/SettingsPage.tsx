@@ -5,7 +5,7 @@ import {
 } from "react";
 
 import type { Api } from "../lib/api";
-import { restartBot, restartService } from "../lib/native";
+import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
 import {
   afterSave, BUTTONS, type Change, changesOf, type Draft, type Edit, editable, edited, fieldIn, filtered, idOf, isFirst, keyInfo,
@@ -35,6 +35,7 @@ export default function SettingsPage() {
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [discarded, setDiscarded] = useState<Draft | null>(null);
   const [target, setTarget] = useState<string | null>(null); // the control to go to
+  const heading = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
     if (!api) return;
@@ -61,6 +62,11 @@ export default function SettingsPage() {
 
   const changes = useMemo(() => (settings ? changesOf(settings, draft) : []), [settings, draft]);
   const invalid = changes.find(({ parsed }) => parsed.error !== undefined);
+
+  // Save, Discard and the like go away when they are used, and the focus would go with them.
+  useEffect(() => {
+    if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
+  }, [changes.length === 0, discarded, restarts]);
 
   const show = (id: string) => {
     if (!document.getElementById(controlId(id))) { // filtered out
@@ -123,7 +129,9 @@ export default function SettingsPage() {
       const text = textOf(error);
       const id = fieldIn(text, settings, patch);
       const here = id !== null && id in draft;
-      setRefused({ id: here ? id : null, text: readable(text, settings.sections) });
+      const shownText = readable(text, settings.sections);
+      if (!heading.current) toast(`Settings not saved. ${shownText}`, { bad: true }); // the page was left meanwhile
+      setRefused({ id: here ? id : null, text: shownText });
       if (here) show(id);
     } finally {
       setSaving(false);
@@ -181,7 +189,7 @@ export default function SettingsPage() {
   return (
     <div className="page settings">
       <header>
-        <h1>Settings</h1>
+        <h1 ref={heading} tabIndex={-1}>Settings</h1>
         <input
           className="input" type="search" placeholder="Search" aria-label="Search the settings" value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -438,8 +446,6 @@ function FixedValue({ field: { value }, label }: { field: SettingField; label: s
 
 // -------------------------------------------------------------------- restarts
 
-const RESTART = { service: restartService, bot: restartBot };
-
 /** What waits for a restart that the app can do, until then or until it was put away. */
 function RestartNote({ restarts }: { restarts: Restarts }) {
   const { api } = useService();
@@ -460,11 +466,10 @@ function RestartNote({ restarts }: { restarts: Restarts }) {
 
   if (waiting.length === 0) return null;
 
-  const restart = async (target: "service" | "bot") => {
+  const start = async (target: "service" | "bot") => {
     setBusy(true);
     try {
-      await RESTART[target]();
-      done(target);
+      await restart(target);
     } catch (error) {
       toast(textOf(error), { bad: true });
     } finally {
@@ -475,7 +480,7 @@ function RestartNote({ restarts }: { restarts: Restarts }) {
     <div className="note restarts" role="status">
       <p>Restart required: {waiting.map((target) => `${target} (${listed(restarts[target]!)})`).join(", ")}.</p>
       {waiting.map((target) => (
-        <button key={target} className="btn" disabled={busy} onClick={() => void restart(target)}>Restart {target}</button>
+        <button key={target} className="btn" disabled={busy} onClick={() => void start(target)}>Restart {target}</button>
       ))}
       <button className="btn plain" onClick={() => done(...waiting)}>Dismiss</button>
     </div>

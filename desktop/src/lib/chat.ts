@@ -107,8 +107,8 @@ export function reduce(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "listed": {
       const next = nameChats({ ...state, chats: action.chats });
-      if (state.openId === null || action.chats.some((chat) => chat.chat_id === state.openId)) return next;
-      return openChat(next, action.chats.find((chat) => !isEmpty(chat))?.chat_id ?? null); // none yet, or it was deleted
+      if (state.openId === null || action.chats.some((chat) => chat.chat_id === state.openId)) return rescued(next);
+      return rescued(openChat(next, action.chats.find((chat) => !isEmpty(chat))?.chat_id ?? null)); // none yet, or it was deleted
     }
     case "status":
       return { ...state, activeChat: action.activeChat };
@@ -124,11 +124,11 @@ export function reduce(state: ChatState, action: ChatAction): ChatState {
     case "created":
       return created(state, action.chatId, action.title, action.at);
     case "failed":
-      return {
+      return rescued({
         ...state,
         outgoing: state.outgoing.map((message) =>
           message.requestId === action.requestId ? { ...message, state: "failed", problem: action.problem } : message),
-      };
+      });
     case "discard":
       return { ...state, outgoing: state.outgoing.filter((message) => message.requestId !== action.requestId) };
     case "disconnected":
@@ -169,6 +169,15 @@ function created(state: ChatState, chatId: string, title: string, at: number): C
   };
 }
 
+/** What got no answer in a chat that was deleted meanwhile moves to the open one, or its text would be gone. */
+function rescued(state: ChatState): ChatState {
+  const { chats, openId = null } = state;
+  const isGone = ({ chatId, state: its }: Outgoing) =>
+    its !== "waiting" && chatId !== null && !!chats && !chats.some((chat) => chat.chat_id === chatId);
+  if (!state.outgoing.some(isGone)) return state;
+  return { ...state, outgoing: state.outgoing.map((message) => (isGone(message) ? { ...message, chatId: openId } : message)) };
+}
+
 /** The chat that an event names: by its id, by its title (Discord), or not at all, which means the active one. */
 export function findChat({ chats, activeChat }: Pick<ChatState, "chats" | "activeChat">, name: string | null | undefined): ChatRef {
   if (!name && activeChat?.chat_id) return { id: activeChat.chat_id, title: activeChat.title };
@@ -188,12 +197,13 @@ function nameChats(state: ChatState): ChatState {
   return { ...state, live };
 }
 
-/** For the list: those whose title has every word of the query. A chat that never got a message is left out unless it is open. */
-export function shownChats({ chats, openId }: Pick<ChatState, "chats" | "openId">, query = ""): ChatInfo[] {
+/** For the list: those whose title has every word of the query. An empty chat is left out, unless it is open or a message waits in it. */
+export function shownChats({ chats, openId, outgoing }: Pick<ChatState, "chats" | "openId" | "outgoing">, query = ""): ChatInfo[] {
+  const inUse = new Set([openId, ...outgoing.map((message) => message.chatId)]);
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return (chats ?? []).filter((chat) => {
     const title = chat.title.toLowerCase();
-    return (!isEmpty(chat) || chat.chat_id === openId) && words.every((word) => title.includes(word));
+    return (!isEmpty(chat) || inUse.has(chat.chat_id)) && words.every((word) => title.includes(word));
   });
 }
 
@@ -287,10 +297,10 @@ function onError(state: ChatState, event: ErrorEvent): ChatState {
   const failed: Outgoing = {
     ...last, text: mine.map((message) => message.text).join("\n"), state: "failed", problem: problemText(event),
   };
-  return {
+  return rescued({
     ...state, unread: markUnread(state, last.chatId),
     outgoing: state.outgoing.flatMap((message) => (message === last ? [failed] : mine.includes(message) ? [] : [message])),
-  };
+  });
 }
 
 function onUserMessage(state: ChatState, event: UserMessageEvent, at: number): ChatState {

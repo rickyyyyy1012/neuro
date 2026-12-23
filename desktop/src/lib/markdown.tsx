@@ -108,7 +108,7 @@ export function inline(text: string, around: string[] = []): ReactNode[] {
       continue;
     }
     const content = text.slice(inner, end);
-    if (mark[0] === "`") add(at, end + mark.length, <code key={key}>{content.replace(/^ (.*\S.*) $/s, "$1")}</code>);
+    if (mark[0] === "`") add(at, end + mark.length, <code key={key}>{unpadded(content)}</code>);
     else if (mark === "**") add(at, end + mark.length, <strong key={key}>{inline(content, [...around, mark])}</strong>);
     else add(at, end + mark.length, <em key={key}>{inline(content, [...around, mark])}</em>);
     start.lastIndex = done;
@@ -116,6 +116,9 @@ export function inline(text: string, around: string[] = []): ReactNode[] {
   if (done < text.length) parts.push(text.slice(done));
   return parts;
 }
+
+/** "`` ` ``" is a backtick: one space at each end belongs to the markers. */
+const unpadded = (code: string) => (code.startsWith(" ") && code.endsWith(" ") && code.trim() ? code.slice(1, -1) : code);
 
 function opens(text: string, mark: string, at: number): boolean {
   if (mark[0] === "`") return true;

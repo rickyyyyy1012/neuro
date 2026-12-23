@@ -42,9 +42,9 @@ export async function serviceInfo(): Promise<ServiceInfo> {
   return invoke<ServiceInfo>("service_info");
 }
 
-/** Called when the state of the service or the bot changes; ask `serviceInfo` for the new one. */
+/** Called when the state of the service or the bot changes; ask `serviceInfo` for the new one. Also once at the start. */
 export function onServiceChange(callback: () => void): () => void {
-  return listen("service-changed", callback);
+  return listen("service-changed", callback, callback); // what changed before it listened was missed
 }
 
 /** The tray asks for a page. */
@@ -52,9 +52,10 @@ export function onNavigate(callback: (page: string) => void): () => void {
   return listen<string>("navigate", callback);
 }
 
-function listen<T>(event: string, callback: (payload: T) => void): () => void {
+function listen<T>(event: string, callback: (payload: T) => void, onListening?: () => void): () => void {
   if (!native) return () => {};
   const stop = getCurrentWebview().listen<T>(event, ({ payload }) => callback(payload));
+  if (onListening) void stop.then(onListening);
   return () => void stop.then((unlisten) => unlisten());
 }
 

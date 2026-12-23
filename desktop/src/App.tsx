@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { Boundary } from "./lib/boundary";
 import { onNavigate } from "./lib/native";
 import { useService } from "./lib/service";
-import { store } from "./lib/settings";
+import { changesOf, store } from "./lib/settings";
 import BrainPage from "./pages/BrainPage";
 import ChatPage from "./pages/ChatPage";
 import MemoryPage from "./pages/MemoryPage";
@@ -22,10 +23,23 @@ function ServiceLine() {
   return <div className="link" style={{ "--dot": dot } as React.CSSProperties} title={info?.problem ?? undefined}>{text}</div>;
 }
 
-const hasDraft = () => Object.keys(store.get().draft).length > 0;
+const hasDraft = () => {
+  const { settings, draft } = store.get();
+  return settings !== null && changesOf(settings, draft).length > 0;
+};
+
+function Outdated() {
+  return (
+    <div className="empty" role="alert">
+      <p>Neuro is running, but it was started before this app was installed.</p>
+      <p>Quit it where it was started (its tray icon, or the neuro.cmd window). Then start it again, there or by opening this app anew.</p>
+    </div>
+  );
+}
 
 export default function App() {
   const [page, setPage] = useState<Page>("chat");
+  const { outdated } = useService();
   const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
   useEffect(() => onNavigate((to) => to in PAGES && setPage(to as Page)), []);
 
@@ -44,12 +58,16 @@ export default function App() {
         <ServiceLine />
       </aside>
       <main>
-        {/* The chat stays: it keeps the draft, and goes on receiving. */}
-        <div hidden={page !== "chat"}><ChatPage active={page === "chat"} /></div>
-        {page === "brain" && <div><BrainPage /></div>}
-        {page === "memory" && <div><MemoryPage /></div>}
-        {page === "settings" && <div><SettingsPage /></div>}
-        {page === "status" && <div><StatusPage /></div>}
+        {outdated ? <div><Outdated /></div> : (
+          <>
+            {/* The chat stays: it keeps the draft, and goes on receiving. */}
+            <div hidden={page !== "chat"}><Boundary><ChatPage active={page === "chat"} /></Boundary></div>
+            {page === "brain" && <div><Boundary><BrainPage /></Boundary></div>}
+            {page === "memory" && <div><Boundary><MemoryPage /></Boundary></div>}
+            {page === "settings" && <div><Boundary><SettingsPage /></Boundary></div>}
+            {page === "status" && <div><Boundary><StatusPage /></Boundary></div>}
+          </>
+        )}
       </main>
     </div>
   );

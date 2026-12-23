@@ -24,6 +24,7 @@
 .settings section { max-width: 760px; padding-bottom: 36px; }
 .settings .whole section:last-child { min-height: 100%; } /* so that it can be scrolled to the top like the others */
 .settings h2 { padding: 4px 0 10px; border-bottom: 1px solid var(--line); }
+.settings h1:focus { outline: none; } /* takes the focus of buttons that went away */
 .settings h2:focus-visible { outline-offset: -2px; }
 
 .settings .field { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 4px 28px; padding: 14px 0 0; }

@@ -3,7 +3,8 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useL
 import {
   ago, clock, count, dateTime, droppedLines, duration, modelRows, number, parseTime, percent, quotaNote, share,
 } from "../lib/format";
-import { type LogName, logTail, restartBot, restartService, type ServiceInfo } from "../lib/native";
+import { type LogName, logTail, type ServiceInfo } from "../lib/native";
+import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { Status } from "../lib/types";
@@ -112,7 +113,6 @@ function ServiceTile({ info, status, answers, starting }: {
       )}
       <Restart
         name="service" mine={info?.service_started_by_app ?? false} running={info?.state !== "down"} busy={starting} ready
-        restart={restartService}
       />
     </Tile>
   );
@@ -129,7 +129,6 @@ function BotTile({ info, status, answers }: { info: ServiceInfo | null; status: 
       )}
       <Restart
         name="bot" mine={info?.bot_started_by_app ?? false} running={connected || !!info?.bot_running} ready={answers}
-        restart={restartBot}
       />
     </Tile>
   );
@@ -140,8 +139,8 @@ const State = ({ live, children }: { live: boolean; children: ReactNode }) => (
 );
 
 /** The app only stops what it has started. What does not run, e.g. after a crash, can be started if it is `ready` for that. */
-function Restart({ name, mine, running, busy, ready, restart }: {
-  name: "service" | "bot"; mine: boolean; running: boolean; busy?: boolean; ready: boolean; restart: () => Promise<void>;
+function Restart({ name, mine, running, busy, ready }: {
+  name: "service" | "bot"; mine: boolean; running: boolean; busy?: boolean; ready: boolean;
 }) {
   const toast = useToast();
   const note = useId();
@@ -153,7 +152,7 @@ function Restart({ name, mine, running, busy, ready, restart }: {
     if (working) return;
     setPending(true);
     try {
-      await restart();
+      await restart(name);
     } catch (error) { // Rust's text for the user
       toast(typeof error === "string" ? error : `The ${name} could not be started.`, { bad: true });
     } finally {

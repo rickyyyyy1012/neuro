@@ -55,13 +55,25 @@ export default function ChatPage({ active }: { active: boolean }) {
     }
   }, [api]);
 
+  /** Where turns without a chat go. Only names a chat, so it may fail. */
+  const refreshActive = useCallback(
+    () => api?.status().then(({ active_chat }) => dispatch({ type: "status", activeChat: active_chat }), () => {}) ?? Promise.resolve(),
+    [api],
+  );
+
   useEffect(
     () =>
       subscribe((event) => {
-        dispatch({ type: "event", event, at: Date.now() });
-        if (event.type === "reply" || event.type === "proactive") void refreshChats(); // the order, and the title of a new chat
+        const at = Date.now();
+        const place = () => {
+          dispatch({ type: "event", event, at });
+          if (event.type === "reply" || event.type === "proactive") void refreshChats(); // the order, and the title of a new chat
+        };
+        // Without a chat it belongs to the active one, which the settings can change at any time.
+        if (event.type === "error" || event.chat_id) place();
+        else void refreshActive().then(place);
       }),
-    [subscribe, refreshChats],
+    [subscribe, refreshChats, refreshActive],
   );
 
   useEffect(() => {
@@ -70,8 +82,8 @@ export default function ChatPage({ active }: { active: boolean }) {
       return;
     }
     void refreshChats();
-    api.status().then(({ active_chat }) => dispatch({ type: "status", activeChat: active_chat }), () => {}); // only names a chat
-  }, [api, connected, refreshChats]);
+    void refreshActive();
+  }, [api, connected, refreshChats, refreshActive]);
 
   // Also after each new connection: something may have been said meanwhile.
   useEffect(() => {
@@ -174,7 +186,7 @@ export default function ChatPage({ active }: { active: boolean }) {
   return (
     <div className="chat">
       <ChatList
-        chats={chats} openId={openId} unread={unread} problem={connected ? listProblem : null} loading={!offline}
+        chats={chats} openId={openId} outgoing={outgoing} unread={unread} problem={connected ? listProblem : null} loading={!offline}
         onOpen={open} onRetry={refreshChats}
       />
       <section className="conversation" aria-label={title || "Chat"}>
@@ -208,6 +220,7 @@ export default function ChatPage({ active }: { active: boolean }) {
 interface ChatListProps {
   chats: ChatInfo[] | null;
   openId: string | null | undefined;
+  outgoing: Outgoing[];
   unread: string[];
   problem: string | null;
   loading: boolean;
@@ -215,10 +228,10 @@ interface ChatListProps {
   onRetry: () => void;
 }
 
-const ChatList = memo(function ChatList({ chats, openId, unread, problem, loading, onOpen, onRetry }: ChatListProps) {
+const ChatList = memo(function ChatList({ chats, openId, outgoing, unread, problem, loading, onOpen, onRetry }: ChatListProps) {
   const [query, setQuery] = useState("");
   const now = useNow();
-  const shown = useMemo(() => shownChats({ chats, openId }, query), [chats, openId, query]);
+  const shown = useMemo(() => shownChats({ chats, openId, outgoing }, query), [chats, openId, outgoing, query]);
   const reachable = shown.some((chat) => chat.chat_id === openId) ? openId : shown[0]?.chat_id; // with Tab; the arrow keys reach the rest
 
   const onArrow = (event: KeyboardEvent<HTMLUListElement>) => {
@@ -293,12 +306,18 @@ interface TranscriptProps {
 const Transcript = memo(function Transcript(props: TranscriptProps) {
   const { entries, unanswered, connected, isNew, loading, onRetry, onDiscard, onOpen } = props;
   const [limit, setLimit] = useState(SHOWN);
-  const first = entries.length <= limit ? 0 : Math.floor((entries.length - limit) / STEP) * STEP;
-  const { box, content, behind, toEnd, keepPlace } = useStickyEnd(entries.length, first);
-  const lastSent = unanswered.at(-1)?.requestId;
+  const atEnd = useRef(true);
+  const shownFrom = useRef(0);
+  const due = entries.length <= limit ? 0 : Math.floor((entries.length - limit) / STEP) * STEP;
+  const first = atEnd.current ? due : Math.min(due, shownFrom.current); // nothing goes while the user may be reading it
+  const { box, content, behind, toEnd, keepPlace } = useStickyEnd(entries.length, first, atEnd);
+  const sent = useRef(new Set<string>());
   useLayoutEffect(() => {
-    if (lastSent) toEnd(); // what the user sends is always seen
-  }, [lastSent, toEnd]);
+    shownFrom.current = first;
+    const isNew = unanswered.some((message) => !sent.current.has(message.requestId));
+    sent.current = new Set(unanswered.map((message) => message.requestId));
+    if (isNew) toEnd(); // what the user sends is always seen
+  }, [first, unanswered, toEnd]);
 
   const empty = !entries.length && !unanswered.length;
   return (
@@ -326,7 +345,17 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
           )}
         </div>
       </div>
-      {behind && <button className="btn newer" onClick={toEnd}>New messages ↓</button>}
+      {behind && (
+        <button
+          className="btn newer"
+          onClick={() => {
+            toEnd();
+            box.current?.focus({ preventScroll: true }); // the button goes
+          }}
+        >
+          New messages ↓
+        </button>
+      )}
     </div>
   );
 });
@@ -335,10 +364,9 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
  * Keeps the end in view while the user is there, also when the size changes or the page was hidden. Otherwise `behind` tells of new entries.
  * `keepPlace` before adding older ones on top.
  */
-function useStickyEnd(count: number, first: number) {
+function useStickyEnd(count: number, first: number, atEnd: React.RefObject<boolean>) {
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(true);
   const fromEnd = useRef<number | null>(null);
   const known = useRef(count);
   const [behind, setBehind] = useState(false);

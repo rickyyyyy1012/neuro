@@ -64,10 +64,25 @@ describe("which chat is open", () => {
   });
 
   it("lists by title, without chats that never got a message", () => {
-    const titles = (query?: string, openId: string | null = A) => shownChats({ chats, openId }, query).map(({ title }) => title);
+    const titles = (query?: string, openId: string | null = A) => shownChats({ chats, openId, outgoing: [] }, query).map(({ title }) => title);
     expect(titles()).toEqual(["Companion", "Trip"]);
     expect(titles(" tRi ")).toEqual(["Trip"]);
     expect(titles("", chats[0].chat_id)).toEqual(["New chat", "Companion", "Trip"]);
+  });
+
+  it("lists an empty chat as long as a message waits in it, or failed", () => {
+    const state = start({ type: "listed", chats }, send("one", "one", chats[0].chat_id), failure("busy", "one"));
+    expect(shownChats(state).map(({ title }) => title)).toContain("New chat");
+    expect(shownChats(run(state, { type: "discard", requestId: "one" })).map(({ title }) => title)).not.toContain("New chat");
+  });
+
+  it("does not lose what failed in a chat that was deleted", () => {
+    const without: ChatAction = { type: "listed", chats: [chat(A, "Companion")] };
+    const sent = start(send("one", "one", B));
+    expect(unansweredOf(run(sent, failure("busy", "one"), without))).toMatchObject([{ text: "one", state: "failed" }]);
+    expect(unansweredOf(run(sent, without))).toEqual([]); // it may still be answered
+    expect(unansweredOf(run(sent, without, failure("busy", "one")))).toMatchObject([{ text: "one", state: "failed" }]);
+    expect(unansweredOf(run(sent, without, { type: "failed", requestId: "one", problem: "x" }))).toHaveLength(1);
   });
 
   it("shows a chat that was open before at once", () => {

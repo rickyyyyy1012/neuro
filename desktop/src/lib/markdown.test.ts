@@ -37,6 +37,7 @@ describe("inline", () => {
     ["***both***", "<strong><em>both</em></strong>"],
     ["*a **b** c*", "<em>a <strong>b</strong> c</em>"],
     ["`a*b*` ``c`d``", "<code>a*b*</code> <code>c`d</code>"],
+    ["`` ` `` ` a ` `  `", "<code>`</code> <code>a</code> <code>  </code>"],
     ["*sighs* (*quietly*), \u{1F600}*waves*", "<em>sighs</em> (<em>quietly</em>), \u{1F600}<em>waves</em>"],
     ["[laugh] ok [sigh]", '<span class="cue">[laugh]</span> ok <span class="cue">[sigh]</span>'],
   ])("%s", (text, html) => expect(line(text)).toBe(html));

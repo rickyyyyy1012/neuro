@@ -15,6 +15,8 @@ interface Service {
   api: Api | null;
   /** Whether the WebSocket is open: messages can be sent. */
   connected: boolean;
+  /** Whether the service that runs is from before this app, and lacks what it needs. */
+  outdated: boolean;
   /** false if it could not be sent. The answer comes as an event with the same `request_id`. */
   sendChat: (message: { text: string; chat_id: string | null; request_id: string }) => boolean;
   /** Every event of the service. Returns how to stop. */
@@ -33,6 +35,7 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
   const [info, setInfo] = useState<ServiceInfo | null>(null);
   const [connected, setConnected] = useState(false);
   const [attempt, setAttempt] = useState(0); // counts up when the socket is lost
+  const [outdated, setOutdated] = useState(false);
   const socket = useRef<WebSocket | null>(null);
   const listeners = useRef(new Set<Listener>());
 
@@ -56,6 +59,16 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
     () => (state === "up" ? createApi({ host, port, token } as ServiceInfo) : null),
     [state, host, port, token],
   );
+
+  useEffect(() => {
+    setOutdated(false);
+    if (!api) return;
+    let current = true;
+    api.status().then((status) => current && setOutdated(!status.service_up), () => {});
+    return () => {
+      current = false;
+    };
+  }, [api]);
 
   useEffect(() => {
     if (state !== "up") return;
@@ -100,7 +113,7 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const service = useMemo(
-    () => ({ info, api, connected, sendChat, subscribe }), [info, api, connected, sendChat, subscribe],
+    () => ({ info, api, connected, outdated, sendChat, subscribe }), [info, api, connected, outdated, sendChat, subscribe],
   );
   return <ServiceContext value={service}>{children}</ServiceContext>;
 }

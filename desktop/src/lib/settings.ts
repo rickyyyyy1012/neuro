@@ -85,7 +85,8 @@ export function parse(field: SettingField, raw: Raw): Parsed {
       const value = Number(text);
       const fits = shape.test(text) && value >= (field.min ?? -Infinity) && value <= (field.max ?? Infinity)
         && (field.type === "number" ? Number.isFinite(value) : Number.isSafeInteger(value));
-      return fits ? { value } : { error: numberRule(field) };
+      if (fits) return { value };
+      return { error: numberRule(field) + (field.type === "number" && text.includes(",") ? " Use a point, not a comma." : "") };
     }
     case "string_list":
       return { value: raw.split("\n").map((line) => line.trim()).filter(Boolean) };

@@ -157,7 +157,7 @@ export default function MemoryPage() {
       {list && (
         <p className="count" role="status">
           {searched.trim() || chosen !== "all" ? `${number(hits)} of ${memories(total)}` : memories(total)}
-          {!list.actions_enabled && " · Changes are switched off, see “Allow changes” under Brain page in Settings."}
+          {!list.actions_enabled && " · Changes are off: “Remember things” or “Allow changes” is switched off in Settings."}
         </p>
       )}
       {list && (!api || failed) && (

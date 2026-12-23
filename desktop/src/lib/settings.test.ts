@@ -86,8 +86,11 @@ describe("parse", () => {
   it.each(["", " ", "x", "5x", "1.5", "1e3", "0x10", "0", "51", "-3", "9".repeat(20)])("refuses %j as a whole number", (raw) => {
     expect(parse(whole, raw)).toEqual({ error: "Enter a whole number from 1 to 50." });
   });
-  it.each(["", ".", "0,5", "-0.1", "Infinity", "NaN", "1e3"])("refuses %j as a number", (raw) => {
+  it.each(["", ".", "-0.1", "Infinity", "NaN", "1e3"])("refuses %j as a number", (raw) => {
     expect(parse(number, raw)).toEqual({ error: "Enter a number, at least 0." });
+  });
+  it("says what is wrong with a comma", () => {
+    expect(parse(number, "0,5").error).toBe("Enter a number, at least 0. Use a point, not a comma.");
   });
   it("names only the limits that there are", () => {
     expect(parse(field("n", 1, { type: "integer" }), "").error).toBe("Enter a whole number.");
