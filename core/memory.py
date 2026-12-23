@@ -316,14 +316,13 @@ class MemoryStore:
         if not self.enabled or self._conn is None:
             return -1
 
-        embed = self._ensure_embedder()
+        vec = self.embed(content)  # before the INSERT: if it fails, no entry without a vector may stay behind
         ts = self._now_iso()
         cur = self._conn.execute(
             "INSERT INTO memory_entries (ts, role, kind, content, speaker_id) VALUES (?, ?, ?, ?, ?)",
             (ts, role, kind, content, speaker_id),
         )
         entry_id = int(cur.lastrowid)
-        vec = embed(content)
         self._conn.execute(
             "INSERT INTO memory_vectors (entry_id, embedding) VALUES (?, ?)",
             (entry_id, _serialize_vector(vec)),

@@ -91,7 +91,8 @@ class Learned:
         """Remember one exchange with a guest until it is summarised."""
         path = self._of("summaries", speaker_id, ".jsonl")
         path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps({"user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]}, ensure_ascii=False)
+        # ASCII only: ``splitlines`` also splits at characters such as U+2028, which JSON leaves as they are.
+        line = json.dumps({"user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
         with path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
 

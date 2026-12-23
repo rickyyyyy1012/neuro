@@ -257,3 +257,27 @@ async def test_only_guests_turns_wait_for_a_summary(world: Any) -> None:
     brain.config.memory.summaries.enabled = False
     await brain.companion_turn("again", input_source="discord", speaker=GUEST)
     assert len(learned.waiting_turns("42")) == 1
+
+
+def test_odd_line_breaks_are_still_one_exchange(tmp_path: Path) -> None:
+    learned = Learned(tmp_path)
+    text = "a\u2028b\u2029c\x85d\ne"
+    learned.log_turn("42", text, "ok")
+    learned.log_turn("42", "next", "ok")
+    assert [turn["user"] for turn in learned.waiting_turns("42")] == [text, "next"]
+    learned.write_summary("42", "Sum.", 1)
+    assert [turn["user"] for turn in learned.waiting_turns("42")] == ["next"]
+
+
+def test_a_failed_embedding_leaves_no_entry(tmp_path: Path) -> None:
+    def embed(text: str) -> list[float]:
+        if text == "bad":
+            raise RuntimeError("no model")
+        return [1.0, 0.0]
+
+    memory = MemoryStore(AppConfig(), embedder=embed, embedding_dim=2, base_dir=tmp_path)
+    with pytest.raises(RuntimeError):
+        memory.add_fact("bad")
+    memory.add_fact("good")
+    assert not memory.has_fact("bad") and memory.vector_count() == 1
+    memory.close()
