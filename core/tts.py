@@ -97,10 +97,10 @@ class FishTTS:
             "model": self.config.tts.model,
         }
 
-    def _body(self, text: str) -> dict[str, str]:
+    def _body(self, text: str, voice_id: str | None = None) -> dict[str, str]:
         body = {"text": text, "format": self.config.tts.format or "mp3"}
-        if self.config.tts.voice_id.strip():
-            body["reference_id"] = self.config.tts.voice_id.strip()
+        if voice := (voice_id or self.config.tts.voice_id).strip():
+            body["reference_id"] = voice
         return body
 
     def _log(self, start: float, ok: bool, error: str | None) -> None:
@@ -115,8 +115,11 @@ class FishTTS:
             source="tts",
         )
 
-    async def synthesize(self, text: str) -> bytes:
-        """POST the text without emoji (inline ``[bracket]`` cues are intended) and return audio bytes."""
+    async def synthesize(self, text: str, voice_id: str | None = None) -> bytes:
+        """POST the text without emoji (inline ``[bracket]`` cues are intended) and return audio bytes.
+
+        ``voice_id`` is used instead of ``[tts] voice_id``.
+        """
         import aiohttp
 
         text = strip_emoji(text)
@@ -129,7 +132,7 @@ class FishTTS:
         for attempt in range(2):
             try:
                 async with session.post(
-                    self.url, headers=self._headers(key), json=self._body(text), timeout=timeout
+                    self.url, headers=self._headers(key), json=self._body(text, voice_id), timeout=timeout
                 ) as resp:
                     status = int(resp.status)
                     if status == 200:

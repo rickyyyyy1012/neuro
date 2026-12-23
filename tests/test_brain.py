@@ -14,6 +14,7 @@ from google.genai import types
 import pytest
 
 from core.brain import (
+    TONES,
     BrainValidationError,
     CompanionBrain,
     build_contents,
@@ -82,8 +83,9 @@ def _brain(tmp_path: Path, model: Any, memory: MemoryStore | None = None) -> Com
 def test_schema_shape() -> None:
     s = build_schema()
     assert isinstance(s, types.Schema) and s.type == types.Type.OBJECT
-    assert s.required == ["reply", "mood_delta", "new_memory", "react"] == s.property_ordering
-    assert set(s.properties) == set(s.required)
+    assert s.required == ["reply", "mood_delta", "new_memory", "react"]
+    assert s.property_ordering == [*s.required, "tone"] == list(s.properties)
+    assert s.properties["tone"].nullable is True and s.properties["tone"].enum == list(TONES)
     assert s.properties["new_memory"].nullable is True
     assert s.properties["new_memory"].type == types.Type.STRING
     assert s.properties["react"].nullable is True and s.properties["react"].type == types.Type.STRING

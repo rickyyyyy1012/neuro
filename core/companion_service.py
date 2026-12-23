@@ -166,7 +166,7 @@ class Brain(Protocol):
 
 
 class TTS(Protocol):
-    async def synthesize(self, text: str) -> bytes: ...
+    async def synthesize(self, text: str, voice_id: str | None = None) -> bytes: ...
 
 
 class Quota(Protocol):
@@ -272,6 +272,7 @@ class CompanionService:
         self.clock = clock
         self._busy = asyncio.Lock()
         self._replies: OrderedDict[str, str] = OrderedDict()
+        self._voices: dict[str, str] = {}  # reply id -> its voice, if it is not [tts] voice_id
         self._tts_locks: dict[str, asyncio.Lock] = {}  # replies being synthesized
         self._audio: OrderedDict[str, bytes] = OrderedDict()
         self._sockets: set[web.WebSocketResponse] = set()
@@ -368,17 +369,20 @@ class CompanionService:
 
     # ------------------------------------------------------------- replies
 
-    def _remember(self, text: str) -> str:
+    def _remember(self, text: str, voice_id: str | None = None) -> str:
         reply_id = uuid.uuid4().hex
         self._replies[reply_id] = text
+        if voice_id:
+            self._voices[reply_id] = voice_id
         while len(self._replies) > MAX_REPLIES:
             old, _ = self._replies.popitem(last=False)
             self._audio.pop(old, None)
+            self._voices.pop(old, None)
             self._tts_locks.pop(old, None)
         return reply_id
 
     def _event(self, result: Any, event_type: str = "reply", input_source: str = "terminal") -> dict[str, Any]:
-        reply_id = self._remember(result.reply)
+        reply_id = self._remember(result.reply, self._voice_for(result))
         event = {
             "type": event_type,
             "id": reply_id,
@@ -391,6 +395,10 @@ class CompanionService:
         if result.react is not None:
             event["react"] = result.react
         return event
+
+    def _voice_for(self, result: Any) -> str | None:
+        """The voice of the reply's tone; None = ``[tts] voice_id``, also for a tone without a voice of its own."""
+        return self.config.tts.voices.get(result.tone or "") or None
 
     def _speak(self, input_source: str, reply: str) -> bool:
         """Whether the Discord bot says this reply in its voice call."""
@@ -680,7 +688,7 @@ class CompanionService:
     async def _synthesize_once(self, request: web.Request, reply_id: str, text: str) -> web.StreamResponse:
         audio = self._audio.get(reply_id)
         if audio is None:
-            task = asyncio.create_task(self.tts.synthesize(text))
+            task = asyncio.create_task(self.tts.synthesize(text, self._voices.get(reply_id)))
             try:
                 while not task.done():
                     await asyncio.wait({task}, timeout=DISCONNECT_POLL_S)

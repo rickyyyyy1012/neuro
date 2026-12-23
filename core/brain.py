@@ -38,6 +38,7 @@ REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
 TITLE_PROMPT = (
     "Give this roleplay scenario a short title of 3-6 words. Return ONLY the title, no quotes, no trailing punctuation."
 )
+TONES = ("neutral", "cheerful", "angry", "whisper", "sleepy")  # keys of [tts.voices]
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -65,6 +66,7 @@ class BrainResult:
     source: str = "chat"
     mood: dict[str, Any] = field(default_factory=dict)
     react: str | None = None  # emoji to put on the user's message (Discord only)
+    tone: str | None = None  # one of TONES: which of the [tts.voices] says it; None = the usual voice
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -95,9 +97,12 @@ def build_schema() -> Any:
             "react": types.Schema(
                 type=T.STRING, nullable=True, description="One emoji to react with. Usually null."
             ),
+            "tone": types.Schema(
+                type=T.STRING, nullable=True, enum=list(TONES), description="How it sounds. Usually neutral."
+            ),
         },
         required=["reply", "mood_delta", "new_memory", "react"],
-        property_ordering=["reply", "mood_delta", "new_memory", "react"],
+        property_ordering=["reply", "mood_delta", "new_memory", "react", "tone"],
     )
 
 
@@ -200,6 +205,7 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     - ``reply``: whitespace-collapsed, must be non-empty, truncated to ``max_reply_chars``.
     - ``mood_delta``: ``energy``/``mischief`` each clamped to +/-0.2 (missing/invalid -> 0).
     - ``new_memory``: trimmed string, or None if absent/empty.
+    - ``tone``: one of ``TONES``, else None.
     - ``react``: an emoji of at most ``MAX_REACT_CHARS``; anything else (text, a shortcode, too long) -> None.
     """
     if not isinstance(raw, dict):
@@ -226,8 +232,12 @@ def parse_and_validate(raw: Any, max_reply_chars: int = 300, *, source: str = "c
     if len(react) > MAX_REACT_CHARS or not is_emoji(react):
         react = None
 
+    tone = raw.get("tone")
+    tone = tone.strip().lower() if isinstance(tone, str) else None
+
     return BrainResult(
         reply=reply, mood_delta=mood_delta, new_memory=new_memory, source=source, react=react,
+        tone=tone if tone in TONES else None,
     )
 
 
