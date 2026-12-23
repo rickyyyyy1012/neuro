@@ -14,7 +14,8 @@ from core.features.persona_notes import MAX_NOTES, NOTE_MAX_CHARS, NoteError, ad
 
 pytest.importorskip("discord")
 
-from discord_bot.bot import SERVICE_DOWN, NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
+from discord_bot.messages import SERVICE_DOWN  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.features import misc_cmds as feature  # noqa: E402
 from discord_bot.service_client import ServiceUnavailable  # noqa: E402

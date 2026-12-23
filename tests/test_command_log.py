@@ -19,7 +19,7 @@ from core.config import AppConfig, load_config, save_config  # noqa: E402
 from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.history import ChatHistory  # noqa: E402
 from core.memory import MemoryStore  # noqa: E402
-from discord_bot.bot import NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.command_log import ARGS_MAX_CHARS, REPLY_KEY, REPLY_MAX_CHARS, CommandLog, command_line  # noqa: E402
 from discord_bot.config import DiscordConfig, load_discord_config  # noqa: E402
 from discord_bot.rp import ThreadRegistry  # noqa: E402

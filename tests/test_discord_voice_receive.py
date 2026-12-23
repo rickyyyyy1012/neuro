@@ -16,9 +16,11 @@ import pytest
 discord = pytest.importorskip("discord")
 pytest.importorskip("audioop")
 
-from discord_bot import bot as bot_module, voice_receive as receive_module  # noqa: E402
-from discord_bot.bot import Bridge, posted_for  # noqa: E402
+from discord_bot import bridge_screen as screen_part, voice_receive as receive_module  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config  # noqa: E402
+from discord_bot.messages import posted_for  # noqa: E402
+from discord_bot.voice import StreamSource  # noqa: E402
 from discord_bot.voice_receive import FrameDecoder, Segmenter, VoiceReceiver, decrypt, make_sink  # noqa: E402
 
 CHAT_ID, OWNER_ID, GUEST_ID = 42, 7, 8
@@ -340,6 +342,20 @@ async def test_a_sentence_is_transcribed_once_when_the_packets_stop(rig: Any) ->
     assert r.speech == [(OWNER_ID, "ricky", "hello there")]
 
 
+async def test_the_times_of_a_turn_are_kept_until_its_answer(rig: Any) -> None:
+    r = rig()
+    before = receive_module.time.monotonic()
+    r.hear(1)
+    await r.pause()
+    turn = r.receiver.take_turn()
+    assert before <= turn.ended <= turn.heard <= receive_module.time.monotonic()
+    assert r.receiver.take_turn() is None
+    r.says = ""  # nothing understood: no turn
+    r.hear(1)
+    await r.pause()
+    assert len(r.transcribed) == 2 and r.receiver.take_turn() is None
+
+
 async def test_people_do_not_mix_and_the_wake_word_decides(rig: Any) -> None:
     r = rig(voice_listen="everyone", voice_wake_word="neuro")
     for _ in range(25):  # both talk at once
@@ -542,7 +558,7 @@ async def test_the_transcript_can_be_left_out_and_the_chat_can_be_another_one() 
 
 async def test_only_the_owners_voice_can_trigger_a_screenshot(monkeypatch: pytest.MonkeyPatch) -> None:
     shots: list[int] = []
-    monkeypatch.setattr(bot_module, "capture_primary_png", lambda: shots.append(1) or b"\x89PNG")
+    monkeypatch.setattr(screen_part, "capture_primary_png", lambda: shots.append(1) or b"\x89PNG")
     bridge, _channel, service = _bridge(voice_listen="everyone", voice_wake_word="neuro")
     await bridge.on_speech(GUEST_ID, "Alice", "Neuro, look at my screen")
     await bridge.on_speech(OWNER_ID, "ricky", "Neuro, turn it off")
@@ -551,23 +567,22 @@ async def test_only_the_owners_voice_can_trigger_a_screenshot(monkeypatch: pytes
     assert shots == [1] and service.sent[-1]["image"] == (b"\x89PNG", "image/png")
 
     def broken() -> bytes:
-        raise bot_module.ScreenCaptureError("OSError")
+        raise screen_part.ScreenCaptureError("OSError")
 
-    monkeypatch.setattr(bot_module, "capture_primary_png", broken)
+    monkeypatch.setattr(screen_part, "capture_primary_png", broken)
     await bridge.on_speech(OWNER_ID, "ricky", "look at my screen")
     assert service.sent[-1]["image"] is None and "could not be taken" in service.sent[-1]["text"]
 
 
 @pytest.mark.usefixtures("libraries")
-async def test_joining_starts_listening_and_speaking_never_ends_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("discord_bot.voice.discord.FFmpegPCMAudio", lambda stream, pipe: stream)
+async def test_joining_starts_listening_and_speaking_never_ends_it() -> None:
     bridge, _channel, _service = _bridge()
     voice_channel = FakeVoiceChannel()
     assert await bridge.join_voice(voice_channel) == "joined General"
     client = voice_channel.client
     assert voice_channel.options == {"self_deaf": False, "cls": FakeClient} and client.listening
-    await bridge.voice.play_bytes(b"one")
-    await bridge.voice.play_bytes(b"two")  # cuts off the first
+    assert bridge.voice._start(StreamSource())  # noqa: SLF001
+    assert bridge.voice._start(StreamSource())  # noqa: SLF001 - cuts off the first
     assert client.playing and client.listening
     await bridge.toggle_voice_mute()
     assert not client.playing and client.listening

@@ -17,7 +17,7 @@ pytest.importorskip("audioop")
 
 from core.config import AppConfig  # noqa: E402
 from discord_bot import voice_receive  # noqa: E402
-from discord_bot.bot import NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.features import voice_notes  # noqa: E402
 from discord_bot.features.voice_notes import NOT_HEARD, UNLOAD_AFTER_S, VoiceNotes, setup  # noqa: E402
@@ -162,7 +162,7 @@ async def test_a_voice_note_becomes_a_turn(
     assert turn["speaker"] == {"id": str(OWNER_ID), "name": "Ric", "is_owner": True}
     assert (turn["chat_id"], turn["channel_id"], turn["image"]) == ("Friends", CHANNEL_ID, None)
     assert message.channel.sent == []
-    assert model.made == [("base.en", {"device": "cpu", "compute_type": "int8"})]  # type: ignore[attr-defined]
+    assert model.made == [("base.en", {"local_files_only": True, "device": "cpu", "compute_type": "int8"})]  # type: ignore[attr-defined]
     assert model.threads[0] is not threading.main_thread()
     assert model.calls[0][1]["vad_filter"] is True
     assert "voice-message.ogg" in caplog.text and "secret" not in caplog.text

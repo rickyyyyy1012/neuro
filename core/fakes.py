@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 
 from core.brain import BrainResult
@@ -62,25 +63,42 @@ class FakeBrain:
 
 
 class FakeTTS:
-    """Returns fixed fake MP3 bytes, optionally after waiting on ``gate``; records cancellation."""
+    """Returns fixed fake MP3 bytes, optionally after waiting on ``gate``; records cancellation.
+
+    ``stream`` yields the first ``BEFORE_GATE`` bytes before it waits if ``early`` is set. ``error`` is raised after the gate.
+    """
 
     AUDIO = b"ID3fake-mp3-bytes"
+    BEFORE_GATE = 3
 
-    def __init__(self, gate: asyncio.Event | None = None) -> None:
+    def __init__(
+        self, gate: asyncio.Event | None = None, *, early: bool = False, error: Exception | None = None
+    ) -> None:
         self.gate = gate
+        self.early = early
+        self.error = error
         self.started = asyncio.Event()
         self.cancelled = False
         self.texts: list[str] = []
         self.voices: list[str | None] = []  # voice_id per text
 
     async def synthesize(self, text: str, voice_id: str | None = None) -> bytes:
+        return b"".join([chunk async for chunk in self.stream(text, voice_id)])
+
+    async def stream(self, text: str, voice_id: str | None = None) -> AsyncIterator[bytes]:
         self.texts.append(text)
         self.voices.append(voice_id)
         self.started.set()
+        rest = self.AUDIO
+        if self.early:
+            yield rest[:self.BEFORE_GATE]
+            rest = rest[self.BEFORE_GATE:]
         try:
             if self.gate is not None:
                 await self.gate.wait()
         except asyncio.CancelledError:
             self.cancelled = True
             raise
-        return self.AUDIO
+        if self.error is not None:
+            raise self.error
+        yield rest

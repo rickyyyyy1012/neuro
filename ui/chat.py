@@ -41,7 +41,7 @@ DAILY_REQUEST_LIMIT = 500
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
 REPLY_QUOTE_CHARS = 60  # how much of a replied-to Discord message is shown
-_REACTION = re.compile(r'\[(.+? reacted \S+) to your message: "(.*)"\]')  # built by discord_bot.bot
+_REACTION = re.compile(r'\[(.+? reacted \S+) to your message: "(.*)"\]')  # built by discord_bot.bridge
 KEY_HINTS = "F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
 SERVICE_ERROR_TEXT = {
     "busy": "neuro is still answering the last message — try again in a moment.",

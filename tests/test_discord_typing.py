@@ -14,8 +14,9 @@ from core.companion_service import CompanionService  # noqa: E402
 from core.config import AppConfig  # noqa: E402
 from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
-from discord_bot import bot as bot_module  # noqa: E402
-from discord_bot.bot import Bridge, NeuroBot  # noqa: E402
+from discord_bot import bridge as bridge_module, bridge_screen as screen_part  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.service_client import ServiceClient  # noqa: E402
 from tests.test_discord_bot import (  # noqa: E402
@@ -40,7 +41,7 @@ async def _idle(bridge: Bridge, channel: FakeChannel) -> None:
 
 @pytest.fixture(autouse=True)
 def _screen(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(bot_module, "capture_primary_png", lambda: b"\x89PNG")
+    monkeypatch.setattr(screen_part, "capture_primary_png", lambda: b"\x89PNG")
 
 
 async def test_typing_from_the_message_to_its_reply() -> None:
@@ -154,7 +155,7 @@ async def test_the_bot_hands_the_disconnect_to_the_bridge_and_closing_ends_typin
 async def test_it_times_out_without_a_word_in_the_channel(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(bot_module, "TYPING_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(bridge_module, "TYPING_TIMEOUT_S", 0.02)
     bridge, channel, service = _bridge()
     await bridge.on_message(_message("hi", channel=channel))
     request_id = service.sent[0]["request_id"]

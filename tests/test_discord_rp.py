@@ -19,7 +19,8 @@ from core.fakes import FakeTTS  # noqa: E402
 from core.history import ChatHistory  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
 from discord_bot import bot as bot_module  # noqa: E402
-from discord_bot.bot import Bridge, NeuroBot  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.rp import ThreadRegistry  # noqa: E402
 from discord_bot.service_client import ServiceClient, ServiceUnavailable  # noqa: E402

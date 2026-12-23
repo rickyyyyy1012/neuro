@@ -24,8 +24,10 @@ from core.config import AppConfig, is_hosted, load_config, save_config  # noqa: 
 from core.keys import stored_secret  # noqa: E402
 from core.memory import MemoryStore  # noqa: E402
 from core.process_control import stop_on_ctrl_break  # noqa: E402
-from discord_bot import bot as bot_module  # noqa: E402
-from discord_bot.bot import NOT_WHEN_HOSTED, Bridge, NeuroBot  # noqa: E402
+from discord_bot import bot as bot_module, bridge_screen as screen_part  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
+from discord_bot.bridge_screen import NOT_WHEN_HOSTED  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config  # noqa: E402
 from tests.test_discord_bot import (  # noqa: E402
     CHANNEL_ID, OWNER_ID, TWO_CHANNELS, FakeChannel, FakeService, _message,
@@ -119,7 +121,7 @@ def no_screen(monkeypatch: pytest.MonkeyPatch) -> None:
     def capture() -> bytes:
         raise AssertionError("the screen was captured")
 
-    monkeypatch.setattr(bot_module, "capture_primary_png", capture)
+    monkeypatch.setattr(screen_part, "capture_primary_png", capture)
     monkeypatch.setitem(sys.modules, "mss", None)
 
 
@@ -319,7 +321,7 @@ async def test_whisper_is_in_memory_only_during_a_call(
         assert len(whisper_models) == joined
         receiver.stop()
         assert receiver.whisper._model is None
-    assert whisper_models[0] == ("tiny.en", {"device": "cpu", "compute_type": "int8", **threads})
+    assert whisper_models[0] == ("tiny.en", {"local_files_only": True, "device": "cpu", "compute_type": "int8", **threads})
 
 
 async def test_whisper_is_never_loaded_when_nobody_is_listened_to(whisper_models: list[Any]) -> None:
@@ -355,6 +357,22 @@ def test_a_model_that_arrives_after_leaving_is_not_kept(monkeypatch: pytest.Monk
     left.set()
     thread.join(5)
     assert whisper._model is None
+
+
+def test_whisper_goes_online_only_for_a_model_that_is_not_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("audioop")
+    from discord_bot.voice_receive import Whisper
+
+    asked: list[bool] = []
+
+    def make(_name: str, *, local_files_only: bool = False, **_options: Any) -> str:
+        asked.append(local_files_only)
+        if local_files_only:
+            raise FileNotFoundError("not in the cache")
+        return "model"
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=make))
+    assert Whisper("base.en").load() == "model" and asked == [True, False]
 
 
 def test_whisper_model_setting(tmp_path: Path) -> None:

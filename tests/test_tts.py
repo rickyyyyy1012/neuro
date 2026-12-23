@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import json
 from pathlib import Path
 from unittest.mock import patch
 
+import aiohttp
 import pytest
 
 from core.config import AppConfig, TTSSection
@@ -24,18 +26,25 @@ SECRET = "sk-test-SECRET-123"
 
 
 class _Resp:
-    def __init__(self, status: int, body: bytes = b"") -> None:
-        self.status = status
-        self._body = body
+    """An answer whose body arrives in ``chunks``; an exception among them is raised there."""
 
-    async def read(self) -> bytes:
-        return self._body
+    def __init__(self, status: int, body: bytes = b"", chunks: list[bytes | Exception] | None = None) -> None:
+        self.status = status
+        self.chunks = [body] if chunks is None else chunks
+        self.content = self
+        self.closed = False
+
+    async def iter_any(self) -> AsyncIterator[bytes]:
+        for chunk in self.chunks:
+            if isinstance(chunk, Exception):
+                raise chunk
+            yield chunk
 
     async def __aenter__(self) -> "_Resp":
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        return None
+        self.closed = True
 
 
 class _Session:
@@ -72,7 +81,7 @@ async def test_request_shape(tmp_path: Path, fish_key: None) -> None:
     assert call["headers"]["model"] == "s3-pro-free"
     assert call["headers"]["Authorization"] == f"Bearer {SECRET}"
     assert call["headers"]["Content-Type"] == "application/json"
-    assert call["json"] == {"text": "hi [laughs]", "format": "mp3"}
+    assert call["json"] == {"text": "hi [laughs]", "format": "mp3", "latency": "balanced"}
     log = json.loads((tmp_path / "tts.jsonl").read_text().splitlines()[0])
     assert log["ok"] is True and log["source"] == "tts" and SECRET not in json.dumps(log)
 
@@ -109,6 +118,31 @@ async def test_other_errors_status_only_never_body_or_key(tmp_path: Path, fish_k
     assert info.value.status == 401
     assert "401" in str(info.value) and SECRET not in str(info.value) and SECRET not in repr(info.value)
     assert SECRET not in (tmp_path / "tts.jsonl").read_text()
+
+
+async def test_stream_yields_the_audio_as_it_arrives(tmp_path: Path, fish_key: None) -> None:
+    tts, session, sleeps = _tts(tmp_path, [_Resp(429), _Resp(200, chunks=[b"one", b"two"])])
+    assert [chunk async for chunk in tts.stream("x", "v-1")] == [b"one", b"two"]
+    assert sleeps == [1.5] and session.calls[1]["json"]["reference_id"] == "v-1"
+    assert len((tmp_path / "tts.jsonl").read_text().splitlines()) == 1
+
+
+async def test_a_stream_that_breaks_off_is_an_error(tmp_path: Path, fish_key: None) -> None:
+    tts, _, _ = _tts(tmp_path, [_Resp(200, chunks=[b"one", aiohttp.ClientPayloadError(SECRET)])])
+    got = []
+    with pytest.raises(TTSError, match="ClientPayloadError") as info:
+        async for chunk in tts.stream("x"):
+            got.append(chunk)
+    assert got == [b"one"] and SECRET not in str(info.value)
+    assert json.loads((tmp_path / "tts.jsonl").read_text())["ok"] is False
+
+
+async def test_giving_up_a_stream_closes_the_request(tmp_path: Path, fish_key: None) -> None:
+    tts, _, _ = _tts(tmp_path, [answer := _Resp(200, chunks=[b"one", b"two"])])
+    stream = tts.stream("x")
+    assert await anext(stream) == b"one" and not answer.closed
+    await stream.aclose()
+    assert answer.closed
 
 
 def test_key_env_wins(monkeypatch: pytest.MonkeyPatch) -> None:

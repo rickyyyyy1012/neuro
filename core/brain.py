@@ -11,6 +11,7 @@ neither memory nor mood.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -21,7 +22,7 @@ import uuid
 from typing import Any, NamedTuple, Protocol
 
 from core.config import AppConfig
-from core.emoji import is_emoji
+from core.emoji import is_emoji, strip_emoji
 from core.features.cast import parse_cast, split_speaker
 from core.features.persona_notes import notes_block
 from core.history import ChatHistory, parse_ts
@@ -43,6 +44,12 @@ TITLE_PROMPT = (
 )
 # A timer, or an emoji on a message: nobody asked for anything, so these turns get no tools.
 SOURCES_WITHOUT_TOOLS = ("watch", "discord-reaction")
+WORN_REPLIES = 150  # how many of her last replies are searched for phrases she repeats
+WORN_OPENERS = 3  # and how many of them for the words they begin with
+WORN_WORDS = 3
+MAX_WORN = 12
+UNPROMPTED_SHOWN = 3
+UNPROMPTED_CHARS = 120
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -155,6 +162,42 @@ def _discord_id(speaker: dict[str, Any] | None) -> int | None:
 def _strip_cues(text: str) -> str:
     """Drop vocal cue tags so the model does not imitate its own past cues."""
     return _CUE_TAG.sub("", text).strip()
+
+
+def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
+    """How her last replies began, then what she said in more than one of them, the most frequent first.
+
+    The model sees only the last few messages, so it cannot know what it says all the time. Answers to slash commands are not hers.
+    """
+    replies: list[list[str]] = []
+    asked = ""
+    for message in history_messages:
+        text = str(message.get("content", ""))
+        if message.get("role") != "assistant":
+            asked = text
+        elif not asked.startswith("/"):
+            replies.append(re.findall(r"\w+(?:'\w+)*", strip_emoji(_strip_cues(text)).lower()))
+    replies = replies[-WORN_REPLIES:]
+    openers = [" ".join(words[:WORN_WORDS]) for words in replies[-WORN_OPENERS:] if words]
+    times: Counter[str] = Counter()
+    last: dict[str, int] = {}
+    found: list[str] = []
+    for n, words in enumerate(replies):
+        for run in {" ".join(words[i:i + WORN_WORDS]) for i in range(len(words) - WORN_WORDS + 1)}:
+            times[run] += 1
+            last[run] = n
+    for run in sorted((run for run in times if times[run] > 1), key=lambda run: (-times[run], -last[run], run)):
+        # "last words try" adds nothing to "famous last words"
+        if not any(run.split()[1:] == old.split()[:-1] or run.split()[:-1] == old.split()[1:] for old in found):
+            found.append(run)
+    return list(dict.fromkeys(openers + found))[:MAX_WORN]
+
+
+def unprompted(history_messages: Sequence[dict[str, str]]) -> list[str]:
+    """What she last said without being asked: a message of hers that follows another one of hers."""
+    pairs = zip(history_messages, history_messages[1:])
+    own = [_strip_cues(str(b.get("content", ""))) for a, b in pairs if a.get("role") == b.get("role") == "assistant"]
+    return [text[:UNPROMPTED_CHARS] for text in own if text][-UNPROMPTED_SHOWN:]
 
 
 def last_reply_at(history_entries: Sequence[dict[str, str]]) -> datetime | None:
@@ -387,7 +430,7 @@ class CompanionBrain:
             return
         try:
             learned.answered(speaker_id, reply)
-            if speaker_id != OWNER and self.config.memory.summaries.enabled:
+            if self.config.memory.summaries.enabled:
                 learned.log_turn(speaker_id, text, reply)
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
@@ -434,9 +477,11 @@ class CompanionBrain:
             self.config.roleplay.reply_max_chars if in_roleplay else self.config.companion.max_reply_chars
         )
         facts = [] if in_roleplay else await self._facts(query, memory_of)
+        spoken_to = user_text_to_save is not None  # not a proactive turn
+        if not spoken_to and (earlier := unprompted(history_messages)):
+            prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
         contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
         learned = None if in_roleplay else self._learned
-        spoken_to = user_text_to_save is not None  # not a proactive turn
         system = build_system_instruction(
             mood, now, "" if in_roleplay else self._summary(memory_of), max_reply_chars=max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
@@ -445,6 +490,7 @@ class CompanionBrain:
             relationship=learned.relationship(memory_of) if learned else "",
             curiosity=learned.next_question(memory_of) if learned and spoken_to else "",
             owner_notes=notes_block(learned.dir) if learned and memory_of == OWNER else "",
+            worn=() if in_roleplay else worn_phrases(history_messages),
         )
         cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
         if scenario is not None:

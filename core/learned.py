@@ -2,8 +2,8 @@
 
     notes_to_self.md                 lessons about talking in general; in everybody's prompt
     relationships/<speaker_id>.md    how things are between Neuro and one speaker
-    summaries/<speaker_id>.md        what a guest and Neuro talked about (the owner has memory/summary.md)
-    summaries/<speaker_id>.jsonl     that guest's messages since then, waiting to be summarised
+    summaries/<speaker_id>.md        what a guest and Neuro talked about (the owner's is summary.md, next to the folder)
+    summaries/<speaker_id>.jsonl     their messages since then, the owner's too, waiting to be summarised
     curiosity.json                   {speaker_id: [questions Neuro would like to ask]}
 
 Except for the notes, what is about one speaker is only ever shown to that speaker. All of it is used on the event loop.
@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import re
 from typing import Any
+
+OWNER = "owner"  # as in core.memory, which imports this module
 
 NOTES_MAX_LINES = 20
 NOTES_MAX_CHARS = 2000
@@ -86,13 +88,16 @@ class Learned:
         """Everybody there is a relationship note about."""
         return sorted(p.stem for p in (self.dir / "relationships").glob("*.md") if valid_speaker(p.stem))
 
-    # ------------------------------------------------------ guest summaries
+    # ------------------------------------------------------------ summaries
+
+    def _summary_path(self, speaker_id: str) -> Path:
+        return self.dir / "summary.md" if speaker_id == OWNER else self._of("summaries", speaker_id)
 
     def summary(self, speaker_id: str) -> str:
-        return _read(self._of("summaries", speaker_id), SUMMARY_MAX_CHARS) if valid_speaker(speaker_id) else ""
+        return _read(self._summary_path(speaker_id), SUMMARY_MAX_CHARS) if valid_speaker(speaker_id) else ""
 
     def log_turn(self, speaker_id: str, text: str, reply: str) -> None:
-        """Remember one exchange with a guest until it is summarised."""
+        """Remember one exchange until it is summarised."""
         path = self._of("summaries", speaker_id, ".jsonl")
         path.parent.mkdir(parents=True, exist_ok=True)
         # ASCII only: ``splitlines`` also splits at characters such as U+2028, which JSON leaves as they are.
@@ -101,7 +106,7 @@ class Learned:
             f.write(line + "\n")
 
     def waiting_speakers(self) -> list[str]:
-        """The guests with exchanges that are not summarised yet."""
+        """The speakers with exchanges that are not summarised yet."""
         return sorted(p.stem for p in (self.dir / "summaries").glob("*.jsonl") if valid_speaker(p.stem))
 
     def waiting_turns(self, speaker_id: str) -> list[dict[str, str]]:
@@ -120,8 +125,8 @@ class Learned:
         return turns
 
     def write_summary(self, speaker_id: str, text: str, summarised: int) -> None:
-        """Store a guest's new summary and drop the first ``summarised`` waiting exchanges, which are in it now."""
-        _write(self._of("summaries", speaker_id), text.strip()[:SUMMARY_MAX_CHARS] + "\n")
+        """Store a speaker's new summary and drop the first ``summarised`` waiting exchanges, which are in it now."""
+        _write(self._summary_path(speaker_id), text.strip()[:SUMMARY_MAX_CHARS] + "\n")
         path = self._of("summaries", speaker_id, ".jsonl")
         rest = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)[summarised:]
         if rest:

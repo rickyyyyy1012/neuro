@@ -127,13 +127,21 @@ class IdleController:
 
     # -------------------------------------------------------------- proactive
 
+    @property
+    def unanswered(self) -> bool:
+        """Whether the user has said nothing since the last proactive turn. A start of the service counts as an answer."""
+        return self.last_proactive_at is not None and self.last_proactive_at > self._activity_at
+
     def available_seeds(self) -> list[Seed]:
-        return [
+        """The seeds that were not used lately; of another kind than the last one, as seeds of one kind are alike."""
+        last_kind = next((s.kind for s in SEEDS if s.id in self.recent_seed_ids[-1:]), None)
+        fresh = [
             s
             for s in SEEDS
             if s.id not in self.recent_seed_ids[-NO_REPEAT:]
             and (s.kind != "screen_checkin" or self.cfg.screen_checkin)
         ]
+        return [s for s in fresh if s.kind != last_kind] or fresh
 
     def maybe_proactive(
         self,
@@ -143,10 +151,10 @@ class IdleController:
     ) -> str | None:
         """Return a seed text when a proactive turn is due, else None.
 
-        Requires: not asleep, cooldown elapsed, fewer than ``proactive_max_per_hour``
+        Requires: not asleep, the last one answered, cooldown elapsed, fewer than ``proactive_max_per_hour``
         proactive turns in the last hour, and ``quota.can_proactive()``.
         """
-        if self.state is IdleState.ASLEEP or now < self.next_proactive_at:
+        if self.state is IdleState.ASLEEP or self.unanswered or now < self.next_proactive_at:
             return None
         self.proactive_times = [t for t in self.proactive_times if now - t < 3600.0]
         if len(self.proactive_times) >= self.cfg.proactive_max_per_hour:

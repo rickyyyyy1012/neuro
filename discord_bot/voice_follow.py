@@ -16,6 +16,7 @@ from discord_bot.voice import VoiceController, VoiceError
 log = logging.getLogger("discord_bot.voice_follow")
 
 RECONCILE_S = 25.0  # how often a missed event, or the bot being kicked, is noticed
+RECONNECT_S = 40.0  # how long discord.py may try to repair a lost connection; one attempt of it takes 30 s
 RETRY_S = 60.0  # a channel the bot could not join is left alone for this long
 
 
@@ -42,6 +43,8 @@ class VoiceFollow:
         self.lock = asyncio.Lock()  # one join or leave at a time, also for /join and /leave
         self.suppressed_owner_channel_id: int | None = None  # not followed while the owner stays in this channel
         self._failed: dict[int, tuple[float, str]] = {}  # channel id -> when to try again, and what went wrong
+        self._lost: Any | None = None  # the voice client that discord.py is reconnecting
+        self._lost_until = 0.0  # when to stop waiting for it
         self._report, self._sleep, self._clock = report, sleep, clock
         self._task: asyncio.Task[None] | None = None
 
@@ -93,8 +96,13 @@ class VoiceFollow:
     async def _go_to(self, channel: Any) -> None:
         here = self.voice.channel
         if here is not None and here.id == channel.id:
+            if self._lost is not None:  # it is back: the service may have heard that we were gone
+                self._lost = None
+                await self._report()
             return
         if channel.guild.voice_client is not None:
+            if self._is_reconnecting(channel):
+                return
             muted = self.voice.muted
             await self._leave()
             self.voice.muted = muted  # leaving clears /vmute, but this is only a move
@@ -113,7 +121,20 @@ class VoiceFollow:
         await self._report()
         log.info("joined %s: the owner is there", channel.name)
 
+    def _is_reconnecting(self, channel: Any) -> bool:
+        """Whether to let discord.py repair its lost connection to this channel.
+
+        Leaving does not stop its attempt: when that times out, it would throw the bot out of the call it has just joined.
+        """
+        client = channel.guild.voice_client
+        if client.is_connected() or client.channel is None or client.channel.id != channel.id:
+            return False
+        if client is not self._lost:
+            self._lost, self._lost_until = client, self._clock() + RECONNECT_S
+        return self._clock() < self._lost_until
+
     async def _leave(self) -> None:
+        self._lost = None
         await self.voice.leave()
         await self._report()
 

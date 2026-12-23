@@ -337,7 +337,7 @@ class FakeAttachment:
 def _commands(service: FakeService, owner: int = OWNER_ID) -> Any:
     """Calls a /doc command and returns what the bot said."""
     pytest.importorskip("discord")
-    from discord_bot.bot import NeuroBot
+    from discord_bot.client import NeuroBot
     from discord_bot.config import DiscordConfig
     from discord_bot.features.doc_rag import setup
 

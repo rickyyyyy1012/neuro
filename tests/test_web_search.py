@@ -20,7 +20,8 @@ from core.config import AppConfig, SearchSection  # noqa: E402
 from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.features import web_search as service_side  # noqa: E402
 from core.features._registry import FeatureContext  # noqa: E402
-from discord_bot.bot import SERVICE_DOWN, NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
+from discord_bot.messages import SERVICE_DOWN  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.features import web_search as bot_side  # noqa: E402
 from discord_bot.features.web_search import format_answer, safe_title, safe_url, source_links  # noqa: E402
