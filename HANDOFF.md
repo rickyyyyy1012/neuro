@@ -13,7 +13,7 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 16 (auto voice follow) is on master, see "Phases".
 - Phase 17 (reminders, diary, /search, /doc, brain dashboard, self-learning, roleplay cast; its tones were removed in Phase 20)
   is on master, see "Phases".
-- Phase 20 (tones removed, `/search` through LangSearch) is on `feat/langsearch-and-drop-tone`, see "Phases". **Restart the service
+- Phase 20 (tones removed, `/search` through LangSearch) is on master, see "Phases". **Restart the service
   and the bot together.**
 - Tests: 841 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
@@ -280,7 +280,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     question mark and half of the longer words).
   - **Roleplay cast:** `Cast: Name | voice_id` in the scenario, also several in one line. `[as: Name]` is cut off the reply and
     kept as `"as"` in the history, so that the model still knows who spoke. `BrainResult.voice_id` carries the voice to the TTS.
-- Phase 20 — LANGSEARCH, NO TONES — DONE (not checked live):
+- Phase 20 — LANGSEARCH, NO TONES — DONE (merged; the user confirmed that it works, 2026-12-23):
   - **Voice variety is gone** (`tone` in the brain's JSON, `[tts.voices]`): one voice, `[tts] voice_id`. Only roleplay characters
     have another one.
   - **/search:** one LangSearch request (at most 5 pages, 1500 characters of each), then one ordinary `generate_text` call that
@@ -331,7 +331,6 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
-- Phase 20: `/search` with a real LangSearch key.
 - Phase 17: everything with the real Gemini, Discord and Fish. The dashboard was looked at in a browser with made-up data.
 - Phase 16: everything in a real call (join, move, leave, `/leave` while you stay, `/autovoice off`).
 - Phase 14: everything on Linux (the packages resolve for it; the start script ran under Git Bash only), and `/join` + `/leave`
