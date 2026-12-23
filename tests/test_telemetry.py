@@ -141,3 +141,12 @@ def test_today_ok_count_resets_at_pacific_midnight_not_utc(tmp_path: Path) -> No
 
     # Just after PT midnight everything from Dec 20 PT is excluded.
     assert today_ok_count(path=log_path, now=datetime(2026, 12, 21, 0, 0, 30, tzinfo=pt)) == 0
+
+
+def test_searches_do_not_use_up_the_gemini_quota(tmp_path: Path) -> None:
+    from core.telemetry import count_by_source
+
+    path = tmp_path / "requests.jsonl"
+    for provider in ("langsearch", "gemini", "langsearch"):
+        log_request(provider=provider, model="m", est_input_tokens=1, latency_ms=1, ok=True, path=path, source="search")
+    assert today_ok_count(path) == 1 and count_by_source(path=path) == {"search": 1}

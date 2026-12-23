@@ -176,6 +176,8 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
 - **Hosted mode**: `[deployment] mode = "hosted"`, or `NEURO_HOSTED=1` (wins). `load_config` applies its settings; the bot
   sees `DiscordConfig.hosted`. No screenshots, no keyring. Local behaviour must not depend on it. Read secrets with
   `core.keys.stored_secret`, never `keyring` directly. `*.sh` files keep LF line endings.
+- **LangSearch** (`/search`): key in `LANGSEARCH_API_KEY` or keyring `("langsearch", "api_key")`. Its calls are in
+  `logs/requests.jsonl` as provider `langsearch`, which `core/telemetry.py` leaves out of the Gemini quota. No Gemini grounding.
 - **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
 - **Proactive turns**: the only activity signal is the user's last message on any client (`/watch` does not count).
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached

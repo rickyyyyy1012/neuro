@@ -272,7 +272,7 @@ class CompanionService:
         self.clock = clock
         self._busy = asyncio.Lock()
         self._replies: OrderedDict[str, str] = OrderedDict()
-        self._voices: dict[str, str] = {}  # reply id -> its voice, if it is not [tts] voice_id
+        self._voices: dict[str, str] = {}  # reply id -> the voice of a roleplay character, if one says it
         self._tts_locks: dict[str, asyncio.Lock] = {}  # replies being synthesized
         self._audio: OrderedDict[str, bytes] = OrderedDict()
         self._sockets: set[web.WebSocketResponse] = set()
@@ -382,7 +382,7 @@ class CompanionService:
         return reply_id
 
     def _event(self, result: Any, event_type: str = "reply", input_source: str = "terminal") -> dict[str, Any]:
-        reply_id = self._remember(result.reply, self._voice_for(result))
+        reply_id = self._remember(result.reply, result.voice_id)
         event = {
             "type": event_type,
             "id": reply_id,
@@ -395,10 +395,6 @@ class CompanionService:
         if result.react is not None:
             event["react"] = result.react
         return event
-
-    def _voice_for(self, result: Any) -> str | None:
-        """The voice of the roleplay character, or else of the reply's tone; None = ``[tts] voice_id``, also for a tone without a voice of its own."""
-        return result.voice_id or self.config.tts.voices.get(result.tone or "") or None
 
     def _speak(self, input_source: str, reply: str) -> bool:
         """Whether the Discord bot says this reply in its voice call."""

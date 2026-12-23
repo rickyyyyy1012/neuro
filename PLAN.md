@@ -464,6 +464,7 @@ The orb, its microphone, F6, `speak_to` and `--shutdown-on-last-client` mentione
 - **Phase 16:** auto voice follow (`discord_bot/voice_follow.py`, `[discord] auto_voice`, `/autovoice`). Not checked in a real call.
 - **Phase 17:** eight features as plug-ins (`core/features/`, `discord_bot/features/`): reminders, diary, `/search`, `/doc`, the brain
   dashboard, self-learning memory, tones and the roleplay cast. Details in HANDOFF and `FEATURE_MATRIX.md`.
+- **Phase 20:** tones removed again; `/search` uses LangSearch and one ordinary Gemini call instead of Google Search grounding.
 - **One-click launcher:** `neuro.cmd` runs `launcher.py`: the terminal chat with the service and the bot hidden
   behind it, stopped together (see HANDOFF).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the

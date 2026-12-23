@@ -52,6 +52,7 @@ So text and spoken replies need about 300 MB. With 512 MB, leave listening off.
    |---|---|
    | `GEMINI_API_KEY` | required |
    | `DISCORD_TOKEN` | required |
+   | `LANGSEARCH_API_KEY` | for `/search`; without it the command says that it is not configured |
    | `FISH_API_KEY` | for the voice; without it replies are text only |
    | `NEURO_HOSTED` | `1`. The start script sets it too. It wins over `[deployment] mode` in `config.toml` |
    | `PYTHON` | only if `python3` is not Python 3.12, for example `python3.12` |

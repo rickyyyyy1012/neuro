@@ -1,4 +1,4 @@
-"""``/search <query>``: an answer from the web with its sources. The service does the searching."""
+"""``/search <query>``: an answer from the web with its numbered sources. The service does the searching."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from core.config import AppConfig
 MESSAGE_LIMIT = 2000  # Discord's cap for one message
 MAX_SOURCES = 5
 TITLE_MAX_CHARS = 80
-TIMEOUT_S = 90.0  # searching is slower than a chat turn, and the provider may retry
+TIMEOUT_S = 90.0  # LangSearch (at most 20 s) and then a model call, which the provider may retry
 
 OWNER_ONLY = "Only my owner can use /search."
 NO_OWNER = "/search is off until `owner_user_id` is set under [discord] in config.toml."
@@ -25,8 +25,13 @@ SOURCES_TOO_LONG = "*The source links are too long to fit here.*"
 SOURCES_HEADER = "**Sources**"
 ERROR_TEXT = {
     "invalid_query": "A search needs 1 to 400 characters, on one line.",
-    "GeminiRateLimitError": "Gemini's limit is used up. Web search has its own free limit per day, "
-                            "so if a minute doesn't help, try again tomorrow.",
+    "no_results": "No results for that. Try other words.",
+    "langsearch_key_missing": "Search not configured — set LANGSEARCH_API_KEY or store the keyring entry.",
+    "langsearch_key_invalid": "LangSearch key invalid. Check LANGSEARCH_API_KEY or the keyring entry.",
+    "langsearch_rate_limited": "LangSearch's limit is used up. Try again later.",
+    "langsearch_timeout": "The search took too long. Try again in a moment.",
+    "langsearch_unavailable": "LangSearch isn't working right now. Try again in a moment.",
+    "GeminiRateLimitError": "Rate limited by Gemini. Try again in a bit.",
     "MissingAPIKeyError": "No Gemini key is set up yet.",
     "GeminiError": "Gemini couldn't answer that search. Try again in a moment.",
 }
@@ -57,13 +62,16 @@ def safe_title(raw: Any, url: str) -> str:
 
 
 def source_links(sources: Any) -> list[str]:
-    """The first ``MAX_SOURCES`` usable sources as links; ``<>`` keeps Discord from adding previews."""
+    """The first ``MAX_SOURCES`` sources as links, with the numbers that the answer cites; an unusable one is left out.
+
+    ``<>`` keeps Discord from adding previews.
+    """
     links: list[str] = []
-    for source in sources if isinstance(sources, list) else []:
+    for number, source in enumerate(sources[:MAX_SOURCES] if isinstance(sources, list) else [], 1):
         url = safe_url(source.get("url")) if isinstance(source, dict) else None
         if url is not None:
-            links.append(f"[{safe_title(source.get('title'), url)}](<{url}>)")
-    return links[:MAX_SOURCES]
+            links.append(f"[{number}] [{safe_title(source.get('title'), url)}](<{url}>)")
+    return links
 
 
 def format_answer(answer: str, sources: Any, limit: int = MESSAGE_LIMIT) -> str:

@@ -11,9 +11,11 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 14 (hosted mode, fastembed) is on master, see "Phases".
 - Phase 15 (the service in its own Python 3.12 venv) is on master, see "Phases".
 - Phase 16 (auto voice follow) is on master, see "Phases".
-- Phase 17 (eight features: reminders, diary, /search, /doc, brain dashboard, self-learning, tones, roleplay cast) is on master,
-  see "Phases". **Restart the service and the bot together.**
-- Tests: 834 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
+- Phase 17 (reminders, diary, /search, /doc, brain dashboard, self-learning, roleplay cast; its tones were removed in Phase 20)
+  is on master, see "Phases".
+- Phase 20 (tones removed, `/search` through LangSearch) is on master, see "Phases". **Restart the service
+  and the bot together.**
+- Tests: 841 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -266,8 +268,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     service has no part in it. Checked every 20 s, posted before it is removed; it can ping only the one who asked.
   - **Diary:** `/diary today | list | show <day>`, owner only (Discord allows no plain `/diary` next to subcommands). One entry per
     local day in `memory/diary/`, never rewritten: an entry made at noon does not know the evening. Delete the file to redo it.
-  - **/search:** one `generate_text(search=True)` call. Links come from the grounding metadata only; those in the model's text are
-    made unclickable. Google's "search suggestions" are not shown; whether its terms want them was not checked.
+  - **/search:** see Phase 20.
   - **Doc RAG:** `/doc add | ask | list | remove`, `memory/doc_vectors.db`. Embedding in a thread, SQLite on the event loop.
   - **Brain dashboard:** tray "Open Brain", or `/brain?token=` with the token from `memory/service.json`.
   - **Self-learning:** `vectors.db` gets new columns and a `relations` table at the first start (copy first:
@@ -277,10 +278,15 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     code only catches names, ids and word-for-word copies. State: `memory/consolidation.json`; log: `logs/consolidation.log`.
   - **Curiosity:** the first question of a speaker is offered in each of their turns until a reply asks it (`learned.is_asked`: a
     question mark and half of the longer words).
-  - **Tones:** the brain's JSON has an optional `tone`; `[tts.voices]` maps it to a Fish voice. No tone, or one without a voice,
-    is said in `[tts] voice_id`. The spec also said "no TTS if tone missing"; taken literally that would silence her at random.
   - **Roleplay cast:** `Cast: Name | voice_id` in the scenario, also several in one line. `[as: Name]` is cut off the reply and
-    kept as `"as"` in the history, so that the model still knows who spoke. The character's voice wins over the tone.
+    kept as `"as"` in the history, so that the model still knows who spoke. `BrainResult.voice_id` carries the voice to the TTS.
+- Phase 20 — LANGSEARCH, NO TONES — DONE (merged; the user confirmed that it works, 2026-12-23):
+  - **Voice variety is gone** (`tone` in the brain's JSON, `[tts.voices]`): one voice, `[tts] voice_id`. Only roleplay characters
+    have another one.
+  - **/search:** one LangSearch request (at most 5 pages, 1500 characters of each), then one ordinary `generate_text` call that
+    answers from them and cites [1], [2]. No results = no model call. The numbers in the Sources list are those in the answer, so a
+    link that does not fit leaves a gap. Links in the model's own text are made unclickable.
+  - Gemini's Google Search grounding is removed from `GeminiProvider`. Do not add it back.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -298,11 +304,12 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - Fish 429: retry once after 1.5s, then raise TTSRateLimited
 - Gemini key: keyring service "neuro-chat" / api_key, or env GEMINI_API_KEY
 - Fish key: keyring service "fish-audio" / api_key, or env FISH_API_KEY
+- LangSearch key: keyring service "langsearch" / api_key, or env LANGSEARCH_API_KEY
 - Quota reset: PT midnight (America/Los_Angeles via zoneinfo, tzdata installed)
 - History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}; a roleplay also has "mode" and "scenario"
 - Turns without a chat id go to `[discord] active_chat_id` (default "Companion"; the user's own chat is titled "chat")
 - Memory: recent buffer scoped per chat; summary.md is the owner's; vectors.db is per speaker, across chats
-- JSON brain schema: reply, mood_delta, new_memory, react, tone (optional)
+- JSON brain schema: reply, mood_delta, new_memory, react
 - Telemetry log_request has optional source field ("chat" | "proactive" | "title" | "diary" | "search" | "doc" |
   "consolidation" | "summary")
 
