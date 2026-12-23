@@ -16,6 +16,7 @@ from core.config import (
     load_config,
 )
 from core.keys import stored_secret
+from discord_bot.screen_request import asks_for_screen
 
 TOKEN_ENV = "DISCORD_TOKEN"
 KEYRING_SERVICE, KEYRING_USER = "discord", "token"
@@ -86,8 +87,14 @@ class DiscordConfig:
         return self.hears(user_id) and self.voice_wake_word.casefold() in text.casefold()
 
     def triggers_screenshot(self, text: str) -> bool:
+        """Whether this asks Neuro to look at the screen, or contains a phrase of the user's own. No phrases = never."""
+        if not self.screen_trigger_phrases:
+            return False
+        if asks_for_screen(text):
+            return True
         text = text.replace("\u2019", "'").casefold()  # phones type a curly apostrophe
-        return any(phrase.casefold() in text for phrase in self.screen_trigger_phrases)
+        # One that is understood anyway is not looked for: "don't look at my screen" contains it too.
+        return any(phrase.casefold() in text for phrase in self.screen_trigger_phrases if not asks_for_screen(phrase))
 
     def validate(self) -> None:
         missing = [name for name in ("guild_id", "chat_channel_id") if getattr(self, name) <= 0]

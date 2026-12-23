@@ -977,7 +977,7 @@ def test_channels_owner_and_phrases_are_loaded(tmp_path: Path) -> None:
     config = load_discord_config(_config_file(tmp_path, body))
     config.validate()
     assert config.owner_user_id == 7
-    assert config.triggers_screenshot("Peek!") and not config.triggers_screenshot("look at my screen")  # " " is dropped
+    assert config.triggers_screenshot("Peek!") and not config.triggers_screenshot("hello there")  # " " is dropped
     assert (config.chat_for(43), config.chat_for(45), config.chat_for(None)) == ("Friends", None, None)
     assert [config.channel_for(c) for c in ("Friends", "Companion", None, "other")] == [43, 42, 42, 42]
     for bad in ('{ "general" = "Friends" }', '{ "43" = " " }'):

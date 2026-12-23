@@ -150,7 +150,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         typed = message.clean_content.strip()
         # A turn carries one image, and one the user attached is the one they mean. It is the owner's
         # screen, so a guest's phrase is just text.
-        if image is None and self._asks_for_screen(message.author.id, typed):
+        if image is None and self._asks_for_screen(message.author.id, f"{typed}\n{said}"):
             image = await take_screenshot()
             if image is None:
                 notes.append(SCREENSHOT_FAILED_NOTE)

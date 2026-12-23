@@ -117,13 +117,14 @@ turns it off.
 The bot can show Neuro the primary monitor of the PC it runs on:
 
 - `/screenshot [text]`, or
-- a message that contains one of the `screen_trigger_phrases` (upper and lower case do not matter). If you
-  attach a picture yourself, that one is used instead.
+- just ask, typed, in a call or in a voice note: "look at my screen", "what is on my screen", "can you see my monitor?", "what am I
+  looking at?", "take a screenshot". "Don't look at my screen" and "my screen is dirty" do not count. If you attach a picture
+  yourself, that one is used instead. `screen_trigger_phrases` adds phrases of your own.
 
 **Only you can do this**, so `owner_user_id` must be set; with `0` screenshots are off. A guest's phrase is
 answered as normal text. The picture goes to Gemini, and is not posted in Discord or saved to disk, but the answer
 goes to the channel: everyone there can read what Neuro says about your screen.
-`screen_trigger_phrases = []` turns the phrases off.
+`screen_trigger_phrases = []` turns the asking off, and leaves `/screenshot`.
 
 ## Run
 
@@ -255,8 +256,8 @@ move, and leaves when you leave, also if friends are still in the channel. It po
 ### Talking to Neuro in a call
 
 Once the bot is in your call, just talk. A pause of 0.6 seconds ends a sentence; it is transcribed on this PC (faster-whisper
-`base.en`), posted as `**ricky (voice):** text`, and answered in the call. Say one of the
-`screen_trigger_phrases` and Neuro looks at your screen (owner only, as in text).
+`base.en`), posted as `**ricky (voice):** text`, and answered in the call. Ask what
+is on your screen, and Neuro looks at it (owner only, as in text).
 
 Settings under `[discord]`; restart the bot after a change:
 
