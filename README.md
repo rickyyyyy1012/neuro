@@ -117,7 +117,7 @@ This makes the folder `neuro`, normally in `C:\Users\<you>`. Run all the command
 First the packages for the terminal chat and the tray icon:
 
 ```powershell
-python -m pip install textual tomli-w pyperclip tzdata aiohttp pystray pillow google-genai keyring sqlite-vec
+python -m pip install -e ".[gemini,memory]"
 ```
 
 Then the service. This makes a Python environment of its own in `service\.venv` and downloads the model for her memory (about 90 MB):
@@ -443,7 +443,7 @@ The reason is usually in `logs\service.log` or `logs\discord_bot.log`.
 | `ModuleNotFoundError` when `neuro.cmd` starts | run the first command of step 3 again. It has to be the same `python` that `neuro.cmd` uses: the first one on your PATH |
 | `No Gemini key ... yet` | step 4 of the setup |
 | `Companion error: GeminiError` | the key is wrong, or there is no internet connection. Do step 4 of the setup again, then restart Neuro |
-| `memory needs fastembed` | her service is not running; do not install anything. Press Ctrl+Q and look in `logs\service.log`. If it says `No module named`, run the second command of step 3 again |
+| `memory needs fastembed` (only on Python 3.15) | her service is not running; do not install anything. Press Ctrl+Q and look in `logs\service.log`. If it says `No module named`, run the second command of step 3 again |
 | `Rate limited by Gemini` | wait a minute. If it stays, you have used up the day: see [Free limits](#free-limits) |
 | `cannot listen on port 8765` in `service.log` | something else uses that port. Pick another number for `port` under `[service]` |
 | `TOMLDecodeError ... (at line ...)` | that line of `config.toml` has a typo or is in the file twice. If it is line 1, column 1: save the file as **UTF-8**, not as **UTF-8 with BOM**. `git checkout -- config.toml` brings back the original, without your changes |
