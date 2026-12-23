@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { onNavigate } from "./lib/native";
 import { useService } from "./lib/service";
+import { store } from "./lib/settings";
 import BrainPage from "./pages/BrainPage";
 import ChatPage from "./pages/ChatPage";
 import MemoryPage from "./pages/MemoryPage";
@@ -21,8 +22,11 @@ function ServiceLine() {
   return <div className="link" style={{ "--dot": dot } as React.CSSProperties} title={info?.problem ?? undefined}>{text}</div>;
 }
 
+const hasDraft = () => Object.keys(store.get().draft).length > 0;
+
 export default function App() {
   const [page, setPage] = useState<Page>("chat");
+  const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
   useEffect(() => onNavigate((to) => to in PAGES && setPage(to as Page)), []);
 
   return (
@@ -33,6 +37,7 @@ export default function App() {
           {(Object.keys(PAGES) as Page[]).map((name) => (
             <button key={name} aria-current={page === name ? "page" : undefined} onClick={() => setPage(name)}>
               {PAGES[name]}
+              {name === "settings" && unsaved && <span className="dot"><span className="visually-hidden">, unsaved changes</span></span>}
             </button>
           ))}
         </nav>
