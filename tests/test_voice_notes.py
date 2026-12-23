@@ -17,7 +17,7 @@ pytest.importorskip("audioop")
 
 from core.config import AppConfig  # noqa: E402
 from discord_bot import voice_receive  # noqa: E402
-from discord_bot.bot import NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.features import voice_notes  # noqa: E402
 from discord_bot.features.voice_notes import NOT_HEARD, UNLOAD_AFTER_S, VoiceNotes, setup  # noqa: E402

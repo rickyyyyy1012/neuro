@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from pathlib import Path
+import subprocess
 import sys
 import types
 from typing import Any
@@ -17,10 +19,13 @@ from core.companion_service import CompanionService  # noqa: E402
 from core.config import AppConfig  # noqa: E402
 from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
-from discord_bot import bot as bot_module  # noqa: E402
+from discord_bot import bot as bot_module, bridge_screen as screen_part  # noqa: E402
 from discord_bot import screen as screen_module  # noqa: E402
-from discord_bot.bot import MAX_IMAGE_BYTES, Bridge, NeuroBot, run, split_message  # noqa: E402
+from discord_bot.bot import run  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token  # noqa: E402
+from discord_bot.messages import MAX_IMAGE_BYTES, split_message  # noqa: E402
 from discord_bot.service_client import ServiceClient, ServiceUnavailable, backoff_delay  # noqa: E402
 
 CHANNEL_ID, BOT_ID = 42, 999
@@ -170,7 +175,7 @@ def shots(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
         taken.append(b"\x89PNG%d" % len(taken))
         return taken[-1]
 
-    monkeypatch.setattr(bot_module, "capture_primary_png", capture)
+    monkeypatch.setattr(screen_part, "capture_primary_png", capture)
     return taken
 
 
@@ -726,7 +731,7 @@ async def test_a_failed_capture_is_said_and_never_loses_the_message(monkeypatch:
     def broken() -> bytes:
         raise screen_module.ScreenCaptureError("ScreenShotError")
 
-    monkeypatch.setattr(bot_module, "capture_primary_png", broken)
+    monkeypatch.setattr(screen_part, "capture_primary_png", broken)
     bridge, channel, service = _bridge(owner_user_id=OWNER_ID)
     await bridge.on_message(_message("look at my screen", channel=channel))
     assert service.sent[0]["image"] is None
@@ -983,3 +988,35 @@ def test_channels_owner_and_phrases_are_loaded(tmp_path: Path) -> None:
 def test_repo_config_has_a_discord_section() -> None:
     config = load_discord_config(REPO / "config.toml")
     assert config.active_chat_id and config.enabled  # the name is up to the user
+
+
+# --------------------------------------------------------------- the entry point
+
+
+def test_noisy_libraries_only_log_problems(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(discord.utils, "setup_logging", lambda: None)  # it adds a handler for good
+    reader = logging.getLogger("discord.ext.voice_recv.reader")
+    others = [logging.getLogger(name) for name in ("discord.voice_state", "discord_bot", "discord_bot.voice")]
+    before = [logger.getEffectiveLevel() for logger in others]
+    levels = {name: logging.getLogger(name).level for name in bot_module.NOISY_LOGGERS}
+    try:
+        bot_module.set_up_logging()
+        assert not reader.isEnabledFor(logging.INFO) and reader.isEnabledFor(logging.WARNING)
+        assert not logging.getLogger("httpx2").isEnabledFor(logging.INFO)
+        assert [logger.getEffectiveLevel() for logger in others] == before
+    finally:
+        for name, level in levels.items():
+            logging.getLogger(name).setLevel(level)
+
+
+def test_nothing_imports_the_entry_point() -> None:
+    """It runs as ``__main__``: importing it by name would load it a second time."""
+    code = (
+        "import sys, discord_bot.client\n"
+        "from importlib import import_module\n"
+        "from discord_bot.features._registry import FEATURE_MODULES\n"
+        "[import_module('discord_bot.features.' + name) for name in FEATURE_MODULES]\n"
+        "assert 'discord_bot.bot' not in sys.modules"
+    )
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(bot_module.__file__).parents[1], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

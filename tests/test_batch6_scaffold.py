@@ -20,7 +20,7 @@ from core.history import ChatHistory
 pytest.importorskip("discord")
 
 from core.service_link import ServiceInfo  # noqa: E402
-from discord_bot.bot import NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.service_client import ServiceClient, ServiceUnavailable  # noqa: E402
 

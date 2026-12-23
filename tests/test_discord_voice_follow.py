@@ -13,9 +13,9 @@ import pytest
 discord = pytest.importorskip("discord")
 
 from core.config import load_config, save_config  # noqa: E402
-from discord_bot.bot import NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig, load_discord_config  # noqa: E402
-from discord_bot.voice_follow import RECONCILE_S, RETRY_S, VoiceFollow  # noqa: E402
+from discord_bot.voice_follow import RECONCILE_S, RECONNECT_S, RETRY_S, VoiceFollow  # noqa: E402
 from tests.test_discord_voice import FakeService, FakeVoiceClient  # noqa: E402
 
 GUILD_ID, CHAT_ID, OWNER_ID, BOT_ID = 1, 42, 7, 999
@@ -196,6 +196,38 @@ async def test_a_move_keeps_vmute(world: World) -> None:
     await world.move(None)
     await world.move(world.guild.a)
     assert world.service.states[-1] == in_call(77)  # leaving clears it, like /leave
+
+
+async def test_a_lost_connection_is_left_to_discord_py(world: World) -> None:
+    await world.move(world.guild.a)
+    client = world.guild.voice_client
+    client.connected = False  # discord.py keeps guild.voice_client while it reconnects
+    await world.follow.reconcile()
+    world.now += RECONCILE_S
+    await world.follow.reconcile()
+    assert client.log == [] and world.guild.a.connects == 1
+    client.connected = True
+    states = len(world.service.states)
+    await world.follow.reconcile()
+    await world.follow.reconcile()
+    assert world.bot_in == "General" and world.service.states[states:] == [in_call(77)]  # said once
+
+
+async def test_a_connection_that_stays_lost_is_replaced(world: World) -> None:
+    await world.move(world.guild.a)
+    client = world.guild.voice_client
+    client.connected = False
+    await world.follow.reconcile()
+    world.now += RECONNECT_S
+    await world.follow.reconcile()
+    assert client.log == ["disconnect"] and world.bot_in == "General" and world.guild.a.connects == 2
+
+
+async def test_the_owner_moves_on_while_the_connection_is_lost(world: World) -> None:
+    await world.move(world.guild.a)
+    world.guild.voice_client.connected = False
+    await world.move(world.guild.b)
+    assert world.bot_in == "Games"
 
 
 # ------------------------------------------------------------- /join and /leave

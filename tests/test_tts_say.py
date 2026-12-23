@@ -21,7 +21,8 @@ from core.features._registry import FeatureContext  # noqa: E402
 from core.history import ChatHistory  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
 from core.tts import MissingTTSKeyError, TTSError, TTSRateLimited  # noqa: E402
-from discord_bot.bot import SERVICE_DOWN, NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
+from discord_bot.messages import SERVICE_DOWN  # noqa: E402
 from discord_bot.command_log import REPLY_KEY  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.features import tts_attach as bot_side  # noqa: E402

@@ -92,7 +92,7 @@ def test_a_plain_tuple_is_a_guarded_route() -> None:
 
 async def test_bot_features_and_loops(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("discord")
-    from discord_bot.bot import NeuroBot
+    from discord_bot.client import NeuroBot
     from discord_bot.features._registry import setup_features
 
     seen: list[Any] = []
@@ -160,7 +160,7 @@ async def test_every_registered_feature_loads(tmp_path: Any, capsys: pytest.Capt
     pytest.importorskip("discord")
     from core.features._registry import FEATURES
     from core.history import ChatHistory
-    from discord_bot.bot import NeuroBot
+    from discord_bot.client import NeuroBot
     from discord_bot.config import DiscordConfig
     from discord_bot.features._registry import FEATURE_MODULES, setup_features
 

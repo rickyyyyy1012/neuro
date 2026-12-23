@@ -18,7 +18,7 @@ from core.features.reminders import TEXT_MAX_CHARS, ReminderError, ReminderStore
 
 discord = pytest.importorskip("discord")
 
-from discord_bot.bot import NeuroBot  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.features import reminders as feature  # noqa: E402
 
