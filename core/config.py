@@ -541,11 +541,29 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
     )
 
 
-def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH) -> None:
+def write_toml(path: Path, data: dict[str, Any]) -> None:
+    """Replace the file in one step.
+
+    The service may read it at any moment, and an empty one would be a config without the user's ids.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with tmp.open("wb") as f:
+            tomli_w.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH, *, base: AppConfig | None = None) -> None:
     """Persist configuration to a TOML file using tomli-w.
 
     Reads any existing TOML file first and merges known sections so unknown
     sections and keys are preserved instead of overwritten.
+
+    ``base`` is the config that ``config`` was edited from: then only what differs is written, and what the desktop app
+    has saved meanwhile stays. If nothing differs, neither does the file.
     """
     config_path = Path(path)
     existing: dict[str, object] = {}
@@ -554,6 +572,14 @@ def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH) -> No
             existing = tomllib.load(f)
 
     updated = config.to_dict()
+    if base is not None and existing:
+        old = base.to_dict()
+        updated = {
+            section: changed for section, values in updated.items()
+            if (changed := {key: value for key, value in values.items() if value != old[section][key]})
+        }
+        if not updated:
+            return
     for section, values in updated.items():
         current_section = existing.get(section)
         if isinstance(current_section, dict):
@@ -563,12 +589,4 @@ def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH) -> No
         else:
             existing[section] = dict(values)
 
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    # Not in place: the service may read the file at any moment, and an empty one would be a config without the user's ids.
-    tmp = config_path.with_name(config_path.name + ".tmp")
-    try:
-        with tmp.open("wb") as f:
-            tomli_w.dump(existing, f)
-        os.replace(tmp, config_path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    write_toml(config_path, existing)

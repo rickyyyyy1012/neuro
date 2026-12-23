@@ -11,7 +11,6 @@ import tomllib
 from typing import Any
 import uuid
 
-import tomli_w
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -24,7 +23,7 @@ from textual.widgets import Input, RichLog, Static
 from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 from core.clipboard import get_clipboard, set_clipboard
-from core.config import DEFAULT_CONFIG_PATH, AppConfig
+from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config, write_toml
 from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
 from core.persona import roleplay_block
@@ -84,9 +83,7 @@ def persist_ui_theme(path: Path, theme_name: str) -> None:
     ui = dict(ui) if isinstance(ui, dict) else {}
     ui["theme"] = theme_name
     data["ui"] = ui
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as f:
-        tomli_w.dump(data, f)
+    write_toml(path, data)
 
 
 class TranscriptLog(RichLog):
@@ -540,9 +537,18 @@ class ChatApp(App[None]):
         if self.is_streaming or isinstance(self.screen, (SettingsScreen, HistoryScreen)):
             return
         self.push_screen(
-            SettingsScreen(config=self.config, config_path=self.config_path),
+            SettingsScreen(config=self._saved_config(), config_path=self.config_path),
             self._apply_settings,
         )
+
+    def _saved_config(self) -> AppConfig:
+        """config.toml as it is now: the desktop app may have changed it since we loaded it. Our own copy if it cannot be used."""
+        try:
+            if self.config_path.stat().st_size:
+                return load_config(self.config_path)
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):  # missing, not TOML, or a value of the wrong kind
+            pass
+        return self.config
 
     # ----------------------------------------------------------- service mode
 

@@ -11,7 +11,7 @@ from textual.widgets import Button, Input, Select, Static
 
 from core.config import AppConfig, load_config, save_config
 from providers.fake import FakeProvider
-from ui.chat import ChatApp
+from ui.chat import ChatApp, persist_ui_theme
 from ui.settings import (
     KEYRING_SERVICE,
     KEYRING_USERNAME,
@@ -149,6 +149,92 @@ def test_fish_voice_id_read_per_call_not_cached() -> None:
     assert "reference_id" not in tts._body("x")  # noqa: SLF001
     cfg.tts.voice_id = "v1"
     assert tts._body("x")["reference_id"] == "v1"  # noqa: SLF001
+
+
+def _edit(path: Path, *changes: tuple[str, str]) -> None:
+    """What the desktop app saves while the terminal is open."""
+    text = path.read_text(encoding="utf-8")
+    for old, new in changes:
+        assert old in text
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+
+
+async def test_f1_keeps_what_was_saved_elsewhere(tmp_path: Path) -> None:
+    """The terminal has loaded config.toml when it started. The desktop app may have changed it since then."""
+    cfg_path = tmp_path / "config.toml"
+    _write_seed_config(cfg_path)
+    app = ChatApp(provider=FakeProvider(chunk_delay_seconds=0.0), config=load_config(cfg_path), config_path=cfg_path)
+
+    with patch("ui.chat.requests_today", return_value=0), patch("keyring.get_password", return_value=None):
+        async with app.run_test(size=(100, 40)) as pilot:
+            _edit(cfg_path, ("retrieval_top_k = 5", "retrieval_top_k = 9"), ("[custom]", "[quota]\nreserve_for_user = 50\n\n[custom]"))
+            await pilot.press("f1")
+            await pilot.pause()
+            assert app.screen.query_one("#retrieval-top-k-input", Input).value == "9"  # what is in the file now
+            _edit(cfg_path, ("summarize_every_n_turns = 15", "summarize_every_n_turns = 40"))  # and while F1 is open
+            app.screen.query_one("#model-name-input", Input).value = "gemini-custom-test"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert not isinstance(app.screen, SettingsScreen)
+            assert app.config.memory.retrieval_top_k == 9 and app.config.quota.reserve_for_user == 50
+
+    saved = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved["model"]["default"] == "gemini-custom-test"
+    assert saved["memory"]["retrieval_top_k"] == 9 and saved["memory"]["summarize_every_n_turns"] == 40
+    assert saved["quota"] == {"reserve_for_user": 50} and saved["custom"] == {"keep_me": "preserved"}
+    assert "idle" not in saved and "tts" not in saved  # nothing that was not there, and not changed
+
+
+async def test_f1_without_a_change_leaves_the_file_as_it_is(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.toml"
+    _write_seed_config(cfg_path)
+    _edit(cfg_path, ("[custom]", "# my own comment\n[custom]"))
+    before = cfg_path.read_bytes()
+    app = ChatApp(provider=FakeProvider(chunk_delay_seconds=0.0), config=load_config(cfg_path), config_path=cfg_path)
+    with patch("ui.chat.requests_today", return_value=0), patch("keyring.get_password", return_value=None):
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.press("f1")
+            await pilot.pause()
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert not isinstance(app.screen, SettingsScreen)
+    assert cfg_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("broken", ["", "[model\n", "[memory]\nretrieval_top_k = 'many'\n", None])
+async def test_f1_opens_with_the_terminals_own_settings_if_the_file_cannot_be_used(tmp_path: Path, broken: str | None) -> None:
+    cfg_path = tmp_path / "config.toml"
+    _write_seed_config(cfg_path)
+    app = ChatApp(provider=FakeProvider(chunk_delay_seconds=0.0), config=load_config(cfg_path), config_path=cfg_path)
+    with patch("ui.chat.requests_today", return_value=0), patch("keyring.get_password", return_value=None):
+        async with app.run_test(size=(100, 40)) as pilot:
+            cfg_path.unlink()
+            if broken is not None:
+                cfg_path.write_text(broken, encoding="utf-8")
+            await pilot.press("f1")
+            await pilot.pause()
+            assert app.screen.query_one("#model-name-input", Input).value == "gemini-3.5-flash-lite"
+            if broken == "[model\n":  # nothing can be put into it, and that is said instead of ending the terminal
+                await pilot.press("ctrl+s")
+                await pilot.pause()
+                assert "config.toml" in str(app.screen.query_one("#settings-error", Static).render())
+                assert cfg_path.read_text(encoding="utf-8") == broken
+
+
+def test_the_theme_key_replaces_the_file_in_one_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg_path = tmp_path / "config.toml"
+    _write_seed_config(cfg_path)
+    before = cfg_path.read_bytes()
+
+    def fail(*_: object) -> None:
+        assert cfg_path.read_bytes() == before  # what the service would read now
+        raise OSError("disk full")
+
+    monkeypatch.setattr("core.config.tomli_w.dump", fail)
+    with pytest.raises(OSError):
+        persist_ui_theme(cfg_path, "mono")
+    assert cfg_path.read_bytes() == before and [file.name for file in tmp_path.iterdir()] == ["config.toml"]
 
 
 async def test_settings_api_key_is_masked_and_blank_does_not_overwrite(tmp_path: Path) -> None:
