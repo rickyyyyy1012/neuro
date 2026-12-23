@@ -20,6 +20,16 @@ export function seededRandom(seed) { // mulberry32: the same cloud on every visi
   };
 }
 
+export function pointInBall(random) { // in the unit ball: {at, r}
+  const height = 2 * random() - 1;
+  const angle = 2 * Math.PI * random();
+  const r = random() ** (1 / 3);
+  const flat = Math.sqrt(1 - height * height) * r;
+  return { at: [flat * Math.cos(angle), flat * Math.sin(angle), height * r], r };
+}
+
+export const ambientAlpha = (r) => 0.16 * (1 - 0.85 * r); // 0.16 in the middle, nearly nothing at the rim
+
 // ------------------------------------------------------------------ words
 
 export const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
@@ -51,10 +61,12 @@ export function lastLearned(data) { // the newest fact, or the last nightly pass
 }
 
 export function statLine(data, now = new Date()) {
-  const { facts_total: facts, people, topics } = data.stats;
-  const parts = [plural(facts, "memory", "memories"), plural(people, "person", "people"), plural(topics, "topic", "topics")];
-  const last = formatWhen(lastLearned(data), now);
-  if (last) parts.push(`last learned ${last}`);
+  const { facts_total: facts, people, topics, relations } = data.stats;
+  const parts = [plural(facts, "memory", "memories")];
+  if (people > 1) parts.push(`${people} people`);
+  parts.push(plural(topics, "topic", "topics"));
+  if (relations > 0) parts.push(plural(relations, "relation", "relations"));
+  parts.push(`last learned ${formatWhen(lastLearned(data), now) || "never"}`);
   return parts.join(" · ");
 }
 
@@ -64,6 +76,25 @@ export function matches(node, query, name = "") { // every word has to be in the
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const text = [node.content, ...(node.topics || []), name].join("\n").toLowerCase();
   return words.every((word) => text.includes(word));
+}
+
+// The one that Enter opens: the words as they were typed count most, then the importance, then the last use.
+export function bestMatch(nodes, query, nameOf = () => "") {
+  const phrase = query.trim().toLowerCase();
+  if (!phrase) return null;
+  const rank = (node) => {
+    const content = node.content.toLowerCase();
+    const exact = content.startsWith(phrase) ? 2 : content.includes(phrase) ? 1 : 0;
+    return [exact, node.importance, Date.parse(node.last_retrieved || node.created || "") || 0];
+  };
+  let best = null;
+  for (const node of nodes) {
+    if (!matches(node, phrase, nameOf(node))) continue;
+    const found = { id: node.id, rank: rank(node) };
+    const differs = best ? found.rank.findIndex((value, i) => value !== best.rank[i]) : 0;
+    if (!best || (differs >= 0 && found.rank[differs] > best.rank[differs])) best = found;
+  }
+  return best && best.id;
 }
 
 // What changed since the last answer. `known` is null before the first one: then nothing is new, it was just not loaded.

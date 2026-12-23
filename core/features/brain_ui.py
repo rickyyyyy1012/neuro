@@ -453,7 +453,8 @@ class BrainUI:
             "generated_at": now.isoformat(),
             "stats": {
                 **self._fact_stats(memory.facts, now), **self._activity_stats(now), "people": len(people),
-                "topics": len({topic.casefold() for fact in memory.facts for topic in fact.topics}),
+                "topics": len({topic.casefold() for node in nodes for topic in node["topics"]}),  # "Tea" and "tea" are one
+                "relations": sum(edge["type"] == "relation" for edge in edges),
             },
             "people": people,
             "nodes": nodes,

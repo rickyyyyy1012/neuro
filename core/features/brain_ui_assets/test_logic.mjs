@@ -41,9 +41,10 @@ test("related memories come once, relations first", () => {
 test("words", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   const at = new Date(2026, 11, 23, 3, 0).toISOString();
-  const stats = { facts_total: 81, people: 1, topics: 12, consolidation_last: at };
-  assert.equal(logic.statLine({ nodes: [], stats }, now), "81 memories · 1 person · 12 topics · last learned 03:00");
-  assert.equal(logic.statLine({ nodes: [], stats: { facts_total: 0, people: 0, topics: 0, consolidation_last: null } }), "0 memories · 0 people · 0 topics");
+  const line = (stats) => logic.statLine({ nodes: [], stats: { consolidation_last: at, ...stats } }, now);
+  assert.equal(line({ facts_total: 81, people: 5, topics: 12, relations: 7 }), "81 memories · 5 people · 12 topics · 7 relations · last learned 03:00");
+  assert.equal(line({ facts_total: 1, people: 1, topics: 1, relations: 0 }), "1 memory · 1 topic · last learned 03:00");
+  assert.equal(line({ facts_total: 0, people: 0, topics: 0, relations: 0, consolidation_last: null }), "0 memories · 0 topics · last learned never");
   assert.equal(logic.formatWhen(new Date(2026, 10, 2, 9, 5).toISOString(), now), "2 Nov, 09:05");
   assert.equal(logic.formatWhen("nonsense"), "");
   assert.equal(logic.displayName("123456789", "123456789"), "guest …6789");
@@ -65,4 +66,28 @@ test("the last consolidation", () => {
   const events = [{ type: "diary", ts: "2026-12-23T10:00:00Z" }, { type: "consolidation", ts: "2026-12-22T03:00:00Z" }];
   assert.equal(logic.lastConsolidation(events), Date.parse("2026-12-22T03:00:00Z"));
   assert.equal(logic.lastConsolidation([]), 0);
+});
+
+test("ambient points fill a ball and fade towards its rim", () => {
+  const random = logic.seededRandom(3);
+  const radii = Array.from({ length: 4000 }, () => {
+    const { at, r } = logic.pointInBall(random);
+    assert.ok(r <= 1 && Math.abs(Math.hypot(...at) - r) < 1e-9);
+    return r;
+  });
+  const inner = radii.filter((r) => r < 0.5).length / radii.length;
+  assert.ok(Math.abs(inner - 0.125) < 0.03); // an eighth of the volume
+  assert.equal(logic.ambientAlpha(0), 0.16);
+  assert.ok(Math.abs(logic.ambientAlpha(1) - 0.024) < 1e-9);
+});
+
+test("Enter opens the best match", () => {
+  const nodes = [
+    node("words", { content: "Tea, very strong", importance: 5 }), node("low"), node("high", { importance: 3 }),
+    node("fresh", { importance: 3, last_retrieved: "2026-12-23T10:00:00Z" }), node("other", { content: "Has a cat", topics: [], importance: 5 }),
+  ];
+  assert.equal(logic.bestMatch(nodes, " Strong tea "), "fresh");
+  assert.equal(logic.bestMatch(nodes, "sam cat", () => "Sam"), "other");
+  assert.equal(logic.bestMatch(nodes, "coffee"), null);
+  assert.equal(logic.bestMatch(nodes, "  "), null);
 });
