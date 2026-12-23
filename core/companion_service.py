@@ -1043,7 +1043,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         tts = FishTTS(config)
         context = FeatureContext(
             config, model, history, memory, embed=memory.embed, memory_dir=memory_dir,
-            logs_dir=Path(config.paths.logs_dir), quota=quota, tts=tts,
+            logs_dir=Path(config.paths.logs_dir), quota=quota, tts=tts, config_path=Path(args.config).resolve(),
         )
         features = load_features(context)
         brain.tools = ToolBox(context)
