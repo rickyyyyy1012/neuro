@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>neuro</title>
+<title>Neuro's memory</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/brain/assets/app.css">
 <link rel="modulepreload" href="/brain/assets/cloud.js">
@@ -13,79 +13,82 @@
 <script type="module" src="/brain/assets/app.js"></script>
 </head>
 <body data-tab="mind">
-<canvas id="cloud" aria-label="Neuro's memories as a cloud of points. The Memories tab has the same as a list."></canvas>
+<canvas id="cloud" tabindex="0" aria-label="Neuro's memories as a map. Arrow keys turn it, plus and minus zoom, 0 resets it. The Memories tab has the same as a list."></canvas>
 <div id="labels" aria-hidden="true"></div>
-<div id="tint" aria-hidden="true"></div>
 
-<div id="hud">
+<aside id="side" aria-label="Overview">
   <header>
-    <div class="brand">
-      <h1>neuro</h1>
-      <p id="stats">loading…</p>
-      <ul id="people" aria-label="People" hidden></ul>
-      <p id="notice" role="status" hidden></p>
-    </div>
-    <ul class="pills" aria-label="Status">
-      <li id="online" data-state="waiting"><span class="dot"></span><span id="online-text">connecting</span></li>
-      <li id="requests" title="Gemini requests since the daily reset">– requests</li>
-      <li id="mood">mood
-        <svg viewBox="0 0 12 12" aria-hidden="true">
-          <circle cx="6" cy="6" r="2.5" fill="none" stroke="currentColor" stroke-width="5" pathLength="100" stroke-dasharray="0 100" transform="rotate(90 6 6)" id="mood-fill"></circle>
-          <circle cx="6" cy="6" r="5.5" fill="none" stroke="currentColor" stroke-width="1"></circle>
-        </svg>
-      </li>
-    </ul>
+    <h1>Neuro</h1>
+    <p id="online" data-state="waiting"><span class="dot"></span><span id="online-text">connecting</span></p>
   </header>
+  <nav aria-label="Views">
+    <button type="button" data-tab="mind" aria-current="page">Mind</button>
+    <button type="button" data-tab="memories">Memories</button>
+    <button type="button" data-tab="learnings">Learnings</button>
+    <button type="button" data-tab="activity">Activity</button>
+  </nav>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search memories" aria-label="Search memories" autocomplete="off" spellcheck="false">
+    <span id="found" role="status"></span>
+  </div>
+  <p id="notice" role="status" hidden></p>
+  <section id="topics" aria-labelledby="topics-title">
+    <h2 id="topics-title">Topics</h2>
+    <ul id="groups"></ul>
+  </section>
+  <dl id="vitals">
+    <dt>Memories</dt><dd id="stats">–</dd>
+    <dt>Last learned</dt><dd id="learned">–</dd>
+    <dt>Requests today</dt><dd id="requests">–</dd>
+    <dt>Energy</dt><dd id="energy"></dd>
+    <dt>Mischief</dt><dd id="mischief"></dd>
+  </dl>
+</aside>
 
-  <p id="empty" hidden>No memories yet — chat with Neuro and facts will appear here.</p>
+<p id="empty" hidden>No memories yet. Chat with Neuro, and what she learns appears here.</p>
 
-  <main id="panel" hidden>
-    <section id="memories" aria-label="Memories" hidden>
-      <ul id="memory-list" class="rows"></ul>
-      <p id="memory-none" class="quiet" hidden></p>
-    </section>
-    <section id="learnings" aria-label="Learnings" hidden>
-      <h2>Notes to self</h2><ul id="notes" class="plain"></ul>
-      <h2>Relationships</h2><dl id="relationships"></dl>
-      <h2>Curiosity</h2><dl id="curiosity"></dl>
-      <h2>Consolidation history</h2><ul id="consolidations" class="plain timed"></ul>
-    </section>
-    <section id="activity" aria-label="Activity" hidden>
-      <h2>Recent</h2><ul id="events" class="plain timed"></ul>
-      <h2>Diary</h2><ul id="diary" class="plain timed"></ul>
-    </section>
-  </main>
+<main id="panel" hidden>
+  <section id="memories" aria-label="Memories" hidden>
+    <h1>Memories</h1>
+    <ul id="memory-list" class="rows"></ul>
+    <p id="memory-none" class="quiet" hidden></p>
+  </section>
+  <section id="learnings" aria-label="Learnings" hidden>
+    <h1>Learnings</h1>
+    <h2>Notes to self</h2><ul id="notes" class="plain"></ul>
+    <h2>Relationships</h2><dl id="relationships"></dl>
+    <h2>Curious about</h2><dl id="curiosity"></dl>
+    <h2>Nightly tidy-ups</h2><ul id="consolidations" class="plain timed"></ul>
+  </section>
+  <section id="activity" aria-label="Activity" hidden>
+    <h1>Activity</h1>
+    <h2>Recent</h2><ul id="events" class="plain timed"></ul>
+    <h2>Diary</h2><ul id="diary" class="plain timed"></ul>
+  </section>
+</main>
 
-  <footer>
-    <div id="timeline" hidden>
-      <span aria-hidden="true">oldest</span>
-      <input id="time" type="range" min="0" max="100" step="1" value="100" aria-label="Show memories up to" aria-valuetext="everything">
-      <span id="time-text" aria-hidden="true">everything</span>
-    </div>
-    <div class="search">
-      <input id="search" type="search" placeholder="search memories…" aria-label="Search memories" autocomplete="off" spellcheck="false">
-      <span id="found" role="status"></span>
-    </div>
-    <p id="tips">drag to orbit · scroll to zoom · click a node</p>
-    <nav aria-label="Views">
-      <button type="button" data-tab="mind" aria-current="page">Mind</button>
-      <button type="button" data-tab="memories">Memories</button>
-      <button type="button" data-tab="learnings">Learnings</button>
-      <button type="button" data-tab="activity">Activity</button>
-    </nav>
-    <div class="toggles">
-      <button type="button" id="toggle-labels" aria-pressed="false">labels</button>
-      <button type="button" id="toggle-bloom" aria-pressed="false">bloom</button>
-      <button type="button" id="toggle-focus" aria-pressed="false">focus</button>
-    </div>
-  </footer>
+<div id="tools">
+  <p id="tips">Drag to turn · right-drag to move · scroll to zoom · pull a memory to rearrange</p>
+  <div id="timeline" hidden>
+    <label for="time">Up to</label>
+    <input id="time" type="range" min="0" max="100" step="1" value="100" aria-valuetext="now">
+    <span id="time-text" aria-hidden="true">now</span>
+  </div>
+  <div class="buttons" role="group" aria-label="View">
+    <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+    <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+    <button type="button" id="reset" title="Back to the start, with every memory in its place">Reset</button>
+    <button type="button" id="toggle-labels" aria-pressed="true">Labels</button>
+    <button type="button" id="toggle-bloom" aria-pressed="false">Glow</button>
+    <button type="button" id="toggle-focus" aria-pressed="false" title="Hide everything but the map">Full view</button>
+  </div>
 </div>
 
-<p id="hint" aria-hidden="true">Esc to leave focus</p>
-<div id="tooltip" hidden><span class="dot"></span><span id="tooltip-text"></span></div>
+<p id="hint" aria-hidden="true">Press Esc to bring the panels back</p>
+<div id="tooltip" hidden><span id="tooltip-text"></span><span id="tooltip-facts"></span></div>
 
 <aside id="drawer" aria-label="Memory" tabindex="-1" inert>
-  <div class="drawer-top"><span class="eyebrow">Memory</span><button type="button" id="close">close</button></div>
+  <div class="drawer-top"><span id="detail-group"></span><button type="button" id="close">Close</button></div>
   <p id="detail-content"></p>
   <dl id="detail-fields"></dl>
   <ul id="detail-topics" class="chips" aria-label="Topics"></ul>
@@ -100,7 +103,7 @@
       <button type="button" id="confirm-yes" aria-describedby="confirm-text">Forget it</button>
       <button type="button" id="confirm-no" aria-describedby="confirm-text">Keep it</button>
     </div>
-    <p id="actions-note" class="quiet">Owner only: changes what Neuro remembers.</p>
+    <p id="actions-note" class="quiet">This changes what Neuro remembers.</p>
   </div>
   <h2 id="detail-related-title">Related</h2>
   <ul id="detail-related" class="rows"></ul>

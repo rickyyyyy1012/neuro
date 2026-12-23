@@ -37,6 +37,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   real call, 2026-12-23).
 - **25:** maintenance. The voice is played while it is made; `bot.py` split; persona, mood and unprompted messages tuned after the real chats; the owner's
   summary is kept up to date again; the voice reconnect fixed; short docs.
+- **26:** the brain page redesigned: groups instead of glowing points, names on the map, turning, moving and pulling, a sidebar. The focus on
+  one person and the decorative points went away.
 
 There were no phases 12b, 18 and 19 in the documents.
 

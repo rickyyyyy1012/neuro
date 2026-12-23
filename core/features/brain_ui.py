@@ -61,8 +61,9 @@ COMMON_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-stor
 PAGE_HEADERS = {**COMMON_HEADERS, "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer"}
 
 DATA_VERSION = 1
-OWNER_COLOR = "#7FD4FF"
-GUEST_COLORS = ("#B7A8FF", "#8FE3C0", "#FFD08A", "#FF9D8A")
+# Checked for colour blindness next to each other on the page's background; the page also writes the names next to the groups.
+GROUP_COLORS = ("#338CED", "#E76624", "#00A888", "#D28E05", "#E24D8B", "#9887EF")
+OTHER_GROUP, OTHER_COLOR = "other", "#8A919E"
 MAX_FACT_NODES = 600
 RETRIEVED_DAYS = 30
 BOOST = 0.5
@@ -289,28 +290,40 @@ def person_name(speaker_id: str, owner_name: str) -> str:
     return owner_name if speaker_id == OWNER else speaker_id
 
 
-def speaker_colors(guests: Sequence[str]) -> dict[str, str]:
-    """By order of appearance, so nobody changes colour when somebody new comes along. The fifth guest repeats the first."""
-    return {OWNER: OWNER_COLOR, **{guest: GUEST_COLORS[n % len(GUEST_COLORS)] for n, guest in enumerate(guests)}}
-
-
 def build_people(memory: Memory, owner_name: str) -> list[dict[str, Any]]:
     """Everybody with facts, the owner first."""
     counts = Counter(fact.speaker_id for fact in memory.facts)
-    colors = speaker_colors(memory.guests)
     return [
         {
             "speaker_id": speaker, "name": person_name(speaker, owner_name), "is_owner": speaker == OWNER,
-            "fact_count": counts[speaker], "color": colors[speaker],
+            "fact_count": counts[speaker],
         }
         for speaker in (OWNER, *memory.guests) if counts[speaker]
     ]
 
 
+def group_name(fact: Fact) -> str:
+    """What a fact is about, in one word: the category from the nightly pass, else its first topic."""
+    return next((name for name in (fact.category, *fact.topics) if name and name != PINNED), "") or OTHER_GROUP
+
+
+def build_groups(facts: Sequence[Fact]) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    """The groups that are shown, and the name of each fact's. In the order of their oldest fact, so that a group keeps
+    its colour and place when others come. Those that would need more colours than there are, are "other"."""
+    names = {fact.id: group_name(fact) for fact in facts}
+    order = [name for name in dict.fromkeys(names[key] for key in sorted(names)) if name != OTHER_GROUP]
+    colors = dict(zip(order, GROUP_COLORS))
+    names = {key: name if name in colors else OTHER_GROUP for key, name in names.items()}
+    counts = Counter(names.values())
+    colors[OTHER_GROUP] = OTHER_COLOR
+    return [{"name": name, "color": color, "count": counts[name]} for name, color in colors.items() if counts[name]], names
+
+
 def build_edges(
-    facts: Sequence[Fact], relations: Iterable[tuple[int, int, str]], positions: dict[int, brain_layout.Position]
+    facts: Sequence[Fact], relations: Iterable[tuple[int, int, str]], positions: dict[int, brain_layout.Position],
+    groups: dict[int, str],
 ) -> list[dict[str, Any]]:
-    """The relations, then the close pairs that have none, up to ``EDGES_PER_NODE`` for each fact on average."""
+    """The relations, then the close pairs of one group that have none, up to ``EDGES_PER_NODE`` for each fact on average."""
     edges: list[dict[str, Any]] = []
     joined: set[tuple[int, int]] = set()
     for src, dst, relation in dict.fromkeys(relations):
@@ -318,7 +331,7 @@ def build_edges(
             edges.append({"from": f"mem:{src}", "to": f"mem:{dst}", "type": "relation", "label": relation, "weight": 1.0})
             joined.add((min(src, dst), max(src, dst)))
     for pair in brain_layout.neighbours(((fact.id, fact.speaker_id) for fact in facts), positions):
-        if pair not in joined:
+        if pair not in joined and groups[pair[0]] == groups[pair[1]] != OTHER_GROUP:
             edges.append({
                 "from": f"mem:{pair[0]}", "to": f"mem:{pair[1]}", "type": "neighbour",
                 "weight": brain_layout.NEIGHBOUR_WEIGHT,
@@ -333,31 +346,35 @@ class Layout:
         self._key: object = None
         self._positions: dict[int, brain_layout.Position] = {}
 
-    def of(self, shown: Sequence[Fact], memory: Memory) -> dict[int, brain_layout.Position]:
+    def of(self, shown: Sequence[Fact], memory: Memory, groups: dict[int, int]) -> dict[int, brain_layout.Position]:
         facts = [(fact.id, fact.speaker_id) for fact in shown]
         speakers = {speaker for _, speaker in facts}
         guests = [guest for guest in memory.guests if guest in speakers]
-        key = (facts, guests, set(memory.embeddings))  # the vector of a fact never changes
+        key = (facts, guests, set(memory.embeddings), groups)  # the vector of a fact never changes
         if key != self._key:
-            self._key, self._positions = key, brain_layout.lay_out(facts, memory.embeddings, guests)
+            self._key, self._positions = key, brain_layout.lay_out(facts, memory.embeddings, guests, groups)
         return self._positions
 
 
 def build_graph(
     memory: Memory, limit: int = MAX_FACT_NODES, layout: Layout | None = None
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The nodes, the edges and the groups."""
     shown = shown_facts(memory.facts, limit)
-    positions = (layout or Layout()).of(shown, memory)
+    groups, names = build_groups(shown)
+    slots = {group["name"]: n for n, group in enumerate(groups) if group["name"] != OTHER_GROUP}
+    places = {key: slots[name] for key, name in names.items() if name in slots}
+    positions = (layout or Layout()).of(shown, memory, places)
     nodes = [
         {
             "id": fact.node_id, "type": "fact", "label": _shorten(fact.content, LABEL_CHARS), "content": fact.content,
             "speaker_id": fact.speaker_id, "importance": fact.importance, "retrieve_count": fact.retrieve_count,
             "last_retrieved": _iso(fact.last_retrieved), "created": _iso(fact.created), "updated_at": _iso(fact.updated),
-            "topics": list(fact.topics), "category": fact.category, "pos": list(positions[fact.id]),
+            "topics": list(fact.topics), "category": fact.category, "group": names[fact.id], "pos": list(positions[fact.id]),
         }
         for fact in shown
     ]
-    return nodes, build_edges(shown, memory.relations, positions)
+    return nodes, build_edges(shown, memory.relations, positions, names), groups
 
 
 # ---------------------------------------------------------------- what happened
@@ -533,7 +550,7 @@ class BrainUI:
         now = self.ctx.clock()
         owner_name = self.ctx.config.discord.owner_name
         memory = read_memory(self.memory_dir / "vectors.db")
-        nodes, edges = build_graph(memory, layout=self._layout)
+        nodes, edges, groups = build_graph(memory, layout=self._layout)
         people = build_people(memory, owner_name)
         passes = read_consolidation_log(Path(self.ctx.logs_dir) / "consolidation.log")
         self._read_changed_diary()
@@ -557,6 +574,7 @@ class BrainUI:
             "people": people,
             "nodes": nodes,
             "edges": edges,
+            "groups": groups,
             "mood": {"energy": round(feeling.energy, 4), "mischief": round(feeling.mischief, 4)},
             "recent_events": build_events(memory.facts, {node["id"] for node in nodes}, passes, written, now),
             "notes_to_self": self.learned.notes(),

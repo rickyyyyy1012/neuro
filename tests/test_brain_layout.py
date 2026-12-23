@@ -27,6 +27,28 @@ def test_everybody_stays_in_their_lobe_and_nothing_is_random(embeddings: dict[in
         assert max(map(abs, positions[entry_id])) <= 1
 
 
+def test_one_person_has_the_whole_space_and_groups_have_places_of_their_own() -> None:
+    facts = [(n, "owner") for n in range(1, 25)]
+    groups = {n: n % 3 for n, _ in facts if n < 22}  # the last three have none
+    embeddings = vectors()
+    positions = layout.lay_out(facts, embeddings, [], groups)
+    assert positions == layout.lay_out(facts[::-1], embeddings, [], groups)
+    at = {n: np.array(place) for n, place in positions.items()}
+    middles = [np.mean([at[n] for n in groups if groups[n] == group], axis=0) for group in range(3)]
+    for n, group in groups.items():
+        assert int(np.argmin([np.linalg.norm(at[n] - middle) for middle in middles])) == group
+    assert all(np.linalg.norm(place) <= layout.WHOLE_RADIUS + 1e-3 for place in at.values())
+    assert max(np.linalg.norm(place) for place in at.values()) > 2 * layout.LOBE_RADIUS
+    assert layout.lay_out(facts, embeddings, [], {1: 99})  # more groups than directions: they share
+
+
+def test_a_new_group_does_not_move_the_others() -> None:
+    facts, places = [(n, "owner") for n in range(1, 13)], {n: n % 2 for n in range(1, 13)}
+    before = layout.lay_out(facts, {}, [], places)
+    after = layout.lay_out([*facts, (13, "owner")], {}, [], {**places, 13: 2})
+    assert max(np.linalg.norm(np.subtract(after[n], before[n])) for n, _ in facts) < 0.15
+
+
 def test_anchors() -> None:
     assert layout.anchors([]) == {"owner": (0.25, 0.0, 0.0)}
     for count in (1, 2, 3, 7):
@@ -51,8 +73,8 @@ def test_similar_facts_are_close() -> None:
 
 def test_an_axis_does_not_depend_on_the_sign_of_the_solver() -> None:
     data = np.array(list(vectors().values()))
-    found = layout.principal_offsets(data)
-    assert found is not None and np.allclose(found, layout.principal_offsets(data[::-1])[::-1])
+    found = layout.principal_offsets(data, 1.0)
+    assert found is not None and np.allclose(found, layout.principal_offsets(data[::-1], 1.0)[::-1])
 
 
 def test_neighbours_are_close_and_of_one_speaker() -> None:

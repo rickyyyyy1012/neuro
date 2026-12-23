@@ -1,6 +1,5 @@
 // The parts of the page that need neither a browser nor three.js. Tests: node --test test_logic.mjs
 
-export const OWNER_COLOR = "#7FD4FF";
 const DAY_MS = 86400000;
 
 export const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -9,26 +8,6 @@ export function hexToRgb(hex) { // 0..1 each; anything else is white
   const found = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || "");
   return found ? found.slice(1).map((part) => parseInt(part, 16) / 255) : [1, 1, 1];
 }
-
-export function seededRandom(seed) { // mulberry32: the same cloud on every visit
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-export function pointInBall(random) { // in the unit ball: {at, r}
-  const height = 2 * random() - 1;
-  const angle = 2 * Math.PI * random();
-  const r = random() ** (1 / 3);
-  const flat = Math.sqrt(1 - height * height) * r;
-  return { at: [flat * Math.cos(angle), flat * Math.sin(angle), height * r], r };
-}
-
-export const ambientAlpha = (r) => 0.16 * (1 - 0.85 * r); // 0.16 in the middle, nearly nothing at the rim
 
 // ------------------------------------------------------------------ words
 
@@ -60,21 +39,18 @@ export function lastLearned(data) { // the newest fact, or the last nightly pass
   return times.reduce((last, iso) => (last && Date.parse(last) >= Date.parse(iso) ? last : iso), null);
 }
 
-export function statLine(data, now = new Date()) {
-  const { facts_total: facts, people, topics, relations } = data.stats;
-  const parts = [plural(facts, "memory", "memories")];
+export function statLine({ facts_total: facts, people, relations }) {
+  const parts = [String(facts)];
+  if (relations > 0) parts.push(plural(relations, "link", "links"));
   if (people > 1) parts.push(`${people} people`);
-  parts.push(plural(topics, "topic", "topics"));
-  if (relations > 0) parts.push(plural(relations, "relation", "relations"));
-  parts.push(`last learned ${formatWhen(lastLearned(data), now) || "never"}`);
   return parts.join(" · ");
 }
 
 // ------------------------------------------------------------------ memories
 
-export function matches(node, query, name = "") { // every word has to be in the text, a topic or the speaker's name
+export function matches(node, query, name = "") { // every word has to be in the text, a topic, the group or the speaker's name
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const text = [node.content, ...(node.topics || []), name].join("\n").toLowerCase();
+  const text = [node.content, ...(node.topics || []), node.group || "", name].join("\n").toLowerCase();
   return words.every((word) => text.includes(word));
 }
 
@@ -111,20 +87,12 @@ export function diffNodes(known, nodes) {
   return changes;
 }
 
-export function lastConsolidation(events) { // in ms; 0 = never
-  return events.filter((event) => event.type === "consolidation")
-    .reduce((last, event) => Math.max(last, Date.parse(event.ts) || 0), 0);
-}
-
 export function usedRecently(node, now = Date.now()) {
   const age = now - Date.parse(node.last_retrieved || "");
   return age < DAY_MS; // false for NaN
 }
 
-export function litSize(node) { // 1.2 to 2.5 for an importance of 1 to 5, and larger once it was of use
-  const base = 1.2 + (clamp(node.importance, 1, 5) - 1) * (1.3 / 4);
-  return node.retrieve_count > 0 ? base * 1.6 : base;
-}
+export const discSize = (node) => 9 + (clamp(node.importance, 1, 5) - 1) * 3.25; // the diameter: 9 to 22 pixels
 
 export function related(nodeId, edges, nodes) { // [{node, how}], relations first, each node once
   const found = new Map();
@@ -188,16 +156,16 @@ export function lobeView(points) { // where to look, and from how far, to see al
     return (Math.min(...values) + Math.max(...values)) / 2;
   });
   const radius = Math.max(...points.map((point) => Math.hypot(...point.map((value, axis) => value - middle[axis]))));
-  return { x: middle[0], y: middle[1], z: middle[2], distance: clamp(0.75 + 1.3 * radius, 0.85, 1.7) };
+  return { x: middle[0], y: middle[1], z: middle[2], distance: clamp(0.7 + 1.5 * radius, 0.85, 1.7) };
 }
 
 // What the next Esc undoes: one layer, the topmost first. A close-up from the search is one with its drawer.
-export function topLayer({ confirming, zoomed, drawer, focus, person, query, timeline }) {
+export function topLayer({ confirming, zoomed, drawer, focus, group, query, timeline }) {
   if (confirming) return "confirming";
   if (zoomed) return "zoomed";
   if (drawer) return "drawer";
   if (focus) return "focus";
-  if (person) return "person";
+  if (group) return "group";
   if (query) return "query";
   return timeline ? "timeline" : null;
 }

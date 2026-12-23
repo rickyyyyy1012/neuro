@@ -133,6 +133,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Brain page
 
+- A dot is a memory, its size the importance and its colour the group: the category from the nightly pass, else the first topic. The first six
+  groups (by their oldest memory) have colours that were checked for colour blindness, the rest is "other". Each has a fixed place, so a
+  new one does not move the others. What the user drags stays there until Reset or a reload; it is not saved.
 - `/brain`, opened from the tray ("Open Brain"). Data: `BrainUI.snapshot` in `core/features/brain_ui.py`; positions: `brain_layout.py`
   (deterministic); page: `brain_ui_assets/`, with its pure helpers in `logic.mjs`, tested by `test_logic.mjs` (run by pytest if Node is installed).
 - It can pin, boost and forget a fact, with an undo of 12 seconds and no unpin. Forgetting hides the fact only; the messages it came from
