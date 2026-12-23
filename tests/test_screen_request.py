@@ -37,6 +37,11 @@ ASKS = [
     "I'm stuck, look at my screen",
     "don't be shy, look at my screen",
     "what do you think about what's on my screen",
+    "what's on my screen?",
+    'can you check the screen',
+    'explain the error on my other monitor',
+    'look at the top left corner of the screen',
+    'what am i doing right now',
 ]
 DOES_NOT_ASK = [
     'my screen is dirty',
@@ -62,6 +67,19 @@ DOES_NOT_ASK = [
     'watch out',
     'what is on your mind',
     'what should i watch',
+    'check out the new monitor I bought',
+    'explain how this desktop app works',
+    'we should watch a movie on the screen',
+    'what am i doing here',
+    'check out the monitor I bought',
+    'look at this new monitor',
+    'look at my new monitor',
+    'check out my monitor stand',
+    'describe how the display works',
+    'how do i take a screenshot',
+    'we should see a movie on the big screen',
+    'did you see a movie on the screen',
+    'what am i doing right now with my life',
 ]
 
 

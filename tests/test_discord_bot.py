@@ -464,14 +464,17 @@ RESPONSES = {
 }
 
 
+OWNER = types.SimpleNamespace(id=OWNER_ID, display_name="Ric")
+
+
 async def _import(wanted: str) -> tuple[FakeChannel, list[str]]:
-    bridge, channel, _ = _bridge(FakeService(RESPONSES))
+    bridge, channel, _ = _bridge(FakeService(RESPONSES), owner_user_id=OWNER_ID)
     answers: list[str] = []
 
     async def respond(text: str) -> None:
         answers.append(text)
 
-    await bridge.import_chat(wanted, "Ric", channel, respond)
+    await bridge.import_chat(OWNER, wanted, channel, respond)
     return channel, answers
 
 
@@ -492,7 +495,7 @@ async def test_import_unknown_or_empty_chat_creates_no_thread() -> None:
 
 
 async def test_import_stops_when_discord_refuses() -> None:
-    bridge, channel, _ = _bridge(FakeService(RESPONSES))
+    bridge, channel, _ = _bridge(FakeService(RESPONSES), owner_user_id=OWNER_ID)
     thread = FakeChannel(1)
     thread.fail_after = 1
 
@@ -504,7 +507,7 @@ async def test_import_stops_when_discord_refuses() -> None:
     async def respond(_text: str) -> None:
         pass
 
-    await bridge.import_chat("2026-12-20-1210", "Ric", channel, respond)
+    await bridge.import_chat(OWNER, "2026-12-20-1210", channel, respond)
     assert thread.sent == ["**Ric:** hello"]  # no footer claiming a finished import
 
 
@@ -538,8 +541,27 @@ class FakeInteraction:
         self.log.append(("followup", text))
 
 
+@pytest.mark.parametrize(("owner", "user", "refusal"), [
+    (OWNER_ID, OWNER_ID + 1, "Only my owner can see the saved chats."),
+    (0, OWNER_ID, "Saved chats are locked until `owner_user_id` is set under [discord] in config.toml."),
+    (0, 0, "Saved chats are locked until `owner_user_id` is set under [discord] in config.toml."),
+])
+async def test_only_the_owner_gets_at_the_saved_chats(owner: int, user: int, refusal: str) -> None:
+    service = FakeService(RESPONSES)
+    bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID, owner_user_id=owner), service)  # type: ignore[arg-type]
+    bot.bridge.roleplays.add(1000, chat_id="2026-12-20-1210", title="Secret", scenario_preview="")
+    commands: dict[str, Any] = {c.name: c for c in bot.tree.get_commands()}
+    rp_list = next(c for c in commands["rp"].commands if c.name == "list")
+    for command, args in ((commands["chats"], ()), (commands["import"], ("Companion",)), (rp_list, ())):
+        interaction = FakeInteraction()
+        interaction.user = types.SimpleNamespace(id=user, display_name="Sam")
+        await command.callback(interaction, *args)
+        assert interaction.log == [("defer", True), ("followup", refusal)]
+        assert interaction.channel.threads == [] and interaction.channel.sent == []
+
+
 async def test_registered_commands_answer_in_the_chat_channel_only() -> None:
-    bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), FakeService(RESPONSES))  # type: ignore[arg-type]
+    bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID, owner_user_id=OWNER_ID), FakeService(RESPONSES))  # type: ignore[arg-type]
     commands = {c.name: c for c in bot.tree.get_commands()}
     assert set(commands) == {"import", "chats", "status", "join", "leave", "vmute", "vcstatus", "screenshot",
                              "watch", "rp", "autovoice"}

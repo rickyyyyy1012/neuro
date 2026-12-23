@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 import logging
 from typing import Any
 
@@ -26,6 +27,7 @@ class RoleplayThreads:
     config: DiscordConfig
     service: Any
     roleplays: ThreadRegistry
+    _refuses_chats: Callable[[Any, Any], Awaitable[bool]]
 
     async def rp_start(self, user: Any, channel: Any, scenario: str, title: str | None, respond: Any) -> None:
         """``/rp start``: a new thread of ``channel`` with a roleplay chat of its own. Owner only."""
@@ -66,6 +68,11 @@ class RoleplayThreads:
             await respond(f"Roleplay: {roleplay['title']} (chat {roleplay['chat_id']})")
         else:
             await respond("This thread isn't a roleplay." if is_thread(channel) else "Not in roleplay.")
+
+    async def rp_list(self, user: Any, respond: Any) -> None:
+        """``/rp list``: titles and chat ids, private like those of ``/chats``. Owner only."""
+        if not await self._refuses_chats(user, respond):
+            await respond(await self.rp_list_text())
 
     async def rp_list_text(self) -> str:
         lines = [f"<#{thread_id}> — {rp['title']} (chat {rp['chat_id']})" for thread_id, rp in self.roleplays.newest_first()]

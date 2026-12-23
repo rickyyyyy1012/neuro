@@ -78,7 +78,7 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
             yield OptionList(id="history-list")
             yield Static("", id="history-empty")
             yield Input(id="history-rename", placeholder="New title — Enter to save, Esc to cancel")
-            yield Static("", id="history-status")
+            yield Static("", id="history-status", markup=False)  # shows a chat's title
             yield Static(HELP_TEXT, id="history-help")
 
     def on_mount(self) -> None:

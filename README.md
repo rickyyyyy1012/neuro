@@ -117,7 +117,7 @@ This makes the folder `neuro`, normally in `C:\Users\<you>`. Run all the command
 First the packages for the terminal chat and the tray icon:
 
 ```powershell
-python -m pip install textual tomli-w pyperclip tzdata aiohttp pystray pillow google-genai keyring sqlite-vec
+python -m pip install -e ".[gemini,memory]"
 ```
 
 Then the service. This makes a Python environment of its own in `service\.venv` and downloads the model for her memory (about 90 MB):
@@ -156,8 +156,9 @@ When you close it, it says that the Discord bot is not set up. That is right for
 
 You make a bot of your own on Discord. Neuro logs in as that bot.
 
-> **Use a server with only you and the bot in it.** Everyone who can write in her channel can use up your Gemini requests, and can
-> post any of your saved chats there with `/import`. Her answers to commands, your diary included, are visible to the whole channel.
+> **Use a server with only you and the bot in it.** Everyone who can write in her channel can use up your Gemini requests. What
+> you ask for with a command is visible to the whole channel, such as your diary, the list of your chats, or a chat that you replay with
+> `/import`.
 
 1. **Install the bot's part.** It has a Python environment of its own as well:
 
@@ -318,10 +319,10 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
 | **Roleplay** | |
 | `/rp start <scenario> [title]` \* | starts a roleplay in a new thread |
 | `/rp rename <title>` \*, `/rp end` \* | in its thread: renames or ends it |
-| `/rp status`, `/rp list` | which roleplay this is; all that are running |
+| `/rp status`, `/rp list` \* | which roleplay this is; all that are running |
 | **Chats** | |
-| `/chats` | the 15 newest chats with their ids |
-| `/import <chat>` | replays a saved chat into a new public thread |
+| `/chats` \* | the 15 newest chats with their ids |
+| `/import <chat>` \* | replays a saved chat into a new public thread |
 
 </details>
 
@@ -368,7 +369,7 @@ This is what leaves your PC:
 | It goes to | What | When |
 |---|---|---|
 | Google (Gemini) | your message and picture, the last 12 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, each reaction to one of hers, and when she speaks up by herself |
-| Google (Gemini) | a picture of your main monitor | when you seem to ask for it, or while `/watch` is on |
+| Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
 | Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, the diary, the daily brief, the nightly tidying, `/doc ask` and `/search` |
 | Fish Audio | the text that she speaks | in calls and with `/say` |
 | LangSearch | the words she searches for | web search |
@@ -380,9 +381,10 @@ Good to know:
   [Gemini API terms](https://aistudio.google.com/docs/terms) say not to send personal, sensitive or confidential things that way. In the EEA,
   Switzerland and the UK the stricter rules for paid use apply to the free tier too, but if you let other people there use your Neuro,
   the terms ask for a paid plan.
-- **She is quick to look at your screen.** On Discord, a sentence of yours like "check out the new monitor I bought" is enough to send a
-  screenshot to Google. With `screen_trigger_phrases = []` under `[discord]` she looks only on `/screenshot` and `/watch`. Screenshots are
-  never saved or posted, but her answer is posted in the channel.
+- **Asking her to look at your screen sends a picture of it to Google.** On Discord, plain words are enough, such as "what's on my
+  screen?", "look at my screen" or "take a screenshot". Only mentioning a screen is not meant to count, but she goes by the wording and can
+  get it wrong. With `screen_trigger_phrases = []` under `[discord]` she looks only on `/screenshot` and `/watch`. Screenshots are never
+  saved or posted, but her answer is posted in the channel.
 - **Forgetting only hides a memory,** and the chat that it came from stays. To clear your PC, see
   [Backups, updates and starting over](#backups-updates-and-starting-over). What is on Discord you delete there.
 
@@ -441,7 +443,7 @@ The reason is usually in `logs\service.log` or `logs\discord_bot.log`.
 | `ModuleNotFoundError` when `neuro.cmd` starts | run the first command of step 3 again. It has to be the same `python` that `neuro.cmd` uses: the first one on your PATH |
 | `No Gemini key ... yet` | step 4 of the setup |
 | `Companion error: GeminiError` | the key is wrong, or there is no internet connection. Do step 4 of the setup again, then restart Neuro |
-| `memory needs fastembed` | her service is not running; do not install anything. Press Ctrl+Q and look in `logs\service.log`. If it says `No module named`, run the second command of step 3 again |
+| `memory needs fastembed` (only on Python 3.15) | her service is not running; do not install anything. Press Ctrl+Q and look in `logs\service.log`. If it says `No module named`, run the second command of step 3 again |
 | `Rate limited by Gemini` | wait a minute. If it stays, you have used up the day: see [Free limits](#free-limits) |
 | `cannot listen on port 8765` in `service.log` | something else uses that port. Pick another number for `port` under `[service]` |
 | `TOMLDecodeError ... (at line ...)` | that line of `config.toml` has a typo or is in the file twice. If it is line 1, column 1: save the file as **UTF-8**, not as **UTF-8 with BOM**. `git checkout -- config.toml` brings back the original, without your changes |
@@ -475,9 +477,6 @@ Run the tests from the project folder:
 python -m pip install pytest pytest-asyncio discord.py numpy
 python -m pytest
 ```
-
-On Python 3.12 two tests in `tests/test_discord_voice.py` fail, because they wait for less time than its clock can measure. They pass on
-Python 3.15.
 
 To try something without keys, start the service with a fake brain, then the terminal chat (`python -m app`) in a second window:
 

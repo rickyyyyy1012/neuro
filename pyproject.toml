@@ -37,6 +37,9 @@ memory = [
     "fastembed>=0.7.0; python_version < '3.15'",
 ]
 
+[tool.setuptools]
+packages = []  # nothing is installed but the dependencies: Neuro runs from this folder
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

@@ -158,7 +158,7 @@ async def _reply(bridge: Bridge, reply_id: str, speak: Any = True, **extra: Any)
     event = {"type": "reply", "id": reply_id, "reply": "hi", "display": "all", "input_source": "discord",
              "speak": speak, **extra}
     await bridge.on_event(event)
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)  # more than one step of Python 3.12's clock on Windows (15.6 ms)
 
 
 # ------------------------------------------------------------ joining

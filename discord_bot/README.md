@@ -27,16 +27,10 @@ and voice live in the companion service, which must be running first.
    - **Reset Token**, then copy the token. Discord shows it once.
    - Under **Privileged Gateway Intents**, turn on **Message Content Intent**.
 
-3. **Store the token** in the Windows credential store. Replace `PASTE` with it:
+3. **Store the token** in the Windows credential store. Run this and paste the token at the prompt; nothing shows while you do:
 
    ```powershell
-   python -c "import keyring; keyring.set_password('discord','token','PASTE')"
-   ```
-
-   The command stays in your PowerShell history. To avoid that, run this and paste at the prompt:
-
-   ```powershell
-   python -c "import getpass, keyring; keyring.set_password('discord','token',getpass.getpass('Token: '))"
+   service\.venv\Scripts\python -m keyring set discord token
    ```
 
    A `DISCORD_TOKEN` environment variable works too and wins over the stored token. Never put the
@@ -72,7 +66,9 @@ and voice live in the companion service, which must be running first.
 
 - talks to your companion, which uses your Gemini quota. What Neuro remembers is kept per person: guests do not get
   your facts, and you do not get theirs. They do share the recent messages of the channel they write in
-- can use `/import` on any of your saved chats
+- can move Neuro in and out of calls and mute her, with `/join`, `/leave` and `/vmute`
+
+They cannot list or open your saved chats, but they can read what you post in the channel yourself with `/chats` or `/import`.
 
 ## Channels
 
@@ -90,7 +86,7 @@ and voice live in the companion service, which must be running first.
 `/rp start scenario:"a noir detective and a talking cat in 1940s London"` opens a public thread with a chat of its own,
 where Neuro plays along. Your channels stay as they are. Without a `title` the model makes one (one Gemini request).
 
-- Everyone who can write in the thread can play. Only you (`owner_user_id`) can start, rename or end a roleplay.
+- Everyone who can write in the thread can play. Only you (`owner_user_id`) can start, list, rename or end a roleplay.
 - What Neuro remembers about you is not used in a roleplay, and nothing from it is remembered. It does not change the
   mood either. The messages are saved as a normal chat: `/chats` lists it.
 - Step out of the scene with `(OOC)`.
@@ -102,7 +98,7 @@ where Neuro plays along. Your channels stay as they are. Without a `title` the m
 Limits:
 
 - Speech in a call goes to `voice_chat_id`, never to a thread. Replies in a thread are spoken if the bot is in a call.
-- Reactions, `/screenshot` and `/watch` do not work in a thread.
+- Reactions, `/screenshot` and `/watch` do not work in a thread. Asking for a screenshot in words does (see Screenshots).
 - If you open the roleplay in the terminal (F4), Neuro plays along there too, but those messages are mirrored to the main
   channel, not to the thread.
 - Neuro can still say something by itself in the main channel while you play in a thread.
@@ -323,12 +319,12 @@ They work in every mapped channel. All of `/rp` except `list` also works elsewhe
 Neuro remembers them: a command and its answer are written into the channel's chat, except `/personality`, and except in a roleplay.
 `[discord] record_commands = false` turns that off, `record_commands_in_roleplay = true` includes roleplays.
 
-- `/chats` lists recent chats with their ids.
+- `/chats` (owner only) lists recent chats with their ids.
 - `/diary today` reads Neuro's diary entry of today, and has it written if there is none yet; `/diary list` and
   `/diary show <2026-12-23>` are for older ones (owner only). The entry is posted in the channel, where everyone can read it.
 - `/doc ask <question>` answers from the stored documents, `/doc list` lists them. `/doc add <file>` (.txt or .md, up to
   `[doc_rag] max_file_mb`) and `/doc remove <name>` are owner only. Everyone in the channel can ask about every document.
-- `/import <chat_id>` replays a chat into a new public thread of the current channel, oldest first. It takes an id or a
+- `/import <chat_id>` (owner only) replays a chat into a new public thread of the current channel, oldest first. It takes an id or a
   title. Discord limits how fast bots post, so long chats take a while. Messages you write in the
   thread are not sent to the companion.
 - `/mood` shows Neuro's energy and mischief. It costs no request.
@@ -345,8 +341,8 @@ Neuro remembers them: a command and its answer are written into the channel's ch
   the server's privacy settings. `[reminders] dm_option = false` removes the option. `/reminders` lists yours and
   `/unremind <id>` cancels one.
 - `/search <query>` looks something up on the web and shows the sources (owner only while `[search] owner_only = true`). It needs a
-  LangSearch key: `python -c "import getpass, keyring; keyring.set_password('langsearch','api_key',getpass.getpass('Key: '))"`.
-- `/rp start <scenario> [title]` starts a roleplay in a new thread, `/rp list` lists the running ones. In the thread:
+  LangSearch key: `service\.venv\Scripts\python -m keyring set langsearch api_key`.
+- `/rp start <scenario> [title]` starts a roleplay in a new thread, `/rp list` lists the running ones (both owner only). In the thread:
   `/rp status`, `/rp rename <new_title>` and `/rp end`. See Roleplay.
 - `/say <text>` posts the text in Neuro's voice as an MP3 file (owner only), up to `[tts_say] max_chars` characters (800).
   Emoji are left out of the speech. It uses Fish Audio, not Gemini, and works without a voice call.
@@ -369,7 +365,7 @@ Neuro remembers them: a command and its answer are written into the channel's ch
 | `cannot open channel ... from [discord] channels` | the same, for a channel in `channels` |
 | `could not capture the screen` | `ModuleNotFoundError`: install `discord_bot/requirements.txt` again. Otherwise the PC may be locked |
 | `slash commands not registered` | check `guild_id`, and invite again with `applications.commands` |
-| `companion service not reachable` | start `python -m core.companion_service` first |
+| `companion service not reachable` | start `service\.venv\Scripts\python -m core.companion_service` first |
 | none, but the bot lights up green in the call and you hear nothing | wrong discord.py/davey pair: start the bot with `discord_bot\.venv\Scripts\python`, and install only the pinned versions |
 | `not listening in calls: ...` | the log line says what is missing, usually `owner_user_id` or a package |
 | `stopped listening` | `/leave`, then `/join` |

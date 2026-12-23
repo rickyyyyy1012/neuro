@@ -202,8 +202,9 @@ class ChatApp(App[None]):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="header"):
-            yield Static(id="brand")
-            yield Static(id="chat-title")
+            # markup=False wherever the text is not ours: "[/b]" in a chat's title is a MarkupError otherwise
+            yield Static(id="brand", markup=False)
+            yield Static(id="chat-title", markup=False)
             yield Static(id="header-fill")
             yield Static(id="theme-status")
         yield TranscriptLog(id="chat-pane", wrap=True, markup=False, highlight=False, min_width=20)
@@ -213,7 +214,7 @@ class ChatApp(App[None]):
             yield Static(self.icons.user_marker, id="prompt-marker")
             yield PasteInput(placeholder="Message neuro-chat…", id="chat-input")
         with Horizontal(id="status-bar"):
-            yield Static(id="model-status")
+            yield Static(id="model-status", markup=False)
             yield Static(self.icons.separator, classes="sep")
             yield Static(self._format_memory_status(), id="memory-status")
             yield Static(self.icons.separator, classes="sep")
@@ -506,7 +507,7 @@ class ChatApp(App[None]):
         try:
             persist_ui_theme(self.config_path, name)
         except OSError as exc:
-            self.notify(f"Theme not saved: {exc}", severity="warning", timeout=3)
+            self.notify(f"Theme not saved: {exc}", severity="warning", timeout=3, markup=False)
         self.notify(f"Theme: {name}", timeout=1.5)
 
     def action_open_history(self) -> None:
@@ -684,7 +685,7 @@ class ChatApp(App[None]):
             if self.history.exists(self.chat_id):
                 self._show_chat(self.history.load_messages(self.chat_id))
         except (OSError, ValueError) as exc:
-            self.notify(f"Could not reload chat: {exc}", severity="warning", timeout=3)
+            self.notify(f"Could not reload chat: {exc}", severity="warning", timeout=3, markup=False)
 
     async def action_quit(self) -> None:
         """Ctrl+Q: leave the companion service (it is only disconnected from, never stopped) and quit."""
@@ -722,7 +723,7 @@ class ChatApp(App[None]):
                 self.history.set_last_chat_id(self.chat_id)
             self.history.append(self.chat_id, role, content)
         except OSError as exc:
-            self.notify(f"History not saved: {exc}", severity="warning", timeout=3)
+            self.notify(f"History not saved: {exc}", severity="warning", timeout=3, markup=False)
         self._refresh_chat_title()
 
     def _show_chat(self, messages: list[dict[str, str]]) -> None:
@@ -867,6 +868,6 @@ class ChatApp(App[None]):
                 self.memory.preload()
             except Exception as exc:  # noqa: BLE001
                 self.call_from_thread(
-                    self.notify, f"Memory preload failed: {exc}", severity="error", timeout=4
+                    self.notify, f"Memory preload failed: {exc}", severity="error", timeout=4, markup=False
                 )
 
