@@ -1,0 +1,47 @@
+# History
+
+One short entry per phase, oldest first. The details are in git (`git log`, `git show`, and the old `HANDOFF.md`, `PLAN.md` and
+`FEATURE_MATRIX.md` at commit `7c8dbab`). How things work now is in `HANDOFF.md`.
+
+## Phases
+
+- **Start (2026-12-20):** the terminal chat with a streaming Gemini provider, telemetry, memory (recent, summary, vectors) and settings. The
+  UI was then rebuilt from scratch, with three themes, and got the chat history and the quota day in Pacific time.
+- **1-4, companion orb (2026-12-20):** the brain (one JSON call per turn), mood, quota guard, Fish TTS, a local service, and an Electron window
+  with eyes. Then proactive messages. Only the backend is left.
+- **5, unified chat:** the terminal chats through the service, and every reply goes to all clients. **6, local STT:** a sidecar for the
+  PC's microphone (removed).
+- **6.5, persona:** dry wit; vocal cues limited in code.
+- **7a, always-on service and Discord text bot (2026-12-22):** `orb_server.py` became `companion_service.py`. **7a.5:** who wrote a message, and
+  what it replies to. **7a.6:** emoji reactions both ways.
+- **7b, voice send:** the bot speaks in calls. It got its own Python 3.12 venv because of davey.
+- **8a, channels, speakers, screenshots:** a chat per channel, owner and guests, `/screenshot`.
+- **8b, voice receive:** the bot listens, with its own decryption and local Whisper.
+- **One-click launcher:** `neuro.cmd`.
+- **9:** memory per speaker, `/watch`, the tray.
+- **10:** orb and local STT removed; Discord is the main interface. The activity signal became the last message instead of the mouse.
+- **11:** daily backups. Then the typing indicator.
+- **12a:** Neuro knows the time and how long ago she last answered.
+- **13:** roleplay in Discord threads (`/rp`).
+- **14:** hosted mode for Linux, and `fastembed` instead of torch.
+- **15:** the service in its own Python 3.12 venv: 579 MB -> 233 MB of RAM, first reply after 4 s instead of 19 s.
+- **16:** the bot follows the owner into calls.
+- **17 (merged 2026-12-23):** plug-in registries; reminders, diary, `/search`, `/doc`, the brain page, self-learning (nightly pass, guest
+  summaries, curiosity), tones, roleplay characters with voices.
+- **20:** `/search` through LangSearch; tones removed.
+- **21:** slash commands and their answers are written into the chat history.
+- **22a, 22b:** the brain page as a 3D cloud of memories (three.js, vendored), then its polish.
+- **23:** voice notes, `/say`, daily brief, `/mood`, `/note`, private reminders, brain page v2 (actions, bloom, timeline), and tools that
+  Neuro uses by herself.
+- **24:** the fallback model on 5xx, messages wait instead of getting "busy", and interrupting Neuro in a call (confirmed by the user in a
+  real call, 2026-12-23).
+
+There were no phases 12b, 18 and 19 in the documents.
+
+## Removed, and why
+
+- **Orb** (Electron window, F6, sound effects, `emotion` and `sfx` in the brain's JSON), Phase 10: Discord took over, and the build got lighter.
+- **STT sidecar** (the PC's microphone), Phase 10: speech comes from Discord calls.
+- **Tones** (a voice per mood, `[tts.voices]`), Phase 20: back to one voice for Neuro; the reason was not written down.
+- **Google Search grounding**, Phase 20: replaced by LangSearch and one ordinary model call; the reason was not written down.
+- **vis-network** (the first brain page), Phase 22a: replaced by the 3D cloud.
