@@ -41,6 +41,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   one person and the decorative points went away.
 - **27:** `/personality`: the persona became the `default` personality, and others can be added.
 - **28:** near the daily limit of the default model the fallback answers; requests are counted per model, as Google does.
+- **29 (its spec says 23):** the desktop app (Tauri 2, React) with chat, brain, memory, settings, status and a tray icon, and the endpoints for it:
+  `/settings`, `/keys`, `/memory/list`, `/history/new`, more in `/status`.
 
 There were no phases 12b, 18 and 19 in the documents.
 

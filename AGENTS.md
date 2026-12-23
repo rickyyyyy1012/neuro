@@ -19,6 +19,7 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 | `providers/` | the model behind `LLMProvider`: Gemini, and a fake one |
 | `ui/`, `app.py` | the terminal chat |
 | `launcher.py`, `neuro_tray.pyw` | start everything, with the terminal or behind a tray icon |
+| `desktop/` | the desktop app, a client of the service that also starts everything: React in `src/`, Rust in `src-tauri/` |
 | `service/` | the service's own venv |
 | `scripts/` | manual checks: `service_check.py` (offline), `live_check.py` (spends one real request) |
 | `tests/` | pytest, offline |
@@ -48,6 +49,7 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 
 - Do not change the stack without approval: `textual`, `google-genai`, `aiohttp`, SQLite + `sqlite-vec`, `fastembed`
   (`all-MiniLM-L6-v2`, local), discord.py, TOML config (`tomllib`, `tomli-w`), `pytest`. Never add torch or `sentence-transformers`.
+  In `desktop/` only: Tauri 2, React, TypeScript, Vite, Vitest.
 - Three Python environments, on purpose: terminal, tray and tests on 3.15; the service on `service/.venv` (3.12); the bot on
   `discord_bot/.venv` (3.12). Do not merge them.
 - A new import that the service reaches goes into `service/requirements.txt`; one of the bot into `discord_bot/requirements.txt`. The bot never imports the embedding model, sqlite-vec or google-genai.

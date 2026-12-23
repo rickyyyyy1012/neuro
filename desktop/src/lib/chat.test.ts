@@ -1,0 +1,351 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  age, type ChatAction, type ChatState, dayLabel, entriesOf, findChat, initialState, plainReaction, problemText, reduce, shownChats, unansweredOf,
+} from "./chat";
+import type { ChatInfo, HistoryMessage, ReplyEvent, UserMessageEvent } from "./types";
+
+const NOW = Date.parse("2026-12-23T14:00:00Z");
+const A = "2026-12-23-1200";
+const B = "2026-12-23-1100";
+
+const chat = (chat_id: string, title: string, message_count = 2): ChatInfo => ({ chat_id, title, updated_at: "2026-12-23T12:00:00Z", message_count });
+const message = (role: "user" | "assistant", content: string, at = NOW, as?: string): HistoryMessage =>
+  ({ ts: new Date(at).toISOString(), role, content, ...(as && { as }) });
+const reply = (fields: Partial<ReplyEvent> = {}): ChatAction => ({
+  type: "event", at: NOW,
+  event: {
+    type: "reply", id: "r1", reply: "hello", mood: {}, source: "chat", input_source: "terminal", display: "terminal", speak: false,
+    request_id: null, chat_id: null, user_text: "hi", has_image: false, ...fields,
+  },
+});
+const fromDiscord = (fields: Partial<UserMessageEvent> = {}, at = NOW): ChatAction => ({
+  type: "event", at,
+  event: {
+    type: "user_message", text: "hi", source: "discord", chat_id: "Companion", request_id: "d1", has_image: false,
+    speaker: { id: "1", name: "Sam", is_owner: true }, ...fields,
+  },
+});
+const send = (requestId: string, text = requestId, chatId: string | null = A, at = NOW): ChatAction => ({ type: "send", requestId, chatId, text, at });
+const failure = (error: string, request_id?: string, merged?: string[]): ChatAction =>
+  ({ type: "event", at: NOW, event: { type: "error", error, request_id, merged } });
+const loaded = (messages: HistoryMessage[], askedAt = NOW, chatId = A): ChatAction => ({ type: "loaded", chatId, messages, askedAt });
+
+const run = (state: ChatState, ...actions: ChatAction[]) => actions.reduce(reduce, state);
+/** "Companion" is open and is the active chat; "Trip" is another one. */
+const start = (...actions: ChatAction[]) => run(
+  initialState(),
+  { type: "listed", chats: [chat(A, "Companion"), chat(B, "Trip")] },
+  { type: "status", activeChat: { chat_id: A, title: "Companion" } },
+  loaded([]),
+  ...actions,
+);
+/** What is shown of the open chat: "u" the user, "n" Neuro, with the chat's title if it is another one. */
+const shown = (state: ChatState) =>
+  entriesOf(state).map((entry) => `${entry.role === "user" ? "u" : "n"}: ${entry.text}${entry.chat ? ` @${entry.chat.title}` : ""}`);
+const waiting = (state: ChatState) => state.outgoing.map(({ requestId, state: now }) => `${requestId} ${now}`);
+
+describe("which chat is open", () => {
+  const chats = [chat("2026-12-23-1300", "New chat", 0), chat(A, "Companion"), chat(B, "Trip")];
+
+  it("is the newest one with a message, or the one from last time", () => {
+    expect(run(initialState(), { type: "listed", chats }).openId).toBe(A);
+    expect(run(initialState(B), { type: "listed", chats }).openId).toBe(B);
+  });
+
+  it("is the newest one if the last one was deleted, and a new one if there is none", () => {
+    expect(run(initialState("2020-01-01-0000"), { type: "listed", chats }).openId).toBe(A);
+    expect(run(initialState(B), { type: "listed", chats: [] })).toMatchObject({ openId: null, history: [] });
+    expect(start({ type: "open", chatId: B }, { type: "listed", chats: [chat(A, "Companion")] }).openId).toBe(A);
+  });
+
+  it("stays a new chat when the list comes", () => {
+    expect(start({ type: "open", chatId: null }, { type: "listed", chats }).openId).toBeNull();
+  });
+
+  it("lists by title, without chats that never got a message", () => {
+    const titles = (query?: string, openId: string | null = A) => shownChats({ chats, openId, outgoing: [] }, query).map(({ title }) => title);
+    expect(titles()).toEqual(["Companion", "Trip"]);
+    expect(titles(" tRi ")).toEqual(["Trip"]);
+    expect(titles("", chats[0].chat_id)).toEqual(["New chat", "Companion", "Trip"]);
+  });
+
+  it("lists an empty chat as long as a message waits in it, or failed", () => {
+    const state = start({ type: "listed", chats }, send("one", "one", chats[0].chat_id), failure("busy", "one"));
+    expect(shownChats(state).map(({ title }) => title)).toContain("New chat");
+    expect(shownChats(run(state, { type: "discard", requestId: "one" })).map(({ title }) => title)).not.toContain("New chat");
+  });
+
+  it("does not lose what failed in a chat that was deleted", () => {
+    const without: ChatAction = { type: "listed", chats: [chat(A, "Companion")] };
+    const sent = start(send("one", "one", B));
+    expect(unansweredOf(run(sent, failure("busy", "one"), without))).toMatchObject([{ text: "one", state: "failed" }]);
+    expect(unansweredOf(run(sent, without))).toEqual([]); // it may still be answered
+    expect(unansweredOf(run(sent, without, failure("busy", "one")))).toMatchObject([{ text: "one", state: "failed" }]);
+    expect(unansweredOf(run(sent, without, { type: "failed", requestId: "one", problem: "x" }))).toHaveLength(1);
+  });
+
+  it("shows a chat that was open before at once", () => {
+    const state = start(loaded([message("user", "a"), message("assistant", "b")]), { type: "open", chatId: B });
+    expect(state.history).toBeNull();
+    expect(shown(run(state, { type: "open", chatId: A }))).toEqual(["u: a", "n: b"]);
+  });
+
+  it("ignores the messages of a chat that is not open any more", () => {
+    expect(start({ type: "open", chatId: B }, loaded([message("user", "a")])).history).toBeNull();
+  });
+});
+
+describe("the chat of an event", () => {
+  const chats = [chat(A, "Trip"), chat(B, "Trip"), chat("2026-12-01-0900", A)];
+
+  it("goes by id, then by title, the newest first", () => {
+    const activeChat = { chat_id: null, title: "Companion" };
+    expect(findChat({ chats, activeChat }, A)).toEqual({ id: A, title: "Trip" });
+    expect(findChat({ chats, activeChat }, "Trip").id).toBe(A);
+    expect(findChat({ chats, activeChat }, "general")).toEqual({ id: null, title: "general" });
+  });
+
+  it("is the active chat without a name, also while that does not exist", () => {
+    expect(findChat({ chats, activeChat: { chat_id: B, title: "Trip" } }, null).id).toBe(B);
+    expect(findChat({ chats, activeChat: { chat_id: null, title: "Trip" } }, undefined).id).toBe(A);
+    expect(findChat({ chats: null, activeChat: null }, null).id).toBeNull();
+  });
+});
+
+describe("a message from here", () => {
+  it("waits for the answer with its id", () => {
+    const state = start(send("1", "hi"));
+    expect(unansweredOf(state)).toMatchObject([{ text: "hi", state: "waiting" }]);
+    expect(shown(state)).toEqual([]);
+    const done = run(state, reply({ request_id: "1", chat_id: A }));
+    expect(shown(done)).toEqual(["u: hi", "n: hello"]);
+    expect(done.outgoing).toEqual([]);
+  });
+
+  it("is answered together with those before it", () => {
+    const state = start(send("1"), send("2"), send("3"), reply({ request_id: "1", chat_id: A, user_text: "1", reply: "one" }));
+    expect(waiting(state)).toEqual(["2 waiting", "3 waiting"]);
+    const done = run(state, reply({ request_id: "3", merged: ["2"], chat_id: A, user_text: "2\n3", reply: "both" }));
+    expect(done.outgoing).toEqual([]);
+    expect(shown(done)).toEqual(["u: 1", "n: one", "u: 2\n3", "n: both"]);
+  });
+
+  it("stays with the reason if it failed, and is replaced by the next try", () => {
+    const state = start(send("1"), failure("busy", "1"));
+    expect(state.outgoing).toMatchObject([{ state: "failed", problem: problemText({ error: "busy" }) }]);
+    expect(shown(state)).toEqual([]);
+    expect(waiting(run(state, { ...send("2", "1"), retryOf: "1" } as ChatAction))).toEqual(["2 waiting"]);
+    expect(run(state, { type: "discard", requestId: "1" }).outgoing).toEqual([]);
+  });
+
+  it("becomes one message with those that failed together", () => {
+    const state = start(send("1"), send("2"), send("3"), failure("GeminiError", "2", ["1"]));
+    expect(state.outgoing).toMatchObject([{ requestId: "2", text: "1\n2", state: "failed" }, { requestId: "3", state: "waiting" }]);
+  });
+
+  it("is not touched by an error of someone else, or without an id", () => {
+    const state = start(send("1"));
+    expect(run(state, failure("busy", "x"), failure("invalid_json"))).toEqual(state);
+  });
+
+  it("does not land in the chat that was opened meanwhile", () => {
+    const state = start(send("1"), { type: "open", chatId: B }, loaded([], NOW, B));
+    expect(unansweredOf(state)).toEqual([]);
+    const done = run(state, reply({ request_id: "1", chat_id: A }));
+    expect(shown(done)).toEqual([]);
+    expect(done).toMatchObject({ outgoing: [], unread: [A] });
+    expect(run(done, { type: "open", chatId: A }).unread).toEqual([]);
+  });
+
+  it("is still there, waiting or failed, when its chat is opened again", () => {
+    const state = start(send("1"), { type: "open", chatId: B }, failure("busy", "1"));
+    expect(state.unread).toEqual([A]);
+    expect(unansweredOf(run(state, { type: "open", chatId: A }))).toMatchObject([{ requestId: "1", state: "failed" }]);
+  });
+});
+
+describe("the first message of a new chat", () => {
+  const draft = (...actions: ChatAction[]) => start({ type: "open", chatId: null }, send("1", "hi", null), ...actions);
+
+  it("moves into the chat that is made for it", () => {
+    const state = draft(send("2", "there", null), { type: "created", chatId: "new", title: "New chat", at: NOW });
+    expect(state).toMatchObject({ openId: "new", history: [] });
+    expect(state.chats?.map(({ chat_id }) => chat_id)).toEqual(["new", A, B]);
+    expect(unansweredOf(state)).toMatchObject([{ requestId: "1", chatId: "new" }, { requestId: "2", chatId: "new" }]);
+  });
+
+  it("does not take the user back if another chat was opened meanwhile", () => {
+    const state = draft({ type: "open", chatId: B }, { type: "created", chatId: "new", title: "New chat", at: NOW });
+    expect(state.openId).toBe(B);
+    expect(state.outgoing).toMatchObject([{ chatId: "new" }]);
+  });
+
+  it("can fail before there is a chat", () => {
+    const state = draft({ type: "failed", requestId: "1", problem: "no" });
+    expect(unansweredOf(state)).toMatchObject([{ state: "failed", problem: "no" }]);
+    expect(unansweredOf(run(state, { type: "open", chatId: A }, { type: "open", chatId: null }))).toHaveLength(1);
+  });
+});
+
+describe("a lost connection", () => {
+  const lost = start(send("1", "one"), send("2", "two"), { type: "disconnected" });
+
+  it("shows, but takes nothing away", () => {
+    expect(waiting(lost)).toEqual(["1 lost", "2 lost"]);
+    const idle = start();
+    expect(run(idle, { type: "disconnected" })).toBe(idle);
+  });
+
+  it("finds in the history what was answered, also as one turn", () => {
+    const state = run(lost, loaded([message("user", "one\ntwo", NOW + 3000), message("assistant", "ok", NOW + 3000)], NOW + 5000));
+    expect(state.outgoing).toEqual([]);
+    expect(shown(state)).toEqual(["u: one\ntwo", "n: ok"]);
+  });
+
+  it("keeps what was not, for another try", () => {
+    const old = message("user", "two", NOW - 60_000); // said before
+    const state = run(lost, loaded([old, message("user", "one", NOW + 3000), message("assistant", "ok", NOW + 3000)], NOW + 5000));
+    expect(state.outgoing).toMatchObject([{ requestId: "2", text: "two", state: "failed" }]);
+  });
+
+  it("waits with messages to other chats until those are loaded", () => {
+    const state = run(lost, { type: "open", chatId: B }, loaded([], NOW + 5000, B));
+    expect(waiting(state)).toEqual(["1 lost", "2 lost"]);
+  });
+
+  it("still takes an answer that comes late", () => {
+    const state = run(lost, loaded([], NOW + 5000), reply({ request_id: "2", merged: ["1"], chat_id: A, user_text: "one\ntwo" }));
+    expect(state.outgoing).toEqual([]);
+    expect(shown(state)).toEqual(["u: one\ntwo", "n: hello"]);
+  });
+});
+
+describe("history and events", () => {
+  const turn = [message("user", "hi", NOW - 20), message("assistant", "hello", NOW - 10)];
+
+  it("do not show a turn twice, whichever comes first", () => {
+    expect(shown(start(send("1", "hi"), reply({ request_id: "1", chat_id: A }), loaded(turn, NOW - 500)))).toEqual(["u: hi", "n: hello"]);
+    expect(shown(start(send("1", "hi"), loaded(turn, NOW - 500), reply({ request_id: "1", chat_id: A })))).toEqual(["u: hi", "n: hello"]);
+    expect(shown(start(loaded(turn, NOW - 500), reply({ input_source: "discord", chat_id: "Companion" })))).toEqual(["u: hi", "n: hello"]);
+  });
+
+  it("keep a turn that the history was read too early for", () => {
+    expect(shown(start(reply(), loaded([message("user", "old", NOW - 99_000)], NOW - 500)))).toEqual(["u: old", "u: hi", "n: hello"]);
+  });
+
+  it("keep the same words said again", () => {
+    const again = start(loaded(turn, NOW - 500), { ...reply(), at: NOW + 60_000 } as ChatAction);
+    expect(shown(again)).toEqual(["u: hi", "n: hello", "u: hi", "n: hello"]);
+    expect(shown(start(reply(), reply(), loaded(turn, NOW - 500)))).toEqual(["u: hi", "n: hello", "u: hi", "n: hello"]);
+  });
+
+  it("drop what the service never stored, such as a Discord message without an answer", () => {
+    expect(shown(start(fromDiscord({}, NOW - 5000), loaded([], NOW)))).toEqual([]);
+  });
+
+  it("know a message that is only an image", () => {
+    const state = start(fromDiscord({ text: "", has_image: true }), loaded([message("user", "[image]", NOW + 1000)], NOW + 2000));
+    expect(entriesOf(state)).toMatchObject([{ text: "", image: true, speaker: "Sam" }]);
+  });
+
+  it("keep the label of a message through any number of reloads", () => {
+    const messages = [message("user", "hi", NOW + 900), message("assistant", "hello", NOW + 900)];
+    const state = start(fromDiscord(), reply({ input_source: "discord", request_id: "d1", chat_id: "Companion" }), loaded(messages), loaded(messages));
+    expect(entriesOf(state)).toMatchObject([{ via: "Discord", speaker: "Sam", text: "hi" }, { text: "hello" }]);
+  });
+
+  it("load a roleplay again, because only the history says who speaks", () => {
+    expect(start(loaded([message("assistant", "The lamp.", NOW - 60_000, "Keeper")]), reply()).reloads).toBe(1);
+    expect(start(reply()).reloads).toBe(0);
+  });
+});
+
+describe("events from elsewhere", () => {
+  it("shows a Discord message once, with who wrote it and what it answers", () => {
+    const quoted = { message_id: "9", author_name: "Neuro", is_from_bot: true, content: `so \n ${"x".repeat(80)}` };
+    const state = start(
+      fromDiscord({ reply_to: quoted, has_image: true }), reply({ input_source: "discord", request_id: "d1", chat_id: "Companion", has_image: true }),
+    );
+    expect(entriesOf(state)).toMatchObject([
+      { role: "user", text: "hi", via: "Discord", speaker: "Sam", image: true, quote: { name: "Neuro", text: `so ${"x".repeat(57)}…` } },
+      { role: "assistant", text: "hello" },
+    ]);
+  });
+
+  it("shows what was said if only the answer was seen", () => {
+    expect(entriesOf(start(reply({ input_source: "discord-voice", request_id: "d1" })))).toMatchObject([{ via: "Discord voice", text: "hi" }, {}]);
+  });
+
+  it("does not name the person again for a reaction", () => {
+    const text = '[Sam reacted \u{1F602} to your message: "ha"]';
+    const [entry] = entriesOf(start(fromDiscord({ source: "discord-reaction", text })));
+    expect(entry).toMatchObject({ via: "Discord", text });
+    expect(entry.speaker).toBeUndefined();
+  });
+
+  it("shows turns of the terminal, screenshots, watches, briefs and what Neuro says by herself", () => {
+    const state = start(
+      reply(),
+      reply({ input_source: "screenshot", user_text: "", has_image: true }),
+      reply({ input_source: "terminal", user_text: "look", has_image: true }),
+      reply({ input_source: "watch", user_text: "(screen)", has_image: true }),
+      reply({ input_source: "brief", user_text: "", reply: "Today: rain." }),
+      reply({ type: "proactive", input_source: "proactive", request_id: undefined, chat_id: undefined, user_text: undefined, reply: "bored" }),
+    );
+    expect(entriesOf(state).map(({ role, via, text }) => [role[0], via, text])).toEqual([
+      ["u", undefined, "hi"], ["a", undefined, "hello"], ["u", "Screenshot", ""], ["a", undefined, "hello"], ["u", "Screenshot", "look"],
+      ["a", undefined, "hello"], ["u", "Watch", "(screen)"], ["a", undefined, "hello"], ["a", "Daily brief", "Today: rain."], ["a", undefined, "bored"],
+    ]);
+  });
+
+  it("names the chat if it is another one, until the open one is loaded again", () => {
+    const state = start(
+      { type: "open", chatId: B }, loaded([message("user", "a", NOW - 60_000)], NOW - 500, B),
+      fromDiscord(), reply({ input_source: "discord", request_id: "d1", chat_id: "Companion" }), reply({ chat_id: "general", user_text: "yo" }),
+    );
+    expect(shown(state)).toEqual(["u: a", "u: hi @Companion", "n: hello @Companion", "u: yo @general", "n: hello @general"]);
+    expect(entriesOf(state)[1].chat?.id).toBe(A);
+    expect(shown(run(state, loaded([message("user", "a", NOW - 60_000)], NOW - 500, B)))).toEqual(["u: a"]);
+    expect(shown(run(state, { type: "open", chatId: A }, { type: "open", chatId: B }))).toEqual(["u: a"]);
+  });
+
+  it("learns the name of a new chat from the next list", () => {
+    const state = start(reply({ chat_id: "2026-12-23-1500" }), reply({ chat_id: "general" }));
+    expect(shown(state)[0]).toBe("u: hi @2026-12-23-1500");
+    const chats = [chat("2026-12-23-1500", "Plans"), chat("2026-12-23-1501", "general"), chat(A, "Companion")];
+    const listed = run(state, { type: "listed", chats });
+    expect(entriesOf(listed).map((entry) => entry.chat)).toEqual([
+      { id: "2026-12-23-1500", title: "Plans" }, { id: "2026-12-23-1500", title: "Plans" },
+      { id: "2026-12-23-1501", title: "general" }, { id: "2026-12-23-1501", title: "general" },
+    ]);
+    expect(entriesOf(run(listed, { type: "listed", chats: [chat(A, "Companion")] }))[0].chat?.title).toBe("Plans");
+  });
+
+  it("sets everything apart from a chat that does not exist yet", () => {
+    expect(shown(start({ type: "open", chatId: null }, reply({ chat_id: null })))).toEqual(["u: hi @Companion", "n: hello @Companion"]);
+  });
+});
+
+describe("texts", () => {
+  it("explains an error", () => {
+    expect(problemText({ error: "GeminiError", detail: "invalid JSON" })).toBe("Neuro could not answer: invalid JSON");
+    expect(problemText({ error: "RuntimeError" })).toBe("Neuro could not answer: RuntimeError");
+  });
+
+  it("makes a sentence of a reaction only", () => {
+    expect(plainReaction('[Sam P reacted \u{1F602} to your message: "it "was"\nme"]')).toBe('Sam P reacted \u{1F602} to “it "was" me”');
+    expect(plainReaction("[laugh] hi")).toBe("[laugh] hi");
+  });
+
+  it("keeps ages short", () => {
+    const minute = 60_000;
+    const ages = [-1, 0.5, 5, 59, 60, 23.9 * 60, 24 * 60, 6.5 * 24 * 60, 9 * 24 * 60].map((n) => age(NOW - n * minute, NOW));
+    expect(ages).toEqual(["now", "now", "5 min", "59 min", "1 h", "23 h", "1 d", "6 d", "14 Dec"]);
+  });
+
+  it("names days", () => {
+    const [noon, day] = [new Date(2026, 11, 23, 12).getTime(), 86_400_000];
+    expect([0, 1, 2, 400].map((n) => dayLabel(noon - n * day, noon))).toEqual(["Today", "Yesterday", "Mon 21 Dec", "Tue, 18 Nov 2025"]);
+  });
+});

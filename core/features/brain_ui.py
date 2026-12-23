@@ -180,7 +180,26 @@ def _read_embeddings(conn: sqlite3.Connection, wanted: Iterable[int]) -> dict[in
         return {}
 
 
-def read_memory(path: Path) -> Memory:
+def read_facts(conn: sqlite3.Connection, *, forgotten: bool = False) -> list[Fact]:
+    """Every fact that still counts, or else those that were forgotten here and can be restored. Oldest id first."""
+    present = _columns(conn, "memory_entries")
+    if not present or (forgotten and "superseded_by" not in present):
+        return []
+    wanted = ", ".join(name if name in present else default for name, default in _COLUMNS.items())
+    state = " AND superseded_by = ?" if forgotten else " AND superseded_by IS NULL" if "superseded_by" in present else ""
+    rows = conn.execute(f"SELECT {wanted} FROM memory_entries WHERE kind = 'fact'{state} ORDER BY id", (FORGOTTEN,) * forgotten).fetchall()
+    return [
+        Fact(
+            id=int(entry_id), content=str(content), speaker_id=str(speaker or OWNER), created=parse_ts(ts),
+            importance=_number(importance, DEFAULT_IMPORTANCE), last_retrieved=parse_ts(retrieved),
+            retrieve_count=int(_number(count, 0)), topics=parse_topics(topics),
+            category=one_line(str(category), 60) if category else None, consolidated=parse_ts(consolidated),
+        )
+        for entry_id, ts, content, speaker, importance, retrieved, count, topics, category, consolidated in rows
+    ]
+
+
+def read_memory(path: Path, *, vectors: bool = True) -> Memory:
     """Every fact that still counts, with its vector, and the relations. No file, or no table yet: nothing."""
     if not path.is_file():
         return Memory()
@@ -190,18 +209,7 @@ def read_memory(path: Path) -> Memory:
         present = _columns(conn, "memory_entries")
         if not present:
             return Memory()
-        wanted = ", ".join(name if name in present else default for name, default in _COLUMNS.items())
-        current = " AND superseded_by IS NULL" if "superseded_by" in present else ""
-        rows = conn.execute(f"SELECT {wanted} FROM memory_entries WHERE kind = 'fact'{current} ORDER BY id").fetchall()
-        facts = [
-            Fact(
-                id=int(entry_id), content=str(content), speaker_id=str(speaker or OWNER), created=parse_ts(ts),
-                importance=_number(importance, DEFAULT_IMPORTANCE), last_retrieved=parse_ts(retrieved),
-                retrieve_count=int(_number(count, 0)), topics=parse_topics(topics),
-                category=one_line(str(category), 60) if category else None, consolidated=parse_ts(consolidated),
-            )
-            for entry_id, ts, content, speaker, importance, retrieved, count, topics, category, consolidated in rows
-        ]
+        facts = read_facts(conn)
         relations: list[tuple[int, int, str]] = []
         if {"src_id", "dst_id", "relation"} <= _columns(conn, "relations"):
             for src, dst, relation in conn.execute("SELECT src_id, dst_id, relation FROM relations ORDER BY rowid"):
@@ -213,7 +221,8 @@ def read_memory(path: Path) -> Memory:
         if "speaker_id" in present:  # rows are never deleted, so this order only ever grows at its end
             speakers = conn.execute("SELECT speaker_id FROM memory_entries GROUP BY speaker_id ORDER BY MIN(id)")
             guests = [str(speaker) for (speaker,) in speakers if speaker and speaker != OWNER]
-        return Memory(facts, relations, _read_embeddings(conn, [fact.id for fact in facts]), guests)
+        embeddings = _read_embeddings(conn, [fact.id for fact in facts]) if vectors else {}
+        return Memory(facts, relations, embeddings, guests)
 
 
 # ---------------------------------------------------------------- changing one fact

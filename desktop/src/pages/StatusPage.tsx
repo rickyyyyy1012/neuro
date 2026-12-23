@@ -1,0 +1,298 @@
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+
+import {
+  ago, clock, count, dateTime, droppedLines, duration, modelRows, number, parseTime, percent, quotaNote, share,
+} from "../lib/format";
+import { type LogName, logTail, type ServiceInfo } from "../lib/native";
+import { restart } from "../lib/restart";
+import { useService } from "../lib/service";
+import { useToast } from "../lib/toast";
+import type { Status } from "../lib/types";
+import "./status.css";
+
+const REFRESH_MS = 5000;
+const LOG_LINES = 200;
+const LINE_PX = 18; // as in status.css
+const LOGS: Record<LogName, string> = { service: "service.log", bot: "discord_bot.log" };
+
+export default function StatusPage() {
+  const { info, api } = useService();
+  const [status, setStatus] = useState<Status | null>(null);
+  const [updated, setUpdated] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (!api) return;
+    try {
+      const next = await api.status();
+      if (signal.aborted) return;
+      setStatus(next);
+      setUpdated(Date.now());
+      setFailed(false);
+    } catch {
+      if (!signal.aborted) setFailed(true);
+    }
+  }, [api]);
+  usePolling(load);
+
+  const answers = !!api && !failed;
+  const old = status !== null && !answers;
+  const starting = info === null || info.state === "starting";
+  return (
+    <div className="page status">
+      <header>
+        <h1>Status</h1>
+        <span className="spacer" />
+        {status && !old && <span className="quiet">Updated {clock(updated)}</span>}
+      </header>
+      {!answers && (
+        <div className={starting ? "notice" : "notice bad"} role="status">
+          <p>
+            <strong>{starting ? "Neuro's service is starting." : api ? "Neuro's service does not answer." : "Neuro's service is not running."}</strong>
+            {info?.problem && ` ${info.problem}`}
+          </p>
+          {old && <p>The values below are old, from {clock(updated)}.</p>}
+        </div>
+      )}
+      <div className="tiles" data-old={old || undefined}>
+        <ServiceTile {...{ info, status, answers, starting }} />
+        <BotTile {...{ info, status, answers }} />
+        {status && <Tiles status={status} />}
+      </div>
+      <Log />
+    </div>
+  );
+}
+
+/** Calls `task` now, then every few seconds while the window can be seen, never twice at the same time. */
+function usePolling(task: (signal: AbortSignal) => Promise<void>) {
+  useEffect(() => {
+    const stop = new AbortController();
+    let timer = 0;
+    let running = false;
+    const run = async () => {
+      window.clearTimeout(timer);
+      if (running || document.hidden) return;
+      running = true;
+      await task(stop.signal);
+      running = false;
+      if (!stop.signal.aborted) timer = window.setTimeout(run, REFRESH_MS);
+    };
+    void run();
+    document.addEventListener("visibilitychange", run, { signal: stop.signal });
+    return () => {
+      stop.abort();
+      window.clearTimeout(timer);
+    };
+  }, [task]);
+}
+
+// ------------------------------------------------------------------- tiles
+
+function Tile({ title, wide, children }: { title: string; wide?: boolean; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section className={wide ? "card wide" : "card"} aria-labelledby={id}>
+      <h2 id={id}>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function ServiceTile({ info, status, answers, starting }: {
+  info: ServiceInfo | null; status: Status | null; answers: boolean; starting: boolean;
+}) {
+  const since = parseTime(status?.service_started_at);
+  return (
+    <Tile title="Service">
+      <State live={answers && !!status}>
+        {starting ? "Starting…" : answers ? (status ? "Running" : "Connecting…") : info?.state === "up" ? "Not answering" : "Not running"}
+      </State>
+      {answers && status && (
+        <p>{since !== null && <span title={dateTime(since)}>Up {duration(Date.now() - since)} · </span>}version {status.version}</p>
+      )}
+      <Restart
+        name="service" mine={info?.service_started_by_app ?? false} running={info?.state !== "down"} busy={starting} ready
+      />
+    </Tile>
+  );
+}
+
+function BotTile({ info, status, answers }: { info: ServiceInfo | null; status: Status | null; answers: boolean }) {
+  const connected = answers && !!status?.bot_connected;
+  return (
+    <Tile title="Discord bot">
+      <State live={connected}>{connected ? "Connected" : "Not connected"}</State>
+      {!connected && info?.bot_running && <p>{answers ? "It runs, but the service does not hear from it." : "It runs, and waits for the service."}</p>}
+      {connected && (
+        <p>{status.bot_in_voice ? (status.voice_muted ? "In a voice call, muted" : "In a voice call") : "Not in a voice call"}</p>
+      )}
+      <Restart
+        name="bot" mine={info?.bot_started_by_app ?? false} running={connected || !!info?.bot_running} ready={answers}
+      />
+    </Tile>
+  );
+}
+
+const State = ({ live, children }: { live: boolean; children: ReactNode }) => (
+  <p className="value state" data-live={live || undefined}>{children}</p>
+);
+
+/** The app only stops what it has started. What does not run, e.g. after a crash, can be started if it is `ready` for that. */
+function Restart({ name, mine, running, busy, ready }: {
+  name: "service" | "bot"; mine: boolean; running: boolean; busy?: boolean; ready: boolean;
+}) {
+  const toast = useToast();
+  const note = useId();
+  const [pending, setPending] = useState(false);
+  const working = pending || !!busy;
+  const verb = mine || running ? "Restart" : "Start";
+  const allowed = pending || mine || (!running && ready);
+  const click = async () => {
+    if (working) return;
+    setPending(true);
+    try {
+      await restart(name);
+    } catch (error) { // Rust's text for the user
+      toast(typeof error === "string" ? error : `The ${name} could not be started.`, { bad: true });
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <div className="restart">
+      {/* While it works it stays enabled, or it would lose the keyboard focus. */}
+      <button className="btn" disabled={!allowed} aria-disabled={working} aria-describedby={allowed ? undefined : note} onClick={() => void click()}>
+        {pending ? `${verb}ing…` : busy && mine ? "Starting…" : `${verb} ${name}`}
+      </button>
+      {!allowed && <span id={note}>{busy ? "Starting" : running ? "Not started by this app" : "Needs the service"}</span>}
+    </div>
+  );
+}
+
+function Tiles({ status }: { status: Status }) {
+  const { memory, mood, active_chat: chat } = status;
+  const now = Date.now();
+  const tidied = parseTime(status.consolidation_last);
+  return (
+    <>
+      <Tile title="Mood">
+        <div className="dials">
+          <Dial label="Energy" value={mood.energy} />
+          <Dial label="Mischief" value={mood.mischief} />
+        </div>
+      </Tile>
+      <Tile title="Requests today" wide>
+        <Meter label="All models" value={status.requests_today} limit={status.requests_limit} big />
+        <ul>
+          {modelRows(status).map(({ name, used, now: answering }) => (
+            <li key={name}><Meter label={name} value={used} limit={status.model_limit} live={answering} /></li>
+          ))}
+        </ul>
+      </Tile>
+      <Tile title="Model">
+        <p className="value name">{status.model}</p>
+        <p>Thinking level: {status.thinking_level.toLowerCase() || "default"}</p>
+      </Tile>
+      <Tile title="Memory">
+        <p className="value">{memory ? count(memory.facts_total, "memory", "memories") : "Off"}</p>
+        <p>{memory ? `${number(memory.facts_owner)} about you, ${number(memory.facts_guest)} about guests` : "Switched off, or not readable now"}</p>
+      </Tile>
+      <Tile title="Nightly tidy-up">
+        <p className="value">{tidied === null ? "Not yet" : ago(tidied, now)}</p>
+        {tidied !== null && <p>{dateTime(tidied)}</p>}
+      </Tile>
+      <Tile title="Active chat">
+        <p className="value name">{chat.title}</p>
+        <p>{chat.chat_id === null && "Not started yet · "}{count(status.chats_count, "chat")} in all</p>
+      </Tile>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ meters
+
+function Meter({ label, value, limit, live, big }: { label: string; value: number; limit: number; live?: boolean; big?: boolean }) {
+  const note = quotaNote(value, limit);
+  const text = `${number(value)} of ${number(limit)}`;
+  return (
+    <div className={big ? "meter big" : "meter"} data-live={live || undefined} data-short={!!note || undefined}>
+      <span className="label">{label}{live && <em>answers now</em>}</span>
+      <span className="figure">{note && <em>{note}</em>}{big ? <><b>{number(value)}</b> of {number(limit)}</> : text}</span>
+      <div className="track" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={Math.min(value, limit)}
+        aria-valuetext={note ? `${text}, ${note}` : text}>
+        <div style={{ "--share": share(value, limit) } as CSSProperties} />
+      </div>
+    </div>
+  );
+}
+
+const ARC = "M 17.4 62.6 A 32 32 0 1 1 62.6 62.6"; // three quarters of a circle, open at the bottom
+
+function Dial({ label, value }: { label: string; value: number }) {
+  const filled = share(value, 1);
+  return (
+    <div className="dial" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(filled * 100)}
+      aria-valuetext={percent(filled)}>
+      <svg viewBox="0 0 80 72" aria-hidden="true">
+        <path d={ARC} pathLength={100} />
+        {filled > 0 && <path className="fill" d={ARC} pathLength={100} strokeDasharray={`${filled * 100} 200`} />}
+        <text x="40" y="46">{percent(filled)}</text>
+      </svg>
+      <span aria-hidden="true">{label}</span>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------- log
+
+function Log() {
+  const [name, setName] = useState<LogName>("service");
+  const [log, setLog] = useState<{ name: LogName; lines: string[]; failed: boolean } | null>(null);
+  const block = useRef<HTMLPreElement>(null);
+  const atEnd = useRef(true); // before the new lines came. Another log has a new block, so it starts at its end.
+  const shown = useRef<string[]>([]);
+
+  const load = useCallback(async (signal: AbortSignal) => {
+    try {
+      const text = await logTail(name, LOG_LINES);
+      if (signal.aborted) return;
+      const pre = block.current;
+      atEnd.current = !pre || pre.scrollHeight - pre.scrollTop - pre.clientHeight < LINE_PX;
+      setLog({ name, lines: text ? text.replace(/\n$/, "").split(/\r?\n/) : [], failed: false });
+    } catch {
+      if (!signal.aborted) setLog((old) => (old?.name === name ? { ...old, failed: true } : { name, lines: [], failed: true }));
+    }
+  }, [name]);
+  usePolling(load);
+
+  const lines = log?.name === name ? log.lines : null; // not those of the other log
+  useLayoutEffect(() => {
+    const pre = block.current;
+    if (!pre || !lines) return;
+    // Somebody who reads further up keeps the lines in view, although older ones have gone at the top.
+    if (atEnd.current) pre.scrollTop = pre.scrollHeight;
+    else pre.scrollTop -= droppedLines(shown.current, lines) * LINE_PX;
+    shown.current = lines;
+  }, [lines]);
+
+  return (
+    <section className="log" aria-label="Logs">
+      <div className="bar">
+        <h2>Log</h2>
+        <div className="choice" role="group" aria-label="Which log">
+          <button aria-pressed={name === "service"} onClick={() => setName("service")}>Service</button>
+          <button aria-pressed={name === "bot"} onClick={() => setName("bot")}>Discord bot</button>
+        </div>
+        <span className="quiet">
+          {LOGS[name]}, the last {LOG_LINES} lines{log?.name === name && log.failed && " · could not be read just now"}
+        </span>
+      </div>
+      {lines && lines.length > 0 ? (
+        <pre ref={block} tabIndex={0} role="region" aria-label={LOGS[name]}>{lines.join("\n")}</pre>
+      ) : (
+        <p className="empty">{lines ? "Nothing in this log." : "Loading…"}</p>
+      )}
+    </section>
+  );
+}

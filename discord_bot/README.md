@@ -137,6 +137,9 @@ tray icon; right-click it for Open Discord, Status, Restart Bot and Quit Neuro. 
 started. To start it with Windows, put a shortcut to it in the folder that `shell:startup` opens. Its log is
 `logs/tray.log`.
 
+**With a window:** the desktop app has the chat, the brain page, Neuro's memories, all settings and her status, and it runs the
+service and the bot behind an icon like the tray. You build it once: see `desktop/README.md`. Use it or the tray, not both.
+
 Or start the two parts yourself, from the repo root in two windows:
 
 ```powershell

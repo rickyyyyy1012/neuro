@@ -1,0 +1,305 @@
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+
+import { type Api, ApiError } from "../lib/api";
+import {
+  ago, count, dateTime, factLabels, type FactSort, number, parseTime, searchFacts, shorten, sortFacts,
+} from "../lib/format";
+import { useService } from "../lib/service";
+import { useToast } from "../lib/toast";
+import type { Fact, FactAction, FactList } from "../lib/types";
+import "./memory.css";
+
+const UNDO_MS = 12_000; // as on the brain page
+const MAX_IMPORTANCE = 5;
+const OWNER = "owner";
+const SORTS: Record<FactSort, string> = { newest: "Newest first", importance: "Most important", recalled: "Last recalled" };
+const PROBLEMS: Record<string, string> = {
+  actions_disabled: "Changes to memories are switched off in the settings.",
+  not_found: "This memory has already changed.",
+  database_too_old: "The memory's database is too old for this.",
+  unreachable: "No answer from Neuro. It may not have been done.",
+};
+
+const memories = (value: number) => count(value, "memory", "memories");
+
+export default function MemoryPage() {
+  const { info, api, connected } = useService();
+  const toast = useToast();
+  const [forgotten, setForgotten] = useState(false);
+  const [list, setList] = useState<FactList | null>(null);
+  const [failed, setFailed] = useState(""); // why the list could not be read
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [undoable, setUndoable] = useState<ReadonlyMap<string, Fact>>(new Map()); // just forgotten, still in the list
+  const [held, setHeld] = useState<ReadonlyMap<string, number>>(new Map()); // importance before a change, to sort by
+  const [query, setQuery] = useState("");
+  const [speaker, setSpeaker] = useState("all");
+  const [sort, setSort] = useState<FactSort>("newest");
+  const searched = useDeferredValue(query);
+  const rows = useRef<HTMLUListElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const requests = useRef(0); // the answers to all but the last one are outdated
+  const acting = useRef(new Set<string>()); // one action per fact at a time; `busy` shows it
+
+  const load = useCallback(async (from: Api) => {
+    const request = ++requests.current;
+    try {
+      const next = await from.facts("all", forgotten);
+      if (request !== requests.current) return;
+      setList((old) => ({ ...next, facts: keepSame(old?.facts ?? [], next.facts) }));
+      setFailed("");
+    } catch (error) {
+      if (request !== requests.current) return;
+      const unreadable = error instanceof ApiError && error.code === "database_unreadable";
+      setFailed(unreadable ? "The memory's database is locked or damaged." : "Neuro's service does not answer.");
+    }
+  }, [forgotten]);
+
+  useEffect(() => {
+    if (api) void load(api);
+    return () => void requests.current++;
+  }, [api, load]);
+  useEffect(() => {
+    if (api && connected && failed) void load(api);
+  }, [connected]); // only when the service is back
+
+  const show = (state: boolean) => {
+    if (state === forgotten) return;
+    setForgotten(state);
+    setList(null);
+    setFailed("");
+    setUndoable(new Map());
+    setHeld(new Map());
+  };
+
+  const act = async (action: FactAction, fact: Fact) => {
+    const id = fact.node_id;
+    if (!api || acting.current.has(id)) return;
+    acting.current.add(id);
+    setBusy(new Set(acting.current));
+    try {
+      await api.factAction(action, id);
+      if (latest.current.forgotten !== forgotten) return; // the other list is open now
+      const row = rowOf(rows.current, id);
+      const focused = row?.contains(document.activeElement);
+      const neighbour = (row?.nextElementSibling ?? row?.previousElementSibling)?.getAttribute("data-id");
+      // What is certain is shown at once; `load` then gets the rest.
+      flushSync(() => {
+        if (action === "boost" || action === "pin") setHeld((old) => (old.has(id) ? old : new Map(old).set(id, fact.importance)));
+        if (action === "pin") setFacts((facts) => facts.map((one) => (one.node_id === id ? { ...one, pinned: true } : one)));
+        if (action === "forget") setUndoable((old) => new Map(old).set(id, fact));
+        if (action === "restore") {
+          setFacts((facts) => [...facts.filter((one) => one.node_id !== id), ...(forgotten ? [] : [fact])]);
+          drop(id);
+        }
+      });
+      if (focused) { // the button that was used is gone, unless it was Boost
+        const next = action === "restore" && forgotten ? rowOf(rows.current, neighbour) : rowOf(rows.current, id);
+        const target = action === "pin" ? ".pinned" : "button";
+        if (action !== "boost") (next?.querySelector<HTMLElement>(target) ?? search.current)?.focus({ preventScroll: true });
+      }
+      if (action === "boost") toast("Boosted.");
+      if (action === "restore") toast("Remembered again.");
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : "";
+      toast(PROBLEMS[code] ?? "Not done. Try again in a moment.", { bad: true });
+    } finally {
+      acting.current.delete(id);
+      setBusy(new Set(acting.current));
+      if (latest.current.api) void latest.current.load(latest.current.api);
+    }
+  };
+  const setFacts = (change: (facts: Fact[]) => Fact[]) => setList((old) => old && { ...old, facts: change(old.facts) });
+  const drop = useCallback((id: string) => setUndoable((old) => new Map([...old].filter(([other]) => other !== id))), []);
+
+  // For what goes on after an answer. The rows get functions that stay the same, so that only those that changed are drawn again.
+  const latest = useRef({ api, forgotten, load, act });
+  latest.current = { api, forgotten, load, act };
+  const actOn = useCallback((action: FactAction, fact: Fact) => void latest.current.act(action, fact), []);
+
+  const remembered = useMemo(() => (list?.facts ?? []).filter((fact) => !undoable.has(fact.node_id)), [list, undoable]);
+  const speakers = useMemo(() => bySpeaker(remembered, [...undoable.values()], list?.speakers ?? []), [remembered, undoable, list]);
+  const chosen = speakers.some(({ id }) => id === speaker) ? speaker : "all"; // the last fact of a guest may be gone
+  const shown = useMemo(() => {
+    const wanted = [...remembered, ...undoable.values()].filter((fact) => chosen === "all" || fact.speaker_id === chosen);
+    return sortFacts(searchFacts(wanted, searched), sort, held);
+  }, [remembered, undoable, chosen, searched, sort, held]);
+
+  const total = remembered.length;
+  const hits = shown.filter((fact) => !undoable.has(fact.node_id)).length;
+  const now = Date.now();
+
+  return (
+    <div className="page memory">
+      <header>
+        <h1>Memory</h1>
+        <div className="choice" role="group" aria-label="Which memories">
+          <button aria-pressed={!forgotten} onClick={() => show(false)}>Remembered</button>
+          <button aria-pressed={forgotten} onClick={() => show(true)}>Forgotten</button>
+        </div>
+      </header>
+
+      <div className="tools">
+        <input ref={search} className="input" type="search" aria-label="Search memories" placeholder="Search text and topics"
+          value={query} onChange={(event) => setQuery(event.target.value)} />
+        {speakers.some(({ id }) => id !== OWNER) && (
+          <select className="input" aria-label="Whose memories" value={chosen} onChange={(event) => setSpeaker(event.target.value)}>
+            <option value="all">Everybody</option>
+            {speakers.map(({ id, name, facts }) => <option key={id} value={id}>{name} ({number(facts)})</option>)}
+          </select>
+        )}
+        <select className="input" aria-label="Sort by" value={sort}
+          onChange={(event) => { setSort(event.target.value as FactSort); setHeld(new Map()); }}>
+          {Object.entries(SORTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </div>
+
+      {list && (
+        <p className="count" role="status">
+          {searched.trim() || chosen !== "all" ? `${number(hits)} of ${memories(total)}` : memories(total)}
+          {!list.actions_enabled && " · Changes are off: “Remember things” or “Allow changes” is switched off in Settings."}
+        </p>
+      )}
+      {list && (!api || failed) && (
+        <p className="notice" role="status">
+          {api ? failed : "Neuro's service is not running."} This list may be old.
+          {api && <button className="btn" onClick={() => void load(api)}>Try again</button>}
+        </p>
+      )}
+
+      <div className="scroll">
+        {shown.length > 0 ? (
+          <ul ref={rows} aria-label={forgotten ? "Forgotten memories" : "Memories"}>
+            {shown.map((fact) => (
+              <Row key={fact.node_id} fact={fact} now={Math.floor(now / 60_000) * 60_000}
+                guest={fact.speaker_id === OWNER ? null : speakers.find(({ id }) => id === fact.speaker_id)?.name ?? "Guest"}
+                state={undoable.has(fact.node_id) ? "undo" : forgotten ? "forgotten" : "active"}
+                actions={list?.actions_enabled ?? false} idle={!!api && !busy.has(fact.node_id)} onAct={actOn} onExpire={drop} />
+            ))}
+          </ul>
+        ) : (
+          <div className="empty"><Nothing {...{ info, api, list, failed, forgotten, query, chosen }}
+            onRetry={() => api && void load(api)} onClear={() => { setQuery(""); setSpeaker("all"); search.current?.focus(); }} /></div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Nothing({ info, api, list, failed, forgotten, query, chosen, onRetry, onClear }: {
+  info: ReturnType<typeof useService>["info"]; api: Api | null; list: FactList | null; failed: string; forgotten: boolean;
+  query: string; chosen: string; onRetry: () => void; onClear: () => void;
+}) {
+  if (list?.facts.length && (query.trim() || chosen !== "all")) {
+    return <><p>Nothing found{query.trim() && ` for “${shorten(query)}”`}.</p><button className="btn" onClick={onClear}>Show all</button></>;
+  }
+  if (list) {
+    return forgotten
+      ? <p>Nothing is forgotten. What you forget goes here, and you can bring it back.</p>
+      : <p>No memories yet. Neuro picks things up while you talk.</p>;
+  }
+  if (!api && info?.state === "down") return <><p>Neuro's service is not running.</p>{info.problem && <p>{info.problem}</p>}</>;
+  if (failed) return <><p>{failed}</p><button className="btn" onClick={onRetry}>Try again</button></>;
+  return <p role="status">{api ? "Loading…" : "Waiting for Neuro's service…"}</p>;
+}
+
+interface RowProps {
+  fact: Fact;
+  now: number;
+  /** Whose fact it is, or null for the owner. */
+  guest: string | null;
+  state: "active" | "forgotten" | "undo";
+  actions: boolean;
+  idle: boolean;
+  onAct: (action: FactAction, fact: Fact) => void;
+  onExpire: (id: string) => void;
+}
+
+const Row = memo(function Row({ fact, now, guest, state, actions, idle, onAct, onExpire }: RowProps) {
+  const row = useRef<HTMLLIElement>(null);
+  const id = fact.node_id;
+  useEffect(() => {
+    if (state !== "undo") return;
+    let timer = 0;
+    const wait = (ms: number) => {
+      timer = window.setTimeout(() => {
+        const inUse = row.current?.matches(":hover, :has(:focus-visible)"); // somebody is about to use it
+        if (inUse) wait(1000);
+        else onExpire(id);
+      }, ms);
+    };
+    wait(UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [state, id, onExpire]);
+
+  const learned = parseTime(fact.created_at);
+  const recalled = parseTime(fact.last_retrieved);
+  const action = (name: FactAction, label: string, off?: string, className = "btn plain") => (
+    <button className={className} aria-label={`${label}: ${shorten(fact.content)}`} title={off} aria-disabled={!idle || !!off}
+      onClick={() => idle && !off && onAct(name, fact)}>{label}</button>
+  );
+
+  return (
+    <li ref={row} data-id={id} data-state={state}>
+      <p className="content">{fact.content}</p>
+      {state === "undo" ? (
+        <p className="facts">Forgotten.</p>
+      ) : (
+        <p className="facts">
+          <span>Importance {number(fact.importance)}</span>
+          <span title={learned === null ? undefined : dateTime(learned)}>{learned === null ? "Learned at some time" : `Learned ${ago(learned, now)}`}</span>
+          <span title={recalled === null ? undefined : dateTime(recalled)}>
+            {fact.retrieve_count === 0 ? "Never recalled" : `Recalled ${count(fact.retrieve_count, "time")}`}
+            {recalled !== null && `, last ${ago(recalled, now)}`}
+          </span>
+          <span className="labels">{[guest, ...factLabels(fact)].filter(Boolean).join(" · ")}</span>
+        </p>
+      )}
+      <div className="actions">
+        {state === "undo" && action("restore", "Undo", undefined, "btn undo")}
+        {state === "active" && (
+          <>
+            {actions && action("boost", "Boost", fact.importance >= MAX_IMPORTANCE ? "It has the highest importance already" : undefined)}
+            {fact.pinned ? <Pinned /> : actions && action("pin", "Pin")}
+            {actions && action("forget", "Forget")}
+          </>
+        )}
+        {state === "forgotten" && <>{fact.pinned && <Pinned />}{actions && action("restore", "Restore", undefined, "btn")}</>}
+      </div>
+    </li>
+  );
+});
+
+/** Can take the focus: it comes in the place of the button that was used. */
+function Pinned() {
+  return (
+    <span className="pinned" tabIndex={-1}>
+      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+        <path d="M5 1h6v1.5l-1 .8V7l2.5 2.2V11H8.7L8 15.5 7.3 11H3.5V9.2L6 7V3.3l-1-.8z" fill="currentColor" />
+      </svg>
+      Pinned
+    </span>
+  );
+}
+
+/** Everybody in the list, the owner first; `gone` do not count. No names of guests are stored: theirs is their Discord id. */
+function bySpeaker(facts: Fact[], gone: Fact[], known: FactList["speakers"]) {
+  const counts = new Map(gone.map(({ speaker_id }) => [speaker_id, 0]));
+  for (const { speaker_id } of facts) counts.set(speaker_id, (counts.get(speaker_id) ?? 0) + 1);
+  const named = (id: string) => known.find(({ speaker_id }) => speaker_id === id)?.name ?? id;
+  return [...counts]
+    .map(([id, facts]) => ({ id, facts, name: id === OWNER ? named(id) : `Guest ${named(id)}` }))
+    .sort((a, b) => Number(b.id === OWNER) - Number(a.id === OWNER) || a.name.localeCompare(b.name));
+}
+
+const rowOf = (rows: HTMLElement | null, id: string | null | undefined) =>
+  id ? rows?.querySelector(`[data-id="${CSS.escape(id)}"]`) : null;
+
+/** The new list, with the old objects where nothing changed. */
+function keepSame(old: Fact[], next: Fact[]): Fact[] {
+  const known = new Map(old.map((fact) => [fact.node_id, fact]));
+  return next.map((fact) => {
+    const before = known.get(fact.node_id);
+    return before && JSON.stringify(before) === JSON.stringify(fact) ? before : fact;
+  });
+}

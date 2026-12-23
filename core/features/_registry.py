@@ -34,7 +34,7 @@ from aiohttp import web
 
 from core.config import AppConfig
 
-FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "consolidation", "guest_summary", "tts_say", "daily_brief"]
+FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "consolidation", "guest_summary", "tts_say", "daily_brief", "settings_api", "memory_list"]
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -63,6 +63,7 @@ class FeatureContext:
     embed: Callable[[str], Sequence[float]] = _no_embedder  # text -> vector. Slow: call it in asyncio.to_thread
     memory_dir: Path = field(default_factory=lambda: Path("memory"))
     logs_dir: Path = field(default_factory=lambda: Path("logs"))
+    config_path: Path | None = None  # the config.toml that ``config`` came from; None = settings cannot be saved
     quota: Any = None  # core.quota.QuotaGuard: can_proactive() before a model call that nobody asked for
     clock: Callable[[], datetime] = _local_now  # timezone-aware local time
     tts: Any = None  # core.tts.FishTTS: await synthesize(text) -> MP3 bytes; raises TTSError and its subclasses

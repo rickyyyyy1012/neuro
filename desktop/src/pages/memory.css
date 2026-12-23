@@ -1,0 +1,36 @@
+/* The page itself does not scroll, only the list, so that the search stays in view. */
+.memory { display: flex; flex-direction: column; padding-bottom: 0; overflow: hidden; }
+.memory > header { margin-bottom: 16px; }
+
+.memory .tools { display: flex; gap: 8px; max-width: 1120px; }
+.memory .tools input { flex: 1; min-width: 0; }
+.memory .tools select { flex: none; width: auto; max-width: 260px; }
+
+.memory .count { margin: 10px 0 8px; font-size: 13px; color: var(--quiet); }
+.memory .notice { display: flex; align-items: center; gap: 12px; max-width: 1120px; margin-bottom: 8px; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 8px; }
+.memory .notice .btn { margin-left: auto; padding: 3px 12px; }
+
+.memory .scroll { flex: 1; min-height: 0; margin: 0 -32px; padding: 0 22px 96px 32px; /* the last row can be moved clear of a toast */ overflow-y: auto; scrollbar-gutter: stable; }
+.memory .empty > * + * { margin-top: 12px; }
+
+/* Rows outside the view are not laid out: that keeps thousands of them smooth. It also cuts off what sticks out of a row, so
+   there is room for the focus ring at both sides. */
+.memory li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: center;
+  max-width: 1128px; margin: 0 -4px; padding: 9px 4px; border-top: 1px solid var(--line);
+  content-visibility: auto; contain-intrinsic-height: auto 60px;
+}
+.memory .content { grid-column: 1; overflow-wrap: anywhere; }
+.memory .facts { display: flex; flex-wrap: wrap; grid-column: 1; column-gap: 16px; font-size: 12.5px; color: var(--quiet); }
+.memory .facts span:nth-child(1) { min-width: 88px; }
+.memory .facts span:nth-child(2) { min-width: 140px; }
+.memory .facts .labels { overflow-wrap: anywhere; color: var(--soft); }
+
+.memory .actions { display: flex; grid-row: 1 / span 2; grid-column: 2; align-items: center; justify-content: flex-end; gap: 2px; }
+.memory li:not([data-state="forgotten"]) .actions { min-width: 198px; } /* so that the text does not move when the buttons change */
+.memory .actions .btn { padding: 3px 10px; font-size: 13px; }
+.memory li[data-state="active"] .actions > :nth-child(2) { justify-content: center; min-width: 78px; } /* Pin or Pinned */
+.memory .actions .btn[aria-disabled="true"] { cursor: default; opacity: 0.45; }
+.memory .pinned { display: flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 6px; font: 13px/1.5 var(--title); }
+
+.memory li[data-state="undo"] .content { color: var(--quiet); }

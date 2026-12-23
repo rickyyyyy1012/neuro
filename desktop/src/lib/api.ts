@@ -1,0 +1,72 @@
+/** Requests to the companion service. */
+import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
+
+import { browserDev, type ServiceInfo } from "./native";
+import type {
+  ChatInfo, FactAction, FactList, HistoryMessage, KeyName, KeyState, Settings, SettingsPatch, SettingsSaved, Status,
+} from "./types";
+
+const TIMEOUT_MS = 15_000;
+
+export class ApiError extends Error {
+  /** `code` is the service's own, "unreachable", or "http_<status>"; the message is for the user. */
+  constructor(readonly code: string, readonly status: number, message?: string) {
+    super(message ?? code.replaceAll("_", " "));
+    this.name = "ApiError";
+  }
+}
+
+export function serviceUrl(info: ServiceInfo, scheme: "http" | "ws"): string {
+  return browserDev ? `${scheme}://${location.host}/__service` : `${scheme}://${info.host}:${info.port}`;
+}
+
+/** One request. The service has no CORS headers, so it goes through Rust; the token is only ever in the header. */
+async function request<T>(info: ServiceInfo, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  const send = browserDev ? window.fetch.bind(window) : nativeFetch;
+  let response: Response;
+  let data: unknown;
+  try {
+    response = await send(serviceUrl(info, "http") + path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${info.token}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    data = await response.json().catch((error) => {
+      if (response.ok) throw error; // it broke off
+      return null;
+    });
+  } catch {
+    throw new ApiError("unreachable", 0, "Neuro's service does not answer.");
+  }
+  const failure = data as { error?: unknown; message?: unknown } | null;
+  // Some endpoints answer 200 with an error in it.
+  if (!response.ok || typeof failure?.error === "string") {
+    const code = typeof failure?.error === "string" ? failure.error : `http_${response.status}`;
+    throw new ApiError(code, response.status, typeof failure?.message === "string" ? failure.message : undefined);
+  }
+  return data as T;
+}
+
+export function createApi(info: ServiceInfo) {
+  const get = <T>(path: string) => request<T>(info, "GET", path);
+  const post = <T>(path: string, body: unknown) => request<T>(info, "POST", path, body);
+  return {
+    status: () => get<Status>("/status"),
+    chats: () => get<ChatInfo[]>("/history/list"),
+    messages: (chatId: string) => get<HistoryMessage[]>(`/history/${encodeURIComponent(chatId)}/messages`),
+    newChat: () => post<{ ok: true; chat_id: string; title: string }>("/history/new", {}),
+    settings: () => get<Settings>("/settings"),
+    saveSettings: (patch: SettingsPatch) => post<SettingsSaved>("/settings", patch),
+    storeKey: (name: KeyName, value: string) => post<{ ok: true } & KeyState>("/keys", { name, value }),
+    /** `speaker`: "all", "owner", or the id of a guest. `forgotten`: those that can be restored. */
+    facts: (speaker: string, forgotten = false) =>
+      get<FactList>(`/memory/list?speaker_id=${encodeURIComponent(speaker)}&state=${forgotten ? "forgotten" : "active"}`),
+    factAction: (action: FactAction, nodeId: string) => post<{ ok: true }>("/brain/action", { action, node_id: nodeId }),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;

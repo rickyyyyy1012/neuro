@@ -22,5 +22,6 @@ venv/
 dist/
 build/
 
-# Local copy of config.toml with the real Discord ids
+# Copies of config.toml with the real Discord ids
 config.local.bak
+config.toml.tmp

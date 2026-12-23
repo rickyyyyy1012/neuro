@@ -7,6 +7,7 @@ rather than being hardcoded in application logic.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import tomllib
 from typing import Any
@@ -563,5 +564,11 @@ def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH) -> No
             existing[section] = dict(values)
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    with config_path.open("wb") as f:
-        tomli_w.dump(existing, f)
+    # Not in place: the service may read the file at any moment, and an empty one would be a config without the user's ids.
+    tmp = config_path.with_name(config_path.name + ".tmp")
+    try:
+        with tmp.open("wb") as f:
+            tomli_w.dump(existing, f)
+        os.replace(tmp, config_path)
+    finally:
+        tmp.unlink(missing_ok=True)

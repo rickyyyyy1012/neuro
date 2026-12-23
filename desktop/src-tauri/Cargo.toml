@@ -1,0 +1,36 @@
+[package]
+name = "neuro"
+version = "0.1.0"
+description = "Neuro's desktop app"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[lib]
+name = "neuro_lib" # not the name of the exe: https://github.com/rust-lang/cargo/issues/8519
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# unstable: more than one webview in a window (the brain page).
+tauri = { version = "2", features = ["tray-icon", "unstable"] }
+tauri-plugin-http = { version = "2", default-features = false }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+# Our own requests to the service: blocking, without TLS because it is on this PC.
+ureq = { version = "3", default-features = false }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+# No lto: every change, also of a page, would take minutes to build.
+# No panic = "abort": a failed command must not take the app, and with it the started processes, down.

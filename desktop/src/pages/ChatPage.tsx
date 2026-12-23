@@ -1,0 +1,539 @@
+import {
+  Fragment, type KeyboardEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
+} from "react";
+
+import { ApiError } from "../lib/api";
+import {
+  age, type ChatRef, dayLabel, entriesOf, type Entry, initialState, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
+  unansweredOf,
+} from "../lib/chat";
+import { parseTime } from "../lib/format";
+import { CopyButton, Markdown } from "../lib/markdown";
+import { useService } from "../lib/service";
+import type { ChatInfo } from "../lib/types";
+import "./chat.css";
+
+const OPEN_CHAT = "neuro.chat.open"; // in localStorage
+const NEW = ""; // key of the draft of a chat that does not exist yet
+const UNREACHABLE = "Neuro's service does not answer.";
+const SHOWN = 200; // messages; the ones before come with a button
+const STEP = 100; // the first one shown moves on in steps, not with each new message
+const AT_END_PX = 48;
+
+const textOf = (error: unknown) => (error instanceof Error && error.message ? error.message : UNREACHABLE);
+
+function remembered(): string | undefined {
+  try {
+    return localStorage.getItem(OPEN_CHAT) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export default function ChatPage({ active }: { active: boolean }) {
+  const { info, api, connected, sendChat, subscribe } = useService();
+  const [state, dispatch] = useReducer(reduce, undefined, () => initialState(remembered()));
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [listProblem, setListProblem] = useState<string | null>(null);
+  const [loadProblem, setLoadProblem] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const listRequest = useRef(0);
+  const creating = useRef<Promise<string> | null>(null);
+  const { openId } = state;
+
+  const refreshChats = useCallback(async () => {
+    if (!api) return;
+    const request = ++listRequest.current;
+    try {
+      const chats = await api.chats();
+      if (request !== listRequest.current) return;
+      dispatch({ type: "listed", chats });
+      setListProblem(null);
+    } catch (error) {
+      if (request === listRequest.current) setListProblem(textOf(error));
+    }
+  }, [api]);
+
+  /** Where turns without a chat go. Only names a chat, so it may fail. */
+  const refreshActive = useCallback(
+    () => api?.status().then(({ active_chat }) => dispatch({ type: "status", activeChat: active_chat }), () => {}) ?? Promise.resolve(),
+    [api],
+  );
+
+  useEffect(
+    () =>
+      subscribe((event) => {
+        const at = Date.now();
+        const place = () => {
+          dispatch({ type: "event", event, at });
+          if (event.type === "reply" || event.type === "proactive") void refreshChats(); // the order, and the title of a new chat
+        };
+        // Without a chat it belongs to the active one, which the settings can change at any time.
+        if (event.type === "error" || event.chat_id) place();
+        else void refreshActive().then(place);
+      }),
+    [subscribe, refreshChats, refreshActive],
+  );
+
+  useEffect(() => {
+    if (!connected || !api) {
+      dispatch({ type: "disconnected" });
+      return;
+    }
+    void refreshChats();
+    void refreshActive();
+  }, [api, connected, refreshChats, refreshActive]);
+
+  // Also after each new connection: something may have been said meanwhile.
+  useEffect(() => {
+    setLoadProblem(null);
+    if (!connected || !api || !openId) return;
+    let current = true;
+    const askedAt = Date.now();
+    api.messages(openId).then(
+      (messages) => current && dispatch({ type: "loaded", chatId: openId, messages, askedAt }),
+      (error) => {
+        if (!current) return;
+        if (error instanceof ApiError && error.status === 404) void refreshChats(); // deleted: the list opens another one
+        else setLoadProblem(textOf(error));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, connected, openId, state.reloads, attempt, refreshChats]);
+
+  useEffect(() => {
+    try {
+      if (openId) localStorage.setItem(OPEN_CHAT, openId);
+    } catch {
+      // then the newest chat is opened next time
+    }
+  }, [openId]);
+
+  useEffect(() => {
+    if (active) composer.current?.focus();
+  }, [active, openId]);
+
+  const open = useCallback((chatId: string | null) => {
+    dispatch({ type: "open", chatId });
+    composer.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (!event.ctrlKey || event.shiftKey || event.altKey || event.key.toLowerCase() !== "n") return;
+      event.preventDefault();
+      if (!event.repeat) open(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, open]);
+
+  /** The service gets a new chat only now that there is a message for it. All messages sent meanwhile go into the same one. */
+  const createChat = useCallback(() => {
+    creating.current ??= (api ? api.newChat() : Promise.reject(new Error(UNREACHABLE)))
+      .then(({ chat_id, title }) => {
+        dispatch({ type: "created", chatId: chat_id, title, at: Date.now() });
+        setDrafts(({ [NEW]: typed = "", ...others }) => ({ ...others, [chat_id]: typed }));
+        void refreshChats();
+        return chat_id;
+      })
+      .finally(() => {
+        creating.current = null;
+      });
+    return creating.current;
+  }, [api, refreshChats]);
+
+  const send = useCallback(
+    async (text: string, chatId: string | null, retryOf?: string) => {
+      const requestId = crypto.randomUUID();
+      dispatch({ type: "send", requestId, chatId, text, at: Date.now(), retryOf });
+      try {
+        const chat_id = chatId ?? (await createChat());
+        if (!sendChat({ text, chat_id, request_id: requestId })) throw new Error(UNREACHABLE);
+      } catch (error) {
+        dispatch({ type: "failed", requestId, problem: textOf(error) });
+      }
+    },
+    [createChat, sendChat],
+  );
+  // Both take away the button that had the focus.
+  const retry = useCallback(
+    ({ text, chatId, requestId }: Outgoing) => {
+      void send(text, chatId, requestId);
+      composer.current?.focus();
+    },
+    [send],
+  );
+  const discard = useCallback(({ requestId }: Outgoing) => {
+    dispatch({ type: "discard", requestId });
+    composer.current?.focus();
+  }, []);
+
+  const { history, live, outgoing, chats, unread } = state;
+  const entries = useMemo(() => entriesOf({ history, live }), [history, live]);
+  const unanswered = useMemo(() => unansweredOf({ outgoing, openId: openId ?? null }), [outgoing, openId]);
+
+  const key = openId ?? NEW;
+  const draft = drafts[key] ?? "";
+  const down = info?.state === "down";
+  const offline = connected ? null : down ? "Neuro's service is not running. You can send again once it is back." : "Connecting to Neuro…";
+  const title = openId === null ? "New chat" : (chats?.find((chat) => chat.chat_id === openId)?.title ?? "");
+
+  return (
+    <div className="chat">
+      <ChatList
+        chats={chats} openId={openId} outgoing={outgoing} unread={unread} problem={connected ? listProblem : null} loading={!offline}
+        onOpen={open} onRetry={refreshChats}
+      />
+      <section className="conversation" aria-label={title || "Chat"}>
+        <header><h2 className="measure" title={title}>{title}</h2></header>
+        {loadProblem && (
+          <p className="problem" role="alert">
+            <span>The messages could not be loaded. {loadProblem}</span>
+            <button className="btn" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+          </p>
+        )}
+        <Transcript
+          key={key} entries={entries} unanswered={unanswered} connected={connected} isNew={openId === null}
+          loading={history === null && !loadProblem ? (offline ?? "Loading…") : null} onRetry={retry} onDiscard={discard} onOpen={open}
+        />
+        <Composer
+          ref={composer} text={draft} offline={offline} ready={openId !== undefined}
+          onChange={(text) => setDrafts((old) => ({ ...old, [key]: text }))}
+          onSend={(text) => {
+            if (openId === undefined) return;
+            setDrafts((old) => ({ ...old, [key]: "" }));
+            void send(text, openId);
+          }}
+        />
+      </section>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ chats
+
+interface ChatListProps {
+  chats: ChatInfo[] | null;
+  openId: string | null | undefined;
+  outgoing: Outgoing[];
+  unread: string[];
+  problem: string | null;
+  loading: boolean;
+  onOpen: (chatId: string | null) => void;
+  onRetry: () => void;
+}
+
+const ChatList = memo(function ChatList({ chats, openId, outgoing, unread, problem, loading, onOpen, onRetry }: ChatListProps) {
+  const [query, setQuery] = useState("");
+  const now = useNow();
+  const shown = useMemo(() => shownChats({ chats, openId, outgoing }, query), [chats, openId, outgoing, query]);
+  const reachable = shown.some((chat) => chat.chat_id === openId) ? openId : shown[0]?.chat_id; // with Tab; the arrow keys reach the rest
+
+  const onArrow = (event: KeyboardEvent<HTMLUListElement>) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const buttons = [...event.currentTarget.querySelectorAll("button")];
+    buttons[buttons.indexOf(document.activeElement as HTMLButtonElement) + step]?.focus();
+  };
+
+  let note: string | null = null;
+  if (!chats) note = loading && !problem ? "Loading…" : null;
+  else if (!shown.length) note = query ? "No chat has this title." : "No chats yet.";
+
+  return (
+    <aside className="chats">
+      <header>
+        <h1>Chats</h1>
+        <button className="btn" onClick={() => onOpen(null)} title="New chat (Ctrl+N)">New chat</button>
+      </header>
+      <input
+        type="search" className="input" placeholder="Search" aria-label="Search chats by title" value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      {problem && (
+        <p className="problem" role="alert">
+          <span>The chats could not be loaded. {problem}</span>
+          <button className="btn" onClick={onRetry}>Try again</button>
+        </p>
+      )}
+      {note && <p className="empty">{note}</p>}
+      <ul aria-label="Chats" onKeyDown={onArrow}>
+        {shown.map(({ chat_id: id, title, updated_at }) => (
+          <li key={id}>
+            <button
+              aria-current={id === openId ? "true" : undefined} tabIndex={id === reachable ? 0 : -1} title={title}
+              onClick={() => onOpen(id)}
+            >
+              <span className="title">{title}</span>
+              {unread.includes(id) && <span className="unread"><span className="visually-hidden">Something new</span></span>}
+              <span className="when">{age(parseTime(updated_at) ?? now, now)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+});
+
+function useNow(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
+
+// ------------------------------------------------------------- transcript
+
+interface TranscriptProps {
+  entries: Entry[];
+  unanswered: Outgoing[];
+  connected: boolean;
+  isNew: boolean;
+  loading: string | null;
+  onRetry: (message: Outgoing) => void;
+  onDiscard: (message: Outgoing) => void;
+  onOpen: (chatId: string) => void;
+}
+
+const Transcript = memo(function Transcript(props: TranscriptProps) {
+  const { entries, unanswered, connected, isNew, loading, onRetry, onDiscard, onOpen } = props;
+  const [limit, setLimit] = useState(SHOWN);
+  const atEnd = useRef(true);
+  const shownFrom = useRef(0);
+  const due = entries.length <= limit ? 0 : Math.floor((entries.length - limit) / STEP) * STEP;
+  const first = atEnd.current ? due : Math.min(due, shownFrom.current); // nothing goes while the user may be reading it
+  const { box, content, behind, toEnd, keepPlace } = useStickyEnd(entries.length, first, atEnd);
+  const sent = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    shownFrom.current = first;
+    const isNew = unanswered.some((message) => !sent.current.has(message.requestId));
+    sent.current = new Set(unanswered.map((message) => message.requestId));
+    if (isNew) toEnd(); // what the user sends is always seen
+  }, [first, unanswered, toEnd]);
+
+  const empty = !entries.length && !unanswered.length;
+  return (
+    <div className="transcript">
+      <div className="scroll" ref={box} tabIndex={0} role="log" aria-label="Messages" aria-busy={loading !== null}>
+        <div className="measure" ref={content}>
+          {first > 0 && (
+            <button
+              className="btn earlier"
+              onClick={() => {
+                keepPlace();
+                setLimit((n) => n + SHOWN);
+              }}
+            >
+              Show earlier messages
+            </button>
+          )}
+          {empty && <p className="empty">{loading ?? (isNew ? "Say something to start a new chat." : "Nothing was said here yet.")}</p>}
+          <Entries entries={first ? entries.slice(first) : entries} onOpen={onOpen} />
+          {unanswered.map((message) => (
+            <Unanswered key={message.requestId} message={message} connected={connected} onRetry={onRetry} onDiscard={onDiscard} />
+          ))}
+          {unanswered.some((message) => message.state === "waiting") && (
+            <p className="thinking">thinking<span aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></p>
+          )}
+        </div>
+      </div>
+      {behind && (
+        <button
+          className="btn newer"
+          onClick={() => {
+            toEnd();
+            box.current?.focus({ preventScroll: true }); // the button goes
+          }}
+        >
+          New messages ↓
+        </button>
+      )}
+    </div>
+  );
+});
+
+/**
+ * Keeps the end in view while the user is there, also when the size changes or the page was hidden. Otherwise `behind` tells of new entries.
+ * `keepPlace` before adding older ones on top.
+ */
+function useStickyEnd(count: number, first: number, atEnd: React.RefObject<boolean>) {
+  const box = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const fromEnd = useRef<number | null>(null);
+  const known = useRef(count);
+  const [behind, setBehind] = useState(false);
+
+  const toEnd = useCallback(() => {
+    atEnd.current = true;
+    setBehind(false);
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, []);
+
+  useEffect(() => {
+    const scroller = box.current!;
+    let top = scroller.scrollTop;
+    const onScroll = () => {
+      const up = scroller.scrollTop < top;
+      top = scroller.scrollTop;
+      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < AT_END_PX) {
+        atEnd.current = true;
+        setBehind(false);
+      } else if (up) atEnd.current = false; // else it is the text that got longer, and the size observer follows it
+    };
+    const sizes = new ResizeObserver(() => {
+      if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    sizes.observe(scroller);
+    sizes.observe(content.current!);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      sizes.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (count > known.current && !atEnd.current) setBehind(true);
+    known.current = count;
+  }, [count]);
+
+  const keepPlace = useCallback(() => {
+    fromEnd.current = box.current!.scrollHeight - box.current!.scrollTop;
+  }, []);
+  useLayoutEffect(() => {
+    if (fromEnd.current === null) return;
+    box.current!.scrollTop = box.current!.scrollHeight - fromEnd.current;
+    fromEnd.current = null;
+  }, [first]);
+
+  return { box, content, behind, toEnd, keepPlace };
+}
+
+/** The messages, with the days between them. Those of other chats are set apart, under the name of their chat. */
+const Entries = memo(function Entries({ entries, onOpen }: { entries: Entry[]; onOpen: (chatId: string) => void }) {
+  const now = useNow();
+  const groups: { chat?: ChatRef; day: string | null; entries: Entry[] }[] = [];
+  let day = "";
+  for (const entry of entries) {
+    const its = entry.at === null ? day : dayLabel(entry.at, now);
+    const group = groups.at(-1);
+    const sameChat = group && group.chat?.id === entry.chat?.id && group.chat?.title === entry.chat?.title;
+    if (sameChat && its === day) group.entries.push(entry);
+    else groups.push({ chat: entry.chat, day: its === day ? null : its, entries: [entry] });
+    day = its;
+  }
+  return groups.map(({ chat, day: newDay, entries: messages }) => (
+    <Fragment key={messages[0].key}>
+      {newDay && <p className="day">{newDay}</p>}
+      {chat ? (
+        <section className="other" aria-label={`Another chat: ${chat.title}`}>
+          <p className="where">
+            In another chat:{" "}
+            {chat.id ? <button type="button" title="Open this chat" onClick={() => onOpen(chat.id!)}>{chat.title}</button> : chat.title}
+          </p>
+          {messages.map((entry) => <Message key={entry.key} entry={entry} />)}
+        </section>
+      ) : (
+        messages.map((entry) => <Message key={entry.key} entry={entry} />)
+      )}
+    </Fragment>
+  ));
+});
+
+const Message = memo(function Message({ entry }: { entry: Entry }) {
+  const { role, text, at, via, speaker, quote, image } = entry;
+  const label = [entry.as, via, speaker, image && "Image"].filter(Boolean).join(" · ");
+  return (
+    <article className={role === "user" ? "message user" : "message neuro"}>
+      <span className="visually-hidden">{role === "user" ? "You:" : "Neuro:"}</span>
+      {label && <p className="label">{label}</p>}
+      {(text || quote) && (
+        <div className="body">
+          {quote && <p className="quote">Replying to {quote.name}: “{quote.text}”</p>}
+          {role === "user" ? text && <p>{plainReaction(text)}</p> : <Markdown text={text} />}
+        </div>
+      )}
+      <footer>
+        {at !== null && <time dateTime={new Date(at).toISOString()}>{timeLabel(at)}</time>}
+        {role === "assistant" && <CopyButton text={text} label="Copy message" />}
+      </footer>
+    </article>
+  );
+});
+
+interface UnansweredProps {
+  message: Outgoing;
+  connected: boolean;
+  onRetry: (message: Outgoing) => void;
+  onDiscard: (message: Outgoing) => void;
+}
+
+function Unanswered({ message, connected, onRetry, onDiscard }: UnansweredProps) {
+  return (
+    <article className={`message user ${message.state}`}>
+      <span className="visually-hidden">You:</span>
+      <div className="body"><p>{message.text}</p></div>
+      <footer role="status">
+        {message.state === "lost" && <span>The connection was lost. Neuro may have answered: this is checked once it is back.</span>}
+        {message.state === "failed" && (
+          <>
+            <span className="reason">{message.problem}</span>
+            <button className="btn" disabled={!connected} onClick={() => onRetry(message)}>Retry</button>
+            <button className="btn plain" onClick={() => onDiscard(message)}>Discard</button>
+          </>
+        )}
+      </footer>
+    </article>
+  );
+}
+
+// --------------------------------------------------------------- composer
+
+interface ComposerProps {
+  ref: React.Ref<HTMLTextAreaElement>;
+  text: string;
+  /** Why nothing can be sent now. */
+  offline: string | null;
+  ready: boolean;
+  onChange: (text: string) => void;
+  onSend: (text: string) => void;
+}
+
+function Composer({ ref, text, offline, ready, onChange, onSend }: ComposerProps) {
+  const canSend = ready && !offline && text.trim() !== "";
+  const submit = () => {
+    if (canSend) onSend(text.trim());
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    // While an input method composes, Enter picks a word. Some report that only as key code 229.
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    submit();
+  };
+  return (
+    <form
+      className="composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <div className="measure">
+        <textarea
+          ref={ref} className="input" rows={1} placeholder="Message Neuro" aria-label="Message Neuro" aria-describedby="chat-offline"
+          value={text} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
+        />
+        <button className="btn primary" disabled={!canSend}>Send</button>
+        <p id="chat-offline" role="status">{offline}</p>
+      </div>
+    </form>
+  );
+}

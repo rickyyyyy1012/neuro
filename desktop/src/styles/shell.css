@@ -1,0 +1,12 @@
+.shell { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); height: 100%; }
+.side { display: flex; flex-direction: column; gap: 24px; padding: 24px 12px 16px; border-right: 1px solid var(--line); }
+.side .brand { padding: 0 12px; font: 600 19px/1 var(--title); letter-spacing: 0.01em; }
+.side nav { display: grid; gap: 2px; }
+.side nav button { padding: 8px 12px; background: none; border: 0; border-radius: 6px; color: var(--soft); font-family: var(--title); text-align: left; cursor: pointer; }
+.side nav button:hover { background: var(--raised); color: var(--text); }
+.side nav button[aria-current="page"] { background: var(--pressed); color: var(--text); font-weight: 600; }
+.side nav .dot { display: inline-block; width: 6px; height: 6px; margin-left: 8px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.side .link { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 0 12px; font-size: 12.5px; color: var(--quiet); }
+.side .link::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot); }
+main { min-width: 0; height: 100%; overflow: hidden; }
+main > div { height: 100%; }

@@ -9,9 +9,11 @@ Read this first in a new session, then only the files that your task needs. Rule
 ```
 neuro.cmd      -> launcher.py: service and bot hidden, terminal chat in front
 neuro_tray.pyw -> service and bot only, behind a tray icon
+neuro.exe      -> desktop/: the same behind a tray icon, with a window: chat, brain, memory, settings, status
 
 terminal chat (ui/)          --client=terminal--+--> companion service (core/companion_service.py, 127.0.0.1)
 Discord bot   (discord_bot/) --client=discord---+      brain -> Gemini, history, memory, features, Fish TTS
+desktop app   (desktop/)     --client=terminal--+
                                 WebSocket /ws
 ```
 
@@ -28,7 +30,8 @@ Discord bot   (discord_bot/) --client=discord---+      brain -> Gemini, history,
 | Service alone | `service\.venv\Scripts\python -m core.companion_service` (`--fake`: no model or TTS calls) |
 | Bot alone | `discord_bot\.venv\Scripts\python -m discord_bot.bot` (needs the service) |
 | Terminal alone | `python -m app` |
-| Tests | `python -m pytest`; `python scripts/service_check.py` for the service, offline |
+| Desktop app | `npm run tauri build` in `desktop/`, then `desktop\src-tauri\target\release\neuro.exe`. More in `desktop/README.md` |
+| Tests | `python -m pytest`; `python scripts/service_check.py` for the service, offline; in `desktop/`: `npm test`, `npm run typecheck`, and `cargo test` in `src-tauri/` |
 
 Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` (each Gemini request), `tts_requests.jsonl`,
 `tool_calls.jsonl`, `consolidation.log`, `brief.log`, `backups.log`.
@@ -42,7 +45,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - Screenshots of the PC: the owner only, by text and by voice, whatever `voice_listen` says.
 - No patched libraries for Discord voice. Reading discord.py's private session, with exact pins, is accepted.
-- Terminal messages are mirrored to Discord. No avatar and no desktop window.
+- Terminal messages are mirrored to Discord, those from the desktop app too. No avatar.
+- The desktop app is only a client that also starts processes: brain, memory and bot stay in Python. Tauri 2, not the 3.0 alpha.
 - One voice (`[tts] voice_id`); only roleplay characters have others.
 - `/search` uses LangSearch. Do not bring back Gemini's Google Search grounding.
 - Three Python environments. fastembed's onnxruntime and davey 0.1.7 have no wheels for Python 3.15 on Windows, so this is not a mistake
@@ -153,6 +157,21 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   can still be recalled.
 - After a restart of the service an open page says "link expired": the token is new. The layout is computed on the event loop (0.4 s for 600 facts).
 
+## Desktop app
+
+- `desktop/src/` is the page (React), `desktop/src-tauri/` the Rust side. `lib/native.ts` is everything that goes between the two, `lib/types.ts` what
+  the service sends. The page talks to the service itself: WebSocket directly, HTTP through Tauri's plugin, because the service has no CORS headers.
+- `supervisor.rs` does what the tray does, on one thread: use what runs, start what does not, stop only what it started, never start again by itself.
+- The brain page is a second webview over ours (`brain.rs`, Tauri's `unstable` feature), since it forbids to be framed. It has no permission for
+  any command. What our page shows under it, toasts too, is hidden.
+- A turn for an unknown `chat_id` goes to the active chat, so a new chat comes from `POST /history/new`, with its first message only.
+- **Settings** (`core/settings_schema.py`): fields and types come from the dataclasses in `core/config.py`. A new one also needs an entry in `DETAILS`: its
+  text, its limits, and who must restart, looked up in the code that reads it. A test fails until then. Discord ids are strings there, because
+  JavaScript cannot hold them, and read-only.
+- `POST /settings` writes only what changed and never into an empty file. The service uses at once what it reads anew (`none` in `restart`).
+- A service from before the app has no `service_up` in `/status`: then the app only says that Neuro must be restarted.
+- To try the app without touching the real Neuro: `NEURO_ROOT` with another folder and port, and `NEURO_NO_BOT=1`.
+
 ## Terminal
 
 - It looks for the service once, at startup, and then all turns go through it. If the service starts later, restart the terminal; if it
@@ -171,6 +190,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Known issues
 
+- F1 in a terminal that was open already writes its old copy of the settings, and undoes what the desktop app has saved since. Saving from either
+  removes the comments in `config.toml`.
+- In the desktop app the first answer of a roleplay character has no name, because a reply event does not say who speaks. Labels such as
+  "Discord · Sam" are not in the history, so a restart of the app loses them.
 - Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service has no fallback for them.
 - `discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening goes on; the cause is unknown.
 - The history does not store who spoke, so everyone in a channel shares its last messages in the prompt.
@@ -182,6 +205,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, `/personality`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
 - The nightly pass with the real Gemini, the brain page, and the tray with the real service.
+- The desktop app with the real bot, model and keys. Its exe was tried on 2026-12-23 against throwaway folders with a stub model.
 - The streamed voice, the repair of a lost voice connection, a new reply cutting off the last one, and emoji being left out of speech.
 
 ## Ideas, nothing decided
