@@ -112,6 +112,7 @@ body.reading #panel { right: var(--drawer); }
 .plain li + li { border-top: 1px solid var(--line); }
 .timed li { display: grid; grid-template-columns: 108px 104px minmax(0, 1fr); gap: 12px; }
 .timed li > .wide { grid-column: 2 / -1; }
+#diary .wide { max-width: 68ch; white-space: pre-line; }
 .timed time, .timed .kind { color: var(--quiet); font-variant-numeric: tabular-nums; }
 .timed button { text-align: left; overflow-wrap: anywhere; }
 .timed button:hover { text-decoration: underline; text-underline-offset: 3px; }

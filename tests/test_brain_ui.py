@@ -314,7 +314,7 @@ def test_recent_events(tmp_path: Path) -> None:
     ]), encoding="utf-8")
     (memory / "diary").mkdir()
     entry = memory / "diary" / "2026-12-21.md"
-    entry.write_text("---\ndate: 2026-12-21\n---\n\n" + "calm " * 60, encoding="utf-8")
+    entry.write_text("---\ndate: 2026-12-21\n---\n\n" + "calm " * 60 + "\n\nThe end.\n", encoding="utf-8")
     at = (NOW - timedelta(days=1, hours=5)).timestamp()
     os.utime(entry, (at, at))
     data = feature(tmp_path).snapshot()
@@ -324,7 +324,7 @@ def test_recent_events(tmp_path: Path) -> None:
     ]
     assert [entry["summary"] for entry in data["consolidation_history"]] == ["1 new fact: 2 merges, 1 link", "Failed (GeminiError)"]
     [diary] = data["diary_entries"]
-    assert diary["date"] == "2026-12-21" and diary["preview"].startswith("calm calm") and len(diary["preview"]) <= 120
+    assert diary == {"date": "2026-12-21", "text": ("calm " * 60 + "\n\nThe end.")}  # all of it, not only the start
 
 
 def test_without_a_log_the_facts_know_about_the_passes(tmp_path: Path) -> None:

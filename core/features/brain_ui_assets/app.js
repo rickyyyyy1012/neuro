@@ -346,7 +346,7 @@ function drawTexts() {
   }) : nothing("li", "Nothing yet.")));
   draw("diary", data.diary_entries, () => (data.diary_entries.length ? data.diary_entries.map((entry) => {
     const item = element("li");
-    item.append(element("time", entry.date), element("span", entry.preview, "wide"));
+    item.append(element("time", entry.date), element("span", entry.text, "wide"));
     return item;
   }) : nothing("li", "No entries yet.")));
 }
