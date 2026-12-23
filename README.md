@@ -478,9 +478,6 @@ python -m pip install pytest pytest-asyncio discord.py numpy
 python -m pytest
 ```
 
-On Python 3.12 two tests in `tests/test_discord_voice.py` fail, because they wait for less time than its clock can measure. They pass on
-Python 3.15.
-
 To try something without keys, start the service with a fake brain, then the terminal chat (`python -m app`) in a second window:
 
 ```powershell
