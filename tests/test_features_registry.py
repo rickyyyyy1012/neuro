@@ -29,6 +29,10 @@ class Feature:
     def __init__(self) -> None:
         self.ticks: list[datetime] = []
         self.ticked = asyncio.Event()
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
 
     async def tick(self, now: datetime) -> None:
         self.ticks.append(now)
@@ -78,6 +82,7 @@ async def test_the_service_serves_routes_and_ticks() -> None:
         assert feature.ticks[0].tzinfo is not None
     finally:
         await server.stop()
+    assert feature.closed == 1
 
 
 def test_a_plain_tuple_is_a_guarded_route() -> None:
@@ -162,3 +167,26 @@ async def test_generate_text_without_search_has_no_tools_and_an_empty_answer_fai
     with pytest.raises(GeminiError, match="empty response"):
         await provider.generate_text("", CONTENTS, source="diary")
     assert len(models.calls) == 3  # one retry
+
+
+async def test_every_registered_feature_loads(tmp_path: Any, capsys: pytest.CaptureFixture[str],
+                                              caplog: pytest.LogCaptureFixture) -> None:
+    pytest.importorskip("discord")
+    from core.features._registry import FEATURES
+    from core.history import ChatHistory
+    from discord_bot.bot import NeuroBot
+    from discord_bot.config import DiscordConfig
+    from discord_bot.features._registry import FEATURE_MODULES, setup_features
+
+    config = AppConfig()
+    config.paths.memory_dir = str(tmp_path / "memory")
+    ctx = FeatureContext(config, model=None, history=ChatHistory(tmp_path / "history"), memory_dir=tmp_path / "memory",
+                         logs_dir=tmp_path / "logs")
+    loaded = load_features(ctx)
+    assert len(loaded) == len(FEATURES), capsys.readouterr().err
+    CompanionService(config, FakeBrain(), FakeTTS(), features=loaded).make_app()  # no two routes clash
+
+    bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=42), object())  # type: ignore[arg-type]
+    setup_features(bot, lambda: config)
+    assert not [r for r in caplog.records if "not loaded" in r.getMessage()] and FEATURE_MODULES
+    assert {"remind", "reminders", "unremind", "diary", "search", "doc"} <= {c.name for c in bot.tree.get_commands()}

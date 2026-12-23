@@ -4,7 +4,9 @@
 
     backups/2026-12-22-2015/
         vectors.db                                          copied with SQLite's backup API, then checked
-        summary.md  mood.json  idle_state.json  recent.jsonl
+        doc_vectors.db                                      the same way, if /doc was used
+        summary.md  mood.json  idle_state.json  recent.jsonl  and the other files in MEMORY_FILES
+        diary/  relationships/  summaries/                  the folders in MEMORY_DIRS
         history/*.jsonl
         config.toml                                         only with [backup] include_config = true
 
@@ -30,7 +32,11 @@ from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from core.history import DEFAULT_HISTORY_DIR
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MEMORY_FILES = ("summary.md", "mood.json", "idle_state.json", "recent.jsonl")
+MEMORY_FILES = (
+    "summary.md", "mood.json", "idle_state.json", "recent.jsonl", "mood_history.jsonl", "reminders.json",
+    "notes_to_self.md", "curiosity.json", "consolidation.json",
+)
+MEMORY_DIRS = ("diary", "relationships", "summaries")  # of .md files
 NAME_FORMAT = "%Y-%m-%d-%H%M"
 LOCK_TIMEOUT_S = 10.0  # how long another process may keep vectors.db locked before the backup gives up
 _NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-\d{4}")
@@ -71,7 +77,7 @@ def backup_due(dest_root: Path, now: datetime, interval_hours: float = 0.0) -> b
 def _give_up_if_locked(status: int, _remaining: int, _total: int) -> None:
     # Connection.backup() retries a locked database forever; SQLite already waited LOCK_TIMEOUT_S.
     if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-        raise BackupError(f"vectors.db was locked for {LOCK_TIMEOUT_S:.0f} s")
+        raise BackupError(f"the database was locked for {LOCK_TIMEOUT_S:.0f} s")
 
 
 def _copy_database(source: Path, target: Path) -> None:
@@ -97,18 +103,23 @@ def _integrity_check(path: Path) -> str:
 
 def _build(tmp_dir: Path, config: AppConfig, root: Path) -> None:
     memory_dir = root / config.paths.memory_dir
-    vectors = memory_dir / "vectors.db"
-    if vectors.exists():  # connecting to a missing file would create it
-        _copy_database(vectors, tmp_dir / "vectors.db")
-        result = _integrity_check(tmp_dir / "vectors.db")
-        if result != "ok":
-            raise BackupError(f"integrity_check failed: {result}")
-    else:
-        print(f"backup warning: {vectors} does not exist, skipped", file=sys.stderr)
+    for name in ("vectors.db", "doc_vectors.db"):
+        database = memory_dir / name
+        if database.exists():  # connecting to a missing file would create it
+            _copy_database(database, tmp_dir / name)
+            result = _integrity_check(tmp_dir / name)
+            if result != "ok":
+                raise BackupError(f"integrity_check failed: {result}")
+        elif name == "vectors.db":
+            print(f"backup warning: {database} does not exist, skipped", file=sys.stderr)
 
     for name in MEMORY_FILES:
         if (memory_dir / name).exists():
             shutil.copy2(memory_dir / name, tmp_dir / name)
+    for name in MEMORY_DIRS:
+        for file in (memory_dir / name).glob("*.md"):
+            (tmp_dir / name).mkdir(exist_ok=True)
+            shutil.copy2(file, tmp_dir / name / file.name)
 
     history_dir = root / DEFAULT_HISTORY_DIR
     if history_dir.is_dir():

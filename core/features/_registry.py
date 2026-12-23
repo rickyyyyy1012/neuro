@@ -2,10 +2,11 @@
 
 A feature is a module in ``core/features/`` whose name is in ``FEATURES``. It has one entry point::
 
-    def setup(ctx: FeatureContext) -> Any      # the feature: an object with one or both of the hooks below
+    def setup(ctx: FeatureContext) -> Any      # the feature: an object with any of the hooks below
 
     async def tick(self, now: datetime) -> None    # optional: called on every scheduler step
     def routes(self) -> list[Route]                # optional: HTTP endpoints of the service
+    def close(self) -> None                        # optional: called when the service stops
 
 ``tick`` gets the local time (timezone-aware), about every ``[idle] scheduler_interval_s`` seconds. It decides by
 itself whether anything is due, and must not block the event loop. What it raises is logged, nothing more.
@@ -33,7 +34,7 @@ from aiohttp import web
 
 from core.config import AppConfig
 
-FEATURES: list[str] = []
+FEATURES: list[str] = ["diary", "web_search", "doc_rag"]
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -86,6 +87,17 @@ async def tick_features(features: Sequence[Any], now: datetime) -> None:
             await tick(now)
         except Exception as exc:  # noqa: BLE001 - one feature must not stop the others, or the scheduler
             print(f"companion service: {type(feature).__name__} tick failed ({type(exc).__name__})", file=sys.stderr)
+
+
+def close_features(features: Sequence[Any]) -> None:
+    for feature in features:
+        close = getattr(feature, "close", None)
+        if close is None:
+            continue
+        try:
+            close()
+        except Exception as exc:  # noqa: BLE001 - the service is stopping, and the others must close too
+            print(f"companion service: {type(feature).__name__} close failed ({type(exc).__name__})", file=sys.stderr)
 
 
 def feature_routes(features: Sequence[Any]) -> list[Route]:

@@ -112,7 +112,9 @@ from aiohttp import WSMsgType, web
 from core.backups import REPO_ROOT, backup_dir, backup_due, log_backup, run_backup
 from core.config import AppConfig
 from core.emoji import strip_emoji
-from core.features._registry import FeatureContext, Handler, feature_routes, load_features, tick_features
+from core.features._registry import (
+    FeatureContext, Handler, close_features, feature_routes, load_features, tick_features,
+)
 from core.history import (
     ROLEPLAY_TITLE_MAX_CHARS,
     SCENARIO_MAX_CHARS,
@@ -348,6 +350,7 @@ class CompanionService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        close_features(self.features)  # before the cleanup, which waits for running requests such as /doc/add
         for ws in list(self._sockets):
             await ws.close()
         if self._runner is not None:
