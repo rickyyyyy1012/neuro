@@ -3,6 +3,7 @@
 One command is two messages: the user's ``/remind in duration=5m text=tea`` and Neuro's answer. The service appends them
 (``POST /history/append``) without asking the model. A command is only recorded where the bot also listens: in a mapped
 channel, or, with ``[discord] record_commands_in_roleplay``, in a roleplay. Failing to record one is worth a log line only.
+A command can stay out of the history with ``UNRECORDED_KEY``.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ log = logging.getLogger("discord_bot.commands")
 ARGS_MAX_CHARS = 200
 REPLY_MAX_CHARS = 800
 REPLY_KEY = "neuro_reply"  # in ``interaction.extras``: what the bot answered
+UNRECORDED_KEY = "neuro_unrecorded"  # the same place: True keeps the command out of the history
 _PLACEHOLDER = re.compile(r"(?:.{1,40} is )?thinking(?:\.{3}|…)?", re.IGNORECASE)
 
 
@@ -95,7 +97,7 @@ class CommandLog:
         return isinstance(meta, dict) and meta.get("mode") == ROLEPLAY_MODE
 
     async def _record(self, interaction: Any, command: Any, reply: str | None) -> None:
-        if not self.config.record_commands or interaction.user.bot:
+        if not self.config.record_commands or interaction.user.bot or interaction.extras.get(UNRECORDED_KEY):
             return
         chat = self._chat(interaction.channel_id)
         if chat is None:

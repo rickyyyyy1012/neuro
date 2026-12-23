@@ -14,6 +14,7 @@ It registers its commands and loops, and may use only this of the bot:
 - ``bot.add_listener(fn, "on_message")``  ``await fn(message)`` sees every message before the bridge; True = dealt with
 - ``bot.bridge.listens_to(message)``  whether a message is a person's, in a mapped channel or roleplay thread
 - ``bot.bridge.on_message(message, said=..., attachments=[...])``  the usual chat turn, with more text or other attachments
+- ``interaction.extras[UNRECORDED_KEY] = True``  keeps a command out of the chat history (``discord_bot/command_log.py``)
 - ``bot.config.owner_user_id``      0 = nobody is the owner
 - ``bot.service.get_json(path)`` / ``post_json(path, body, timeout_s=None)``  the companion service: None for a 404,
                                     ``ServiceUnavailable`` for anything else that is not a 200
@@ -39,7 +40,8 @@ from core.config import AppConfig
 
 log = logging.getLogger("discord_bot.features")
 
-FEATURE_MODULES: list[str] = ["reminders", "diary", "web_search", "doc_rag", "tts_attach", "voice_notes", "misc_cmds"]
+FEATURE_MODULES: list[str] = ["reminders", "diary", "web_search", "doc_rag", "tts_attach", "voice_notes", "misc_cmds",
+                              "personality"]
 
 
 def setup_features(bot: Any, get_config: Callable[[], AppConfig], names: Sequence[str] | None = None) -> None:

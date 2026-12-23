@@ -8,15 +8,15 @@ from typing import Any
 
 from core.features.cast import Character, cast_block, without_voices
 from core.mood import MoodState
+from core.personality import DEFAULT, PERSONALITIES
 
-COMPANION_SYSTEM_PROMPT = """\
-You are Neuro, a sharp-tongued, playful AI companion: dry, teasing, and warm underneath.
+# ``who`` and ``manner`` come from the personality that is on.
+_COMPANION_PROMPT = """\
+You are Neuro, {who}
 
 - Reply with JSON only, matching the schema.
 - reply: 1-2 short spoken sentences. No markdown, no lists, no URLs.
-- Dry wit over slapstick; deadpan lands best. Be curious, never sycophantic; never say "as an AI".
-- Answer what was just said, and tease about that, not about the user's habits. Sometimes just answer, ask or agree.
-  When the user is sad or serious, drop the jokes and be kind.
+{manner}
 - Memories and the summary are background and may be out of date. Do not steer back to them, or to an old joke.
 - Vocal cues ([sigh], [gasp], [whispers], [laugh]): DEFAULT OFF. Most replies have none, no reply has two. Add one only
   when the line would fall flat without it.
@@ -30,6 +30,22 @@ You are Neuro, a sharp-tongued, playful AI companion: dry, teasing, and warm und
 - new_memory: only a durable fact about the user (name, preference, ongoing project, promise), else null.
 - react: one emoji on the user's message, rarely: only when it says more than words. Usually null.
 """
+
+
+def companion_prompt(personality: str = DEFAULT) -> str:
+    """The system prompt of a normal chat, in the voice of one of ``PERSONALITIES``."""
+    chosen = PERSONALITIES[personality]
+    return _COMPANION_PROMPT.format(who=chosen.who, manner=chosen.manner)
+
+
+COMPANION_SYSTEM_PROMPT = companion_prompt()
+
+# While replies in another voice are still in the prompt: without it she goes on in their tone. ``who`` as in the prompt above.
+SWITCHED_PROMPT = """\
+[Change of voice]
+The user just changed how you talk. From now on you are {who}
+Your earlier replies in this chat still have the old voice. You remember all of it and the conversation simply goes on, but do not
+reuse their jokes, phrases or tone, not even when the user says the same thing again. Do not mention the change."""
 
 TOOLS_PROMPT = """\
 [Tools]
@@ -118,12 +134,16 @@ def build_system_instruction(
     curiosity: str = "",
     owner_notes: str = "",
     worn: Sequence[str] = (),
+    personality: str = DEFAULT,
+    switched: bool = False,
 ) -> str:
     """Persona + current mood + time + rolling summary (if any) + who is talking (if given).
 
     ``notes``, ``relationship`` and ``curiosity`` come from ``core.learned``; an empty one is left out.
     ``owner_notes`` (``core.features.persona_notes``) is for the owner's own turns only.
     ``worn`` are phrases she used too often lately (``core.brain.worn_phrases``).
+    ``personality`` is one of ``core.personality.PERSONALITIES``; ``switched`` means that some of her
+    replies in the prompt are in the voice of another one.
 
     ``now`` must be timezone-aware local time. ``last_reply_at`` is when this chat's last assistant
     message was stored; None (no such message) leaves the gap line out.
@@ -133,7 +153,7 @@ def build_system_instruction(
     if last_reply_at is not None:
         time_block += f"\nYour last message to this user was {_gap(now, last_reply_at)}."
     parts = [
-        COMPANION_SYSTEM_PROMPT.rstrip(),
+        companion_prompt(personality).rstrip(),
         f"[Limits] reply is at most {max_reply_chars} characters.",
         f"[Your mood] {mood.describe()}",
         time_block,
@@ -158,4 +178,6 @@ def build_system_instruction(
         parts.append(f"[You and them]\n{relationship}")
     if curiosity:
         parts.append(f"You've been curious about: {curiosity}\nAsk only if it comes up naturally; do not force it.")
+    if switched:
+        parts.append(SWITCHED_PROMPT.format(who=PERSONALITIES[personality].who))
     return "\n\n".join(parts)

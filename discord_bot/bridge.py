@@ -15,6 +15,7 @@ import uuid
 
 import discord
 
+from core.personality import PERSONALITIES
 from discord_bot.bridge_history import HistoryViews
 from discord_bot.bridge_roleplay import RoleplayThreads
 from discord_bot.bridge_screen import SCREENSHOT_FAILED_NOTE, ScreenTurns, take_screenshot
@@ -190,6 +191,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         owner = self.config.owner_name
         if posted_for(message.content):
             return  # someone's own words, only posted by the bot
+        if message.content in {personality.switched for personality in PERSONALITIES.values()}:
+            return  # a switch stays out of the chat, see discord_bot/features/personality.py
         is_owner = payload.user_id == self.config.owner_user_id
         name = owner if is_owner else payload.member.display_name if payload.member is not None else "someone"
         text = f'[{name} reacted {payload.emoji} to your message: "{message.content[:REACTION_QUOTE_CHARS]}"]'
