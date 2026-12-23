@@ -33,7 +33,7 @@ So text and spoken replies need about 300 MB. With 512 MB, leave listening off.
    | File | Why |
    |---|---|
    | `config.toml` | your own copy, with the real Discord ids. Never commit it |
-   | `memory/` | what Neuro remembers. Leave out `service.json`, `bot.lock` and `vectors.db.bak` |
+   | `memory/` | what Neuro remembers. Leave out `service.json`, `bot.lock` and the `vectors.db*.bak` files |
    | `history/` | the chats |
    | `discord_bot/thread_registry.json` | only if running roleplay threads should go on |
 

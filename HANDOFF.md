@@ -11,7 +11,9 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 14 (hosted mode, fastembed) is on master, see "Phases".
 - Phase 15 (the service in its own Python 3.12 venv) is on master, see "Phases".
 - Phase 16 (auto voice follow) is on master, see "Phases".
-- Tests: 573 Python (2026-12-22); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
+- Phase 17 (eight features: reminders, diary, /search, /doc, brain dashboard, self-learning, tones, roleplay cast) is on master,
+  see "Phases". **Restart the service and the bot together.**
+- Tests: 834 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 ### How it fits together
@@ -86,8 +88,10 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - Something said in the call while an answer is still being made also gets `busy` ("Still answering").
 - `logs/discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening went
   on; the cause was not looked into.
-- History does not store who spoke, and a channel's last 12 messages go into the prompt whoever is talking. So a guest
+- History does not store who spoke (only `as` for a roleplay character), and a channel's last 12 messages go into the prompt whoever is talking. So a guest
   in a channel still sees what was said in that channel, but no longer the owner's facts or summary.
+- Slash command answers are public in their channel, also those of `/diary`, `/reminders` and refusals: `NeuroBot._answer` has no
+  ephemeral option. Guests in a mapped channel can `/doc ask` about the owner's documents (as specified).
 - If `neuro_tray.pyw` is killed (Task Manager), its service and bot keep running, and the next tray does not stop them.
 
 ### Candidates for a next phase (ideas only, nothing decided)
@@ -256,6 +260,27 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     than the owner's holds it there in the same way; otherwise the next check would undo the `/join`.
   - AFK and stage channels are not joined; the bot stays where it was. `/vmute` survives a move, but not leaving.
   - A channel it cannot join is tried again after 60 s at the earliest. The same problem is logged once as a warning.
+- Phase 17 — EIGHT FEATURES — DONE (not checked live). `FEATURE_MATRIX.md` has the files and tests of each.
+  - **Scaffold:** the two `_registry.py` files. Service features get a `FeatureContext`; the bot's get the bot itself.
+  - **Reminders:** `/remind in <10s..30d> <text>`, `/reminders`, `/unremind <id>`. The BOT writes `memory/reminders.json`, the
+    service has no part in it. Checked every 20 s, posted before it is removed; it can ping only the one who asked.
+  - **Diary:** `/diary today | list | show <day>`, owner only (Discord allows no plain `/diary` next to subcommands). One entry per
+    local day in `memory/diary/`, never rewritten: an entry made at noon does not know the evening. Delete the file to redo it.
+  - **/search:** one `generate_text(search=True)` call. Links come from the grounding metadata only; those in the model's text are
+    made unclickable. Google's "search suggestions" are not shown; whether its terms want them was not checked.
+  - **Doc RAG:** `/doc add | ask | list | remove`, `memory/doc_vectors.db`. Embedding in a thread, SQLite on the event loop.
+  - **Brain dashboard:** tray "Open Brain", or `/brain?token=` with the token from `memory/service.json`.
+  - **Self-learning:** `vectors.db` gets new columns and a `relations` table at the first start (copy first:
+    `memory/vectors.db.pre-consolidation.bak`; checked on a copy of the real one: 81 entries, all identical). A search ranks by
+    similarity x importance x 0.97^days since last use. `core/features/consolidation.py` runs the nightly pass,
+    `guest_summary.py` the summaries of guests. The prompt alone keeps paraphrased personal facts out of `notes_to_self.md`; the
+    code only catches names, ids and word-for-word copies. State: `memory/consolidation.json`; log: `logs/consolidation.log`.
+  - **Curiosity:** the first question of a speaker is offered in each of their turns until a reply asks it (`learned.is_asked`: a
+    question mark and half of the longer words).
+  - **Tones:** the brain's JSON has an optional `tone`; `[tts.voices]` maps it to a Fish voice. No tone, or one without a voice,
+    is said in `[tts] voice_id`. The spec also said "no TTS if tone missing"; taken literally that would silence her at random.
+  - **Roleplay cast:** `Cast: Name | voice_id` in the scenario, also several in one line. `[as: Name]` is cut off the reply and
+    kept as `"as"` in the history, so that the model still knows who spoke. The character's voice wins over the tone.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -277,8 +302,9 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - History: history/<chat_id>.jsonl, first line is meta {"type":"meta",...}; a roleplay also has "mode" and "scenario"
 - Turns without a chat id go to `[discord] active_chat_id` (default "Companion"; the user's own chat is titled "chat")
 - Memory: recent buffer scoped per chat; summary.md is the owner's; vectors.db is per speaker, across chats
-- JSON brain schema: reply, mood_delta, new_memory, react
-- Telemetry log_request has optional source field ("chat" | "proactive" | "title")
+- JSON brain schema: reply, mood_delta, new_memory, react, tone (optional)
+- Telemetry log_request has optional source field ("chat" | "proactive" | "title" | "diary" | "search" | "doc" |
+  "consolidation" | "summary")
 
 ## Gotcha — thinking_level vs max_output_tokens
 At `[model] thinking_level = MINIMAL`, `max_output_tokens=512` is fine.
@@ -298,6 +324,7 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
+- Phase 17: everything with the real Gemini, Discord and Fish. The dashboard was looked at in a browser with made-up data.
 - Phase 16: everything in a real call (join, move, leave, `/leave` while you stay, `/autovoice off`).
 - Phase 14: everything on Linux (the packages resolve for it; the start script ran under Git Bash only), and `/join` + `/leave`
   with the new Whisper loading in a real call.
