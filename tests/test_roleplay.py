@@ -153,7 +153,7 @@ async def test_a_normal_turn_is_unchanged(tmp_path: Path) -> None:
     assert "They talked about work." in system and "[Limits] reply is at most 300 characters." in system
     assert "likes espresso" in model.calls[0]["contents"][0]["parts"][0]["text"]
     assert memory.calls == ["retrieve", "summary", "add_fact"] and result.new_memory == RAW["new_memory"]
-    assert result.mood["energy"] == pytest.approx(0.6) and len(result.reply) <= 300
+    assert result.mood["energy"] == pytest.approx(0.6, abs=0.02) and len(result.reply) <= 300
 
 
 async def test_the_roleplay_cap_is_configurable(tmp_path: Path) -> None:

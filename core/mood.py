@@ -14,7 +14,8 @@ from typing import Any, Mapping
 
 DEFAULT_MOOD_PATH = Path("memory/mood.json")
 NEUTRAL = 0.5
-DECAY_PER_HOUR = 0.03
+HALF_LIFE_H = 2.0  # of the distance to neutral while nothing happens
+SETTLE = 0.12  # how much of that distance every turn takes back: the model nudges up far more often than down
 MOOD_HISTORY_NAME = "mood_history.jsonl"
 HISTORY_INTERVAL_S = 3600.0
 HISTORY_MIN_CHANGE = 0.02  # of either dial; smaller ones, such as the slow decay, wait for the hourly line
@@ -28,10 +29,10 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _toward_neutral(value: float, step: float) -> float:
-    if value > NEUTRAL:
-        return max(NEUTRAL, value - step)
-    return min(NEUTRAL, value + step)
+def _nudged(value: float, delta: float) -> float:
+    """``value`` after one turn. In the half towards which ``delta`` points, it counts less the closer the end is."""
+    room = 1.0 - value if delta > 0 else value
+    return _clamp(value - SETTLE * (value - NEUTRAL) + delta * min(1.0, 2.0 * room))
 
 
 @dataclass(slots=True)
@@ -75,19 +76,19 @@ class MoodState:
     # ---------------------------------------------------------------- changes
 
     def apply_delta(self, delta: Mapping[str, float]) -> None:
-        """Add ``delta['energy']`` / ``delta['mischief']`` and clamp to 0..1."""
-        self.energy = _clamp(self.energy + float(delta.get("energy", 0.0) or 0.0))
-        self.mischief = _clamp(self.mischief + float(delta.get("mischief", 0.0) or 0.0))
+        """One turn: settle a little, then add ``delta['energy']`` / ``delta['mischief']``, less near an end."""
+        self.energy = _nudged(self.energy, float(delta.get("energy", 0.0) or 0.0))
+        self.mischief = _nudged(self.mischief, float(delta.get("mischief", 0.0) or 0.0))
 
     def decay(self, now: datetime | None = None) -> None:
-        """Pull both dials toward 0.5 by 0.03 per hour elapsed since ``updated_at``."""
+        """Halve the distance of both dials to 0.5 for every ``HALF_LIFE_H`` since ``updated_at``."""
         now = now or _now()
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         hours = max(0.0, (now - self.updated_at).total_seconds() / 3600.0)
-        step = hours * DECAY_PER_HOUR
-        self.energy = _toward_neutral(self.energy, step)
-        self.mischief = _toward_neutral(self.mischief, step)
+        left = 0.5 ** (hours / HALF_LIFE_H)
+        self.energy = NEUTRAL + (self.energy - NEUTRAL) * left
+        self.mischief = NEUTRAL + (self.mischief - NEUTRAL) * left
         self.updated_at = now
 
     def describe(self) -> str:

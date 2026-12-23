@@ -22,6 +22,7 @@ from core.brain import (
     last_reply_at,
     parse_and_validate,
     speaker_key,
+    worn_phrases,
 )
 from core.config import AppConfig, CompanionSection, MemorySection, ModelSection
 from core.history import ChatHistory
@@ -317,8 +318,7 @@ def test_default_clock_is_local_time_with_a_timezone_name(tmp_path: Path) -> Non
 
 
 def test_persona_time_rule() -> None:
-    assert "Do NOT open a reply by stating the time" in COMPANION_SYSTEM_PROMPT
-    assert "Most replies should not mention the time" in COMPANION_SYSTEM_PROMPT
+    assert "do not mention the time, the late" in COMPANION_SYSTEM_PROMPT
 
 
 # ------------------------------------------------------------------ brain
@@ -542,7 +542,7 @@ async def test_generate_json_network_retry_once_on_fallback(tmp_path: Path) -> N
 
 def test_persona_prompt_in_system_instruction() -> None:
     text = build_system_instruction(MoodState(), NOW)
-    assert text.startswith("You are Neuro, a sharp-tongued, playful AI companion.")
+    assert text.startswith("You are Neuro, a sharp-tongued, playful AI companion")
     assert "[sigh], [gasp], [whispers], [laugh]" in text
     assert "react briefly to something visibly on screen" in text
     assert not re.search(r"\borb\b|emotion|sfx", text)
@@ -551,18 +551,46 @@ def test_persona_prompt_in_system_instruction() -> None:
 def test_persona_keeps_vocal_cues_off_by_default() -> None:
     """Guard: softer wording ("sparingly") had the model laughing in almost every reply."""
     assert "DEFAULT OFF" in COMPANION_SYSTEM_PROMPT
-    assert "NEVER use [laugh] in two consecutive replies" in COMPANION_SYSTEM_PROMPT
-
-
-def test_persona_allows_at_most_one_cue_per_reply() -> None:
-    assert "AT MOST ONE" in COMPANION_SYSTEM_PROMPT
+    assert "no reply has two" in COMPANION_SYSTEM_PROMPT  # both limits are also in enforce_cues
 
 
 def test_persona_emoji_and_react_rules() -> None:
     assert "no emoji" not in COMPANION_SYSTEM_PROMPT
-    assert "up to 2 unicode emojis per reply" in COMPANION_SYSTEM_PROMPT
+    assert "most replies have none, no reply more than 2" in COMPANION_SYSTEM_PROMPT
     assert "Never :shortcode: syntax" in COMPANION_SYSTEM_PROMPT
-    assert "- react: optional single emoji" in COMPANION_SYSTEM_PROMPT
+    assert "- react: one emoji" in COMPANION_SYSTEM_PROMPT
+
+
+def test_worn_phrases_are_openers_and_what_was_said_twice() -> None:
+    def said(*replies: str) -> list[dict[str, str]]:
+        return [m for r in replies for m in ({"role": "user", "content": "hi"}, {"role": "assistant", "content": r})]
+
+    history = said("Oh, look at that thing.", "One two three.", "[sigh] Famous last words, Sam.", "Four five six.", "Well, famous last words ✨",
+                   "Seven!")
+    history += [{"role": "user", "content": "/status"}, {"role": "assistant", "content": "Requests today: 5"}]
+    assert worn_phrases(history) == ["four five six", "well famous last", "seven", "famous last words"]
+    assert worn_phrases([]) == []
+
+
+async def test_worn_phrases_are_in_the_prompt_but_not_in_a_roleplay(tmp_path: Path) -> None:
+    model = _FakeModel()
+    brain = _brain(tmp_path, model)
+    scene = brain.history.create_roleplay_chat("Space", "On a ship.")
+    for chat in (None, None, scene, scene):
+        await brain.companion_turn("hi", chat_id=chat)
+    assert ["[Worn out]" in call["system"] for call in model.calls] == [False, True, False, False]
+
+
+async def test_a_proactive_turn_knows_what_she_brought_up_before(tmp_path: Path) -> None:
+    model = _FakeModel()
+    brain = _brain(tmp_path, model)
+    chat = brain.companion_chat_id()
+    for role, text in (("user", "hi"), ("assistant", "hello"), ("assistant", "How is the cake?"), ("user", "ok"), ("assistant", "good")):
+        brain.history.append(chat, role, text)
+    await brain.proactive_turn("Say something.")
+    await brain.companion_turn("hey")
+    first, second = (call["contents"][-1]["parts"][0]["text"] for call in model.calls)
+    assert first.endswith("Choose another subject:\n- How is the cake?") and second == "hey"
 
 
 async def test_reaction_turn_hides_quoted_cues_from_the_model(tmp_path: Path) -> None:
