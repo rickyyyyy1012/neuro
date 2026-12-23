@@ -52,3 +52,21 @@ def test_decay_never_overshoots_neutral() -> None:
 def test_describe() -> None:
     text = MoodState(energy=0.8, mischief=0.2, updated_at=T0).describe()
     assert "energy high" in text and "mischief low" in text
+
+
+def test_mood_history_has_a_line_per_change_and_per_hour(tmp_path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from core.mood import MOOD_HISTORY_NAME, MoodState, read_mood_history, record_mood
+
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+    MoodState(energy=0.5, mischief=0.5, updated_at=now).save(tmp_path / "mood.json")
+    assert read_mood_history(tmp_path) == []
+    assert record_mood(tmp_path, now)
+    assert not record_mood(tmp_path, now + timedelta(minutes=59))
+    assert record_mood(tmp_path, now + timedelta(minutes=60))
+    MoodState(energy=0.8, mischief=0.5, updated_at=now + timedelta(minutes=61)).save(tmp_path / "mood.json")
+    assert record_mood(tmp_path, now + timedelta(minutes=61))
+    with (tmp_path / MOOD_HISTORY_NAME).open("a", encoding="utf-8") as f:
+        f.write("half a li")
+    assert [p["energy"] for p in read_mood_history(tmp_path)] == [0.5, 0.5, 0.8]
