@@ -15,7 +15,7 @@ use this to orient, then read only files relevant to the next phase.
   is on master, see "Phases".
 - Phase 20 (tones removed, `/search` through LangSearch) is on master, see "Phases". **Restart the service
   and the bot together.**
-- Phase 22a (the brain page as a 3D cloud) is on the branch `feat/brain-constellation`, not merged, see "Phases". Restart the service for it.
+- Phase 22a (the brain page as a 3D cloud) is on master, see "Phases". Restart the service for it.
 - Tests: 887 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
@@ -304,7 +304,7 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     command in the chat that is open in the terminal; ordinary Discord turns never go there.
   - A failed append is not tried again: after a timeout it may have been written, and would be there twice.
   - Commands take up some of the 12 messages of history in a prompt, and `/diary today` reads them as part of the day.
-- Phase 22a — CONSTELLATION BRAIN — DONE (branch `feat/brain-constellation`; looked at in a browser with made-up data and with a
+- Phase 22a — CONSTELLATION BRAIN — DONE (merged; looked at in a browser with made-up data and with a
   copy of the real memory, not yet through the real service and tray):
   - **Page:** `brain_ui_assets/`: `app.js` (page), `cloud.js` (three.js scene), `logic.mjs` (pure helpers, `test_logic.mjs`),
     `vendor/three.module.min.js` 0.170.0. Tabs Mind, Memories, Learnings, Activity; a drawer per memory; search; labels; focus mode.
