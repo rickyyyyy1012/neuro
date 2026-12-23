@@ -368,7 +368,7 @@ This is what leaves your PC:
 | It goes to | What | When |
 |---|---|---|
 | Google (Gemini) | your message and picture, the last 12 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, each reaction to one of hers, and when she speaks up by herself |
-| Google (Gemini) | a picture of your main monitor | when you seem to ask for it, or while `/watch` is on |
+| Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
 | Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, the diary, the daily brief, the nightly tidying, `/doc ask` and `/search` |
 | Fish Audio | the text that she speaks | in calls and with `/say` |
 | LangSearch | the words she searches for | web search |
@@ -380,9 +380,10 @@ Good to know:
   [Gemini API terms](https://aistudio.google.com/docs/terms) say not to send personal, sensitive or confidential things that way. In the EEA,
   Switzerland and the UK the stricter rules for paid use apply to the free tier too, but if you let other people there use your Neuro,
   the terms ask for a paid plan.
-- **She is quick to look at your screen.** On Discord, a sentence of yours like "check out the new monitor I bought" is enough to send a
-  screenshot to Google. With `screen_trigger_phrases = []` under `[discord]` she looks only on `/screenshot` and `/watch`. Screenshots are
-  never saved or posted, but her answer is posted in the channel.
+- **Asking her to look at your screen sends a picture of it to Google.** On Discord, plain words are enough, such as "what's on my
+  screen?", "look at my screen" or "take a screenshot". Only mentioning a screen is not meant to count, but she goes by the wording and can
+  get it wrong. With `screen_trigger_phrases = []` under `[discord]` she looks only on `/screenshot` and `/watch`. Screenshots are never
+  saved or posted, but her answer is posted in the channel.
 - **Forgetting only hides a memory,** and the chat that it came from stays. To clear your PC, see
   [Backups, updates and starting over](#backups-updates-and-starting-over). What is on Discord you delete there.
 
