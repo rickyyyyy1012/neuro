@@ -20,6 +20,7 @@ from discord_bot import bridge_screen as screen_part, voice_receive as receive_m
 from discord_bot.bridge import Bridge  # noqa: E402
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config  # noqa: E402
 from discord_bot.messages import posted_for  # noqa: E402
+from discord_bot.voice import StreamSource  # noqa: E402
 from discord_bot.voice_receive import FrameDecoder, Segmenter, VoiceReceiver, decrypt, make_sink  # noqa: E402
 
 CHAT_ID, OWNER_ID, GUEST_ID = 42, 7, 8
@@ -574,15 +575,14 @@ async def test_only_the_owners_voice_can_trigger_a_screenshot(monkeypatch: pytes
 
 
 @pytest.mark.usefixtures("libraries")
-async def test_joining_starts_listening_and_speaking_never_ends_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("discord_bot.voice.discord.FFmpegPCMAudio", lambda stream, pipe: stream)
+async def test_joining_starts_listening_and_speaking_never_ends_it() -> None:
     bridge, _channel, _service = _bridge()
     voice_channel = FakeVoiceChannel()
     assert await bridge.join_voice(voice_channel) == "joined General"
     client = voice_channel.client
     assert voice_channel.options == {"self_deaf": False, "cls": FakeClient} and client.listening
-    await bridge.voice.play_bytes(b"one")
-    await bridge.voice.play_bytes(b"two")  # cuts off the first
+    assert bridge.voice._start(StreamSource())  # noqa: SLF001
+    assert bridge.voice._start(StreamSource())  # noqa: SLF001 - cuts off the first
     assert client.playing and client.listening
     await bridge.toggle_voice_mute()
     assert not client.playing and client.listening

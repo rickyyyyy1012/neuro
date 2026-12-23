@@ -273,16 +273,19 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         if kind in ("reply", "proactive"):
             target = self._target(event, event.get("input_source"))
             self._pending.pop(str(event.get("request_id")), None)
+            # Before posting: Discord takes a moment for that.
+            if event.get("speak") and self.voice.is_connected() and not self.voice.muted:
+                self._speech += 1
+                task = asyncio.create_task(self._speak_reply(
+                    str(event.get("id")), self._speech, spoken_turn=event.get("input_source") == "discord-voice"
+                ))
+                self._speech_tasks.add(task)
+                task.add_done_callback(self._speech_tasks.discard)
             reply = str(event.get("reply") or "")
             if reply and self._shows(event):
                 await send(target, reply)
                 await self._react(event)
             await self.report_voice(only_changes=True)
-            if event.get("speak") and self.voice.is_connected() and not self.voice.muted:
-                self._speech += 1
-                task = asyncio.create_task(self._speak_reply(str(event.get("id")), self._speech))
-                self._speech_tasks.add(task)
-                task.add_done_callback(self._speech_tasks.discard)
         elif kind == "user_message":
             source = str(event.get("source") or "other")
             if source in ("discord", "discord-reaction", "discord-voice") or event.get("request_id") in self._pending:
@@ -323,14 +326,14 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                                      image=image, source="discord-voice"):
             await send(channel, SERVICE_DOWN)
 
-    async def _speak_reply(self, reply_id: str, number: int) -> None:
+    async def _speak_reply(self, reply_id: str, number: int, *, spoken_turn: bool = False) -> None:
+        def wanted() -> bool:  # no newer reply, and not muted in the meantime
+            return number == self._speech and not self.voice.muted
+
         try:
-            audio = await self.service.get_audio(reply_id)
+            await self.voice.play_stream(self.service.stream_audio(reply_id), wanted=wanted, spoken_turn=spoken_turn)
         except ServiceUnavailable as exc:
             log.error("no audio for a reply (%s)", exc)
-            return
-        if audio and number == self._speech and not self.voice.muted:
-            await self.voice.play_bytes(audio)
 
     async def report_voice(self, *, only_changes: bool = False) -> None:
         """Tell the service whether we are in a call, so that it knows who should speak."""

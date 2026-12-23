@@ -35,6 +35,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   Neuro uses by herself.
 - **24:** the fallback model on 5xx, messages wait instead of getting "busy", and interrupting Neuro in a call (confirmed by the user in a
   real call, 2026-12-23).
+- **25:** maintenance. The voice is played while it is made; `bot.py` split; persona, mood and unprompted messages tuned after the real chats; the owner's
+  summary is kept up to date again; the voice reconnect fixed; short docs.
 
 There were no phases 12b, 18 and 19 in the documents.
 

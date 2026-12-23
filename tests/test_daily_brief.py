@@ -412,7 +412,7 @@ async def test_through_the_real_service_into_the_right_channel(world: World) -> 
         pass
 
     bridge.report_voice = report
-    bridge.voice = SimpleNamespace(is_connected=lambda: True, muted=False, play_bytes=play)
+    bridge.voice = SimpleNamespace(is_connected=lambda: True, muted=False, play_stream=play)
     await bridge.on_event({**event, "chat_id": "Friends"})
     assert friends.id == FRIENDS_ID and friends.sent == [event["reply"]] and main.sent == []
     await bridge.on_event({**event, "chat_id": "Not mapped"})

@@ -43,10 +43,10 @@ class FakeVoiceClient:
         assert not self.playing  # the real client refuses this
         self.playing = True
         self.source = source
-        self.log.append(bytes(source._pcm) if isinstance(source, StreamSource) else source.audio)
+        self.log.append(bytes(source._pcm))
 
     def stop(self) -> None:
-        if self.playing and isinstance(self.source, StreamSource):
+        if self.playing:
             self.source.cleanup()  # the real player thread does this within 20 ms
         self.playing = False
         self.log.append("stop")
@@ -85,28 +85,16 @@ class FakeService:
             self.states.append({"in_voice": in_voice, "muted": muted, "channel_id": channel_id})
         return self.up
 
-    async def get_audio(self, reply_id: str) -> bytes:
+    async def stream_audio(self, reply_id: str) -> AsyncIterator[bytes]:
         self.fetched.append(reply_id)
         if reply_id in self.gates:
             await self.gates[reply_id].wait()
         if reply_id == "broken":
             raise ServiceUnavailable("HTTP 502")
-        return reply_id.encode()
-
-    async def stream_audio(self, reply_id: str) -> AsyncIterator[bytes]:
-        yield await self.get_audio(reply_id)
+        yield reply_id.encode()
 
     async def close(self) -> None:
         self.states.append({"closed": True})
-
-
-class FakeFFmpeg:
-    def __init__(self, stream: Any, *, pipe: bool = False) -> None:
-        assert pipe
-        self.audio = stream.read()
-
-    def cleanup(self) -> None:
-        pass
 
 
 class FakeProcess:
@@ -144,7 +132,6 @@ def processes(monkeypatch: pytest.MonkeyPatch) -> list[FakeProcess]:
         started.append(FakeProcess())
         return started[-1]
 
-    monkeypatch.setattr(voice_module.discord, "FFmpegPCMAudio", FakeFFmpeg)
     monkeypatch.setattr(voice_module.asyncio, "create_subprocess_exec", spawn)
     return started
 
@@ -263,21 +250,6 @@ async def test_a_slow_older_reply_does_not_cut_off_a_newer_one(caplog: pytest.Lo
     assert service.fetched == ["old", "new"] and client.log == [b"new"]
     await _reply(bridge, "broken")  # a failed fetch is only logged
     assert "no audio for a reply (HTTP 502)" in caplog.text and client.log == [b"new"]
-
-
-@pytest.mark.parametrize("error", [FileNotFoundError("ffmpeg"), discord.ClientException("ffmpeg was not found.")])
-async def test_missing_ffmpeg_is_logged(error: Exception, monkeypatch: pytest.MonkeyPatch,
-                                        caplog: pytest.LogCaptureFixture) -> None:
-    def missing(*_a: Any, **_k: Any) -> None:
-        raise error
-
-    monkeypatch.setattr(voice_module.discord, "FFmpegPCMAudio", missing)
-    controller = VoiceController()
-    await controller.play_bytes(b"mp3")  # not in a call: nothing happens
-    assert caplog.text == ""
-    await controller.join(FakeVoiceChannel())
-    await controller.play_bytes(b"mp3")
-    assert "ffmpeg not found" in caplog.text and controller.voice_client.log == []
 
 
 # ------------------------------------------------- playing while it arrives
@@ -502,7 +474,6 @@ async def test_real_service_round_trip_and_reconnect() -> None:
         await client.send_chat("yo", chat_id="Companion")
         await until(lambda: bridge.voice.voice_client.log)
         assert bridge.voice.voice_client.log == [FakeTTS.AUDIO] and tts.texts == ["you said: yo"]
-        assert await client.get_audio("unknown") is None
         assert [chunk async for chunk in client.stream_audio("unknown")] == []
         reply_id = servers[0]._remember("again")  # noqa: SLF001
         assert b"".join([chunk async for chunk in client.stream_audio(reply_id)]) == FakeTTS.AUDIO

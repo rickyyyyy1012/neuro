@@ -173,12 +173,8 @@ class ServiceClient:
         """POST to a service endpoint; the results are as for ``get_json``."""
         return await self._request("POST", path, timeout_s or POST_TIMEOUT_S, lambda response: response.json(), body)
 
-    async def get_audio(self, reply_id: str) -> bytes | None:
-        """A reply's TTS audio (MP3); None if the service no longer knows the reply."""
-        return await self._request("GET", f"/tts/{reply_id}", AUDIO_TIMEOUT_S, lambda response: response.read())
-
     async def stream_audio(self, reply_id: str) -> AsyncIterator[bytes]:
-        """``get_audio`` while it is being made. Nothing if the service no longer knows the reply.
+        """A reply's TTS audio (MP3) while it is being made. Nothing if the service no longer knows the reply.
 
         Raises ``ServiceUnavailable``, also in the middle. Close it (``aclose``) to give up: the service then stops too.
         """

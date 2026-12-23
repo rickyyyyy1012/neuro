@@ -57,7 +57,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - A new `input_source` needs an entry in `INPUT_SOURCES`, and a look at `_on_service_event` in `ui/chat.py` and `Bridge.on_event` in the
   bot: both skip messages that they have shown already. The sources and where each is shown or spoken are in the service's docstring.
 - Proactive turns: the only activity signal is the user's last message on any client (`/watch` does not count, starting the service does).
-  The limits are in `[idle]`; the quota reserve is in `[quota]`.
+  The limits are in `[idle]`; the quota reserve is in `[quota]`. After one she waits until the user has said something.
 - Never block a thread in `stdin.read()` in the service: on Windows that hangs every subprocess it starts.
 
 ## Brain, model and tools
@@ -75,7 +75,12 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - **Errors:** 429 is never retried. A 5xx goes to `[model] fallback` at once, then after 1 s back to the default. Invalid JSON is tried once more.
 - **`thinking_level`:** thinking tokens count against `[companion] max_output_tokens` (now 1024, with `MINIMAL`). Raise both together, or the
   JSON is cut off and about half of the turns fail with `invalid_json`.
-- Fish Audio: the model (`s3-pro-free`) is an HTTP header, not a body field. A 429 is retried once after 1.5 s.
+- Fish Audio: the model (`s3-pro-free`) is an HTTP header, not a body field. A 429 is retried once after 1.5 s. The audio is passed on while it
+  arrives (`FishTTS.stream`, `Speech` in the service, `VoiceController.play_stream`), so she starts to speak about 0.5 s after a reply is ready.
+  That needs `"latency": "balanced"`, mp3, and ffmpeg's `-probesize 32`; a few requests take over 5 s at Fish itself.
+- **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down.
+- She sees only 12 messages, so she cannot notice her habits: `worn_phrases` lists her last openers and repeated phrases in the prompt.
+- `scripts/persona_check.py` runs made-up chats through the real model (it spends requests). Use it after a change to `core/persona.py`.
 
 ## Memory and learning
 
@@ -98,6 +103,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   in a prompt. `POST /history/append` never creates a chat, and a failed append is not tried again, because it may have been written.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
 - The bot refuses to run twice (a named mutex), else every message is answered twice.
+- `discord_bot/bot.py` is only the entry point and runs as `__main__`: never import it. `NeuroBot` is in `client.py`, `Bridge` in `bridge.py` (with
+  its base classes in `bridge_*.py`), the commands in `commands.py`.
 - Private reminders: if Discord refuses the direct message, the user is told once in the channel, without the text, and it is tried for
   about a day.
 
@@ -111,6 +118,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `BARGE_IN_S` in `voice_receive.py`. The history keeps the whole answer, also if she was cut off.
 - The bot follows the owner (`voice_follow.py`): their voice events, plus a check every 25 s for what was missed. That check only joins. So if
   the event of the owner leaving is lost, the bot stays until `/leave`.
+- A lost voice connection is repaired by discord.py; our own check waits 40 s (`RECONNECT_S`) before it rejoins, else the two fight. After a long
+  outage of the internet discord.py waits up to minutes between its attempts: restarting the bot is faster.
+- `logs/discord_bot.log` has a line `spoken turn: transcription …, answer …, first audio …` for each answer in a call.
 - Whisper is loaded on joining a call or by a voice note, and freed afterwards. It uses one thread only when hosted; on the PC that doubled the time.
 - faster-whisper cannot open files with PyAV 19, so voice notes go through our own `decode_audio`.
 
@@ -160,7 +170,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
 - The nightly pass with the real Gemini, the brain page and the tray with the real service, and everything on Linux.
-- A new reply cutting off the last one, and emoji being left out of speech.
+- The streamed voice, the repair of a lost voice connection, a new reply cutting off the last one, and emoji being left out of speech.
 
 ## Ideas, nothing decided
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-import io
 import logging
 import subprocess
 import threading
@@ -123,23 +122,6 @@ class VoiceController:
         if self.muted and self.is_connected():
             self._stop_playing()
         return self.muted
-
-    async def play_bytes(self, audio: bytes) -> None:
-        """Play an audio file (MP3), cutting off whatever is still playing. Failures are only logged."""
-        if not self.is_connected():
-            return
-        if self.voice_client.is_playing():
-            self._stop_playing()
-        try:
-            source = discord.FFmpegPCMAudio(io.BytesIO(audio), pipe=True)
-        except (discord.ClientException, OSError) as exc:  # discord.py turns FileNotFoundError into ClientException
-            log.error("ffmpeg not found or not runnable: install it (see discord_bot/README.md) (%s)", exc)
-            return
-        try:
-            self.voice_client.play(source)
-        except discord.DiscordException as exc:  # e.g. disconnected just now
-            source.cleanup()
-            log.error("could not play audio in the call (%s)", type(exc).__name__)
 
     async def play_stream(
         self, chunks: AsyncIterator[bytes], *, wanted: Callable[[], bool] = lambda: True, spoken_turn: bool = False
