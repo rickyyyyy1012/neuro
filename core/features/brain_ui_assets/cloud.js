@@ -4,7 +4,7 @@
 import * as THREE from "./three.module.min.js";
 import { clamp, createdMs, discSize, hexToRgb, lobeView, shadeOf, usedRecently } from "./logic.mjs";
 
-const BACKGROUND = "#101318"; // as --ground in app.css
+const BACKGROUND = "#0C0C0D"; // as --ground in app.css
 const SHAPE = [1, 0.74, 0.74]; // the server's places are in a ball; a window is wider than high
 const VIEW_ANGLE = 45; // degrees, of the camera from top to bottom
 const DISTANCE = { start: 1.9, min: 0.45, max: 3.4 };
@@ -63,16 +63,20 @@ void main() {
   gl_FragColor = vec4(mix(outside, color, disc), alpha * vAlpha);
 }`;
 const EDGE_VERTEX = `
+attribute vec3 aColor;
 attribute float aAlpha;
+varying vec3 vColor;
 varying float vAlpha;
 void main() {
+  vColor = aColor;
   vec4 seen = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * seen;
   vAlpha = aAlpha * smoothstep(0.03, 0.3, -seen.z);
 }`;
 const EDGE_FRAGMENT = `
+varying vec3 vColor;
 varying float vAlpha;
-void main() { gl_FragColor = vec4(0.71, 0.76, 0.84, vAlpha); }`;
+void main() { gl_FragColor = vec4(mix(vColor, vec3(1.0), 0.15), vAlpha); }`;
 
 function geometryOf(count, sizes) {
   const geometry = new THREE.BufferGeometry();
@@ -83,14 +87,17 @@ function geometryOf(count, sizes) {
   return geometry;
 }
 
+const EDGE_ATTRIBUTES = { position: 3, aColor: 3, aAlpha: 1 };
 const POINT_ATTRIBUTES = { position: 3, aColor: 3, aSize: 1, aAlpha: 1, aGlow: 1, aPulse: 1 };
 const inScene = (node) => node.pos.map((value, axis) => value * SHAPE[axis]);
 const byDepth = (a, b) => b.depth - a.depth; // the nearest is drawn last, over the others
 const byWeight = (a, b) => b.weight - a.weight || a.index - b.index;
 
 const ruler = document.createElement("canvas").getContext("2d");
+const TEXT_FONT = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif'; // both as in app.css
+const TITLE_FONT = `Bahnschrift, ${TEXT_FONT}`;
 function widthOf(text, font) { // of a label, in pixels
-  ruler.font = `${font} "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`;
+  ruler.font = font;
   return ruler.measureText(text).width + 4;
 }
 
@@ -127,7 +134,7 @@ export class Cloud {
       this.world.add(object);
       return object;
     };
-    this.lines = add(new THREE.LineSegments(geometryOf(2, { position: 3, aAlpha: 1 }), material(EDGE_VERTEX, EDGE_FRAGMENT)), 0);
+    this.lines = add(new THREE.LineSegments(geometryOf(2, EDGE_ATTRIBUTES), material(EDGE_VERTEX, EDGE_FRAGMENT)), 0);
     this.lights = add(new THREE.Points(geometryOf(1, POINT_ATTRIBUTES), material(POINT_VERTEX, POINT_FRAGMENT)), 1); // along the edges
     this.dots = add(new THREE.Points(geometryOf(1, POINT_ATTRIBUTES), material(POINT_VERTEX, POINT_FRAGMENT)), 2);
 
@@ -192,7 +199,7 @@ export class Cloud {
         color: hexToRgb(groups.get(node.group)), size: discSize(node), glow: usedRecently(node) ? 1 : 0,
         pulse: known ? known.pulse : -Infinity, born: known ? known.born : fresh.has(node.id) ? now : -Infinity,
         shade: known ? known.shade : 1, grow: known ? known.grow : 1, x: 0, y: 0, depth: 0, pixels: 0, pulsing: 0,
-        label: node.label, className: "", labelX: 0, labelY: 0, labelWidth: widthOf(node.label, "12.5px"),
+        label: node.label, className: "", labelX: 0, labelY: 0, labelWidth: widthOf(node.label, `12.5px ${TEXT_FONT}`),
       });
     });
     this.stars = stars;
@@ -201,12 +208,12 @@ export class Cloud {
     const named = groups.size > 1 ? [...groups.keys()] : [];
     this.captions = named.map((name, index) => ({
       members: this.starList.filter((star) => star.node.group === name), name, index,
-      label: name, className: "caption", x: 0, y: 0, shade: 1, labelX: 0, labelY: 0, labelWidth: widthOf(name, "600 14px"),
+      label: name, className: "caption", x: 0, y: 0, shade: 1, labelX: 0, labelY: 0, labelWidth: widthOf(name, `600 17px ${TITLE_FONT}`),
     })).filter((caption) => caption.members.length > 1 && caption.name !== "other");
 
     const shown = edges.filter((edge) => stars.has(edge.from) && stars.has(edge.to));
     this.edges = shown.map((edge) => (
-      { a: stars.get(edge.from), b: stars.get(edge.to), own: edge.type === "relation" ? 0.5 : 0.16, sentAt: -Infinity, sentFrom: null }
+      { a: stars.get(edge.from), b: stars.get(edge.to), own: edge.type === "relation" ? 0.75 : 0.3, sentAt: -Infinity, sentFrom: null }
     ));
     this.near = new Map(nodes.map((node) => [node.id, new Set()]));
     for (const { from, to } of shown) {
@@ -219,7 +226,7 @@ export class Cloud {
       object.geometry = geometryOf(count + 50, attributes);
     };
     room(this.dots, nodes.length, POINT_ATTRIBUTES);
-    room(this.lines, 2 * this.edges.length, { position: 3, aAlpha: 1 });
+    room(this.lines, 2 * this.edges.length, EDGE_ATTRIBUTES);
     room(this.lights, this.edges.length, POINT_ATTRIBUTES);
     this.dots.geometry.setDrawRange(0, nodes.length);
     this.lines.geometry.setDrawRange(0, 2 * this.edges.length);
@@ -560,18 +567,20 @@ export class Cloud {
   }
 
   drawEdges() {
-    const { position, aAlpha } = this.lines.geometry.attributes;
+    const { position, aColor, aAlpha } = this.lines.geometry.attributes;
     const focus = this.hovered ?? this.selected;
     for (let i = 0; i < this.edges.length; i += 1) {
       const { a, b, own } = this.edges[i];
       const touched = a.id === focus || b.id === focus;
-      const alpha = (touched ? Math.max(0.6, own) : own) * Math.min(a.shade, b.shade) * Math.min(a.present, b.present);
+      const alpha = (touched ? Math.max(0.9, own) : own) * Math.min(a.shade, b.shade) * Math.min(a.present, b.present);
       position.setXYZ(2 * i, a.at[0], a.at[1], a.at[2]);
       position.setXYZ(2 * i + 1, b.at[0], b.at[1], b.at[2]);
+      aColor.setXYZ(2 * i, a.color[0], a.color[1], a.color[2]); // from the colour of one end to that of the other
+      aColor.setXYZ(2 * i + 1, b.color[0], b.color[1], b.color[2]);
       aAlpha.setX(2 * i, alpha);
       aAlpha.setX(2 * i + 1, alpha);
     }
-    position.needsUpdate = aAlpha.needsUpdate = true;
+    position.needsUpdate = aColor.needsUpdate = aAlpha.needsUpdate = true;
   }
 
   drawLights(now) { // all of them are one Points object, which is not drawn at all while there are none
@@ -632,7 +641,7 @@ export class Cloud {
           shade = Math.max(shade, star.shade * star.present);
         }
         caption.shade = shade;
-        if (this.group === null || this.group === caption.name) this.tryLabel(caption, x - caption.labelWidth / 2, top - 30);
+        if (this.group === null || this.group === caption.name) this.tryLabel(caption, x - caption.labelWidth / 2, top - 32);
       }
       for (let i = 0; i < this.starList.length; i += 1) {
         const star = this.starList[i];
