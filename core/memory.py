@@ -182,6 +182,10 @@ class MemoryStore:
                 )
             return self._embedder
 
+    def embed(self, text: str) -> Sequence[float]:
+        """The vector of ``text``. Loads the model on first use; safe to call in a thread."""
+        return self._ensure_embedder()(text)
+
     def preload(self) -> None:
         """Load the embedding model now, if it is not loaded yet. Blocking, and safe to call in a thread."""
         if self.enabled and self._embedder is None:

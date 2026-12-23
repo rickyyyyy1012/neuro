@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 import json
 import os
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from core.config import AppConfig
 from core.keys import stored_secret
@@ -41,6 +41,31 @@ class PromptBudgetExceeded(GeminiError):
 
 class MissingAPIKeyError(GeminiError):
     """Raised when neither GEMINI_API_KEY nor keyring entry is present."""
+
+
+class Source(NamedTuple):
+    """A web page that a grounded answer is based on."""
+
+    title: str
+    url: str
+
+
+class TextAnswer(NamedTuple):
+    text: str
+    sources: list[Source]  # only with ``search=True``, and empty if the model did not search
+
+
+def _sources(response: Any) -> list[Source]:
+    """The web pages in the response's grounding metadata, without duplicates."""
+    found: dict[str, Source] = {}
+    for candidate in (getattr(response, "candidates", None) or [])[:1]:
+        metadata = getattr(candidate, "grounding_metadata", None)
+        for chunk in getattr(metadata, "grounding_chunks", None) or []:
+            page = getattr(chunk, "web", None)
+            url = getattr(page, "uri", None)
+            if url:
+                found.setdefault(url, Source(str(getattr(page, "title", None) or url), url))
+    return list(found.values())
 
 
 def resolve_api_key() -> str:
@@ -302,7 +327,7 @@ class GeminiProvider(LLMProvider):
 
     # ------------------------------------------------------------ JSON mode
 
-    def _build_json_config(self, system_instruction: str, schema: Any) -> Any:
+    def _build_json_config(self, system_instruction: str, schema: Any, max_output_tokens: int | None = None) -> Any:
         from google.genai import types
 
         level_name = self._config.model.thinking_level.strip().upper()
@@ -311,7 +336,7 @@ class GeminiProvider(LLMProvider):
             response_mime_type="application/json",
             response_schema=schema,
             thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel[level_name]),
-            max_output_tokens=self._config.companion.max_output_tokens,
+            max_output_tokens=max_output_tokens or self._config.companion.max_output_tokens,
         )
 
     async def generate_json(
@@ -322,6 +347,7 @@ class GeminiProvider(LLMProvider):
         image: tuple[bytes, str] | None = None,
         *,
         source: str = "chat",
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
         """One non-streaming structured-output call; returns the parsed JSON object.
 
@@ -331,9 +357,70 @@ class GeminiProvider(LLMProvider):
         JSON, plain text) are each retried once with the same request and model. The text is
         parsed leniently (```json fences, prose around the object). The final invalid-JSON error
         carries a short snippet of the response. Every attempt outcome is logged with ``source``.
+        ``max_output_tokens`` replaces ``[companion] max_output_tokens``, which is meant for a chat reply.
         """
         if image is not None:
             contents = attach_image(contents, image)
+
+        def read(response: Any) -> dict[str, Any] | None:
+            parsed = getattr(response, "parsed", None)
+            text = getattr(response, "text", None)
+            if not isinstance(parsed, dict):
+                parsed = parse_json_object(text if isinstance(text, str) else None)
+            return parsed if isinstance(parsed, dict) else None
+
+        return await self._generate(
+            system_instruction, contents, lambda: self._build_json_config(system_instruction, schema, max_output_tokens),
+            read, source=source, unusable="invalid_json", complaint="Gemini returned a response that is not a JSON object",
+        )
+
+    async def generate_text(
+        self,
+        system_instruction: str,
+        contents: list[dict[str, Any]],
+        *,
+        source: str,
+        search: bool = False,
+        max_output_tokens: int | None = None,
+    ) -> TextAnswer:
+        """One non-streaming plain-text call, with the errors and retries of ``generate_json``.
+
+        ``search`` lets the model use Google Search and returns the pages it used.
+        """
+
+        def config() -> Any:
+            from google.genai import types
+
+            level_name = self._config.model.thinking_level.strip().upper()
+            return types.GenerateContentConfig(
+                system_instruction=system_instruction or None,
+                thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel[level_name]),
+                max_output_tokens=max_output_tokens or self._config.companion.max_output_tokens,
+                tools=[types.Tool(google_search=types.GoogleSearch())] if search else None,
+            )
+
+        def read(response: Any) -> TextAnswer | None:
+            text = getattr(response, "text", None)
+            text = text.strip() if isinstance(text, str) else ""
+            return TextAnswer(text, _sources(response)) if text else None
+
+        return await self._generate(
+            system_instruction, contents, config, read, source=source, unusable="empty_response",
+            complaint="Gemini returned an empty response",
+        )
+
+    async def _generate(
+        self,
+        system_instruction: str,
+        contents: list[dict[str, Any]],
+        build_config: Callable[[], Any],
+        read: Callable[[Any], Any],
+        *,
+        source: str,
+        unusable: str,
+        complaint: str,
+    ) -> Any:
+        """The call and its retries. ``read`` gives what the caller wants of a response, or None if it is unusable."""
         est_tokens = _estimate_contents_tokens(contents, system_instruction)
         max_prompt_tokens = self._config.model.max_prompt_tokens
         if est_tokens > max_prompt_tokens:
@@ -342,7 +429,7 @@ class GeminiProvider(LLMProvider):
             )
 
         client = self._get_client()
-        gen_config = self._build_json_config(system_instruction, schema)
+        gen_config = build_config()
         model = self._config.model.default
         start = time.perf_counter()
         attempt = 0
@@ -384,17 +471,15 @@ class GeminiProvider(LLMProvider):
                 _log(False, _short_error(exc))
                 raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc
 
-            parsed = getattr(response, "parsed", None)
-            text = getattr(response, "text", None)
-            if not isinstance(parsed, dict):
-                parsed = parse_json_object(text if isinstance(text, str) else None)
-            if isinstance(parsed, dict):
+            value = read(response)
+            if value is not None:
                 _log(True, None)
-                return parsed
+                return value
+            text = getattr(response, "text", None)
             snippet = response_snippet(text if isinstance(text, str) else None)
             if invalid_retries < MAX_INVALID_JSON_RETRIES:
                 invalid_retries += 1
-                _log(False, f"invalid_json (retrying): {snippet}")
+                _log(False, f"{unusable} (retrying): {snippet}")
                 continue
-            _log(False, f"invalid_json: {snippet}")
-            raise GeminiError(f"Gemini returned a response that is not a JSON object: {snippet}")
+            _log(False, f"{unusable}: {snippet}")
+            raise GeminiError(f"{complaint}: {snippet}")

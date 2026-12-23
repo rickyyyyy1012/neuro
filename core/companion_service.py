@@ -11,6 +11,7 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          ``&client=terminal|discord|other`` tags the client. No tag, or
                                          an unknown one, = ``other``, which behaves like a terminal.
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id; 404 if unknown.
+- the endpoints of the plug-in features (``core/features/_registry.py``), with the same token.
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
 - ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model"}``.
 - ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
@@ -93,7 +94,7 @@ import base64
 import binascii
 from collections import OrderedDict
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import hmac
 import json
@@ -111,6 +112,7 @@ from aiohttp import WSMsgType, web
 from core.backups import REPO_ROOT, backup_dir, backup_due, log_backup, run_backup
 from core.config import AppConfig
 from core.emoji import strip_emoji
+from core.features._registry import FeatureContext, Handler, feature_routes, load_features, tick_features
 from core.history import (
     ROLEPLAY_TITLE_MAX_CHARS,
     SCENARIO_MAX_CHARS,
@@ -124,6 +126,7 @@ HOST = "127.0.0.1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 MAX_REPLIES = 64
 MAX_IMAGE_BYTES = 6 * 1024 * 1024
+MAX_BODY_BYTES = 16 * 1024 * 1024  # of a POST: a document for /doc add
 ALLOWED_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp"}
 DISCONNECT_POLL_S = 0.05
 DEFAULT_PROACTIVE_SEED = "Say hi and check in briefly."
@@ -254,6 +257,7 @@ class CompanionService:
         history: ChatHistory | None = None,
         shutdown_on_last_client: bool = False,
         backup_root: Path | None = None,
+        features: Sequence[Any] = (),
     ) -> None:
         self.config = config
         self.brain = brain
@@ -284,6 +288,7 @@ class CompanionService:
         self._last_chat_at: float | None = None  # start or end of the last turn, whoever caused it
         self.backup_root = backup_root  # folder holding memory/ and history/; None (tests, --fake) = no backups
         self._backup_retry_at = 0.0
+        self.features = features  # from load_features(); none in tests and with --fake
         # last-client watchdog
         self.shutdown_on_last_client = shutdown_on_last_client
         self.orphaned = asyncio.Event()
@@ -293,7 +298,7 @@ class CompanionService:
     # ---------------------------------------------------------------- app
 
     def make_app(self) -> web.Application:
-        app = web.Application()
+        app = web.Application(client_max_size=MAX_BODY_BYTES)
         app.router.add_get("/health", self.health)
         app.router.add_get("/status", self.status)
         app.router.add_get("/history/list", self.history_list)
@@ -304,7 +309,17 @@ class CompanionService:
         app.router.add_get("/ws", self.ws)
         app.router.add_get("/tts/{id}", self.tts_audio)
         app.router.add_post("/proactive/test", self.proactive_test)
+        for route in feature_routes(self.features):
+            app.router.add_route(route.method, route.path, route.handler if route.public else self._guarded(route.handler))
         return app
+
+    def _guarded(self, handler: Handler) -> Handler:
+        async def guarded(request: web.Request) -> web.StreamResponse:
+            if not self._authorized(request):
+                return web.json_response({"error": "unauthorized"}, status=401)
+            return await handler(request)
+
+        return guarded
 
     async def start(self, port: int | None = None, *, background: bool = True) -> int:
         """Bind to ``[service] host`` (port 0 = ephemeral) and return the bound port.
@@ -322,7 +337,7 @@ class CompanionService:
         server = site._server  # noqa: SLF001
         self.port = server.sockets[0].getsockname()[1] if server and server.sockets else port
         if background:
-            if (self.idle is not None and self.quota is not None) or self.backup_root is not None:
+            if (self.idle is not None and self.quota is not None) or self.backup_root is not None or self.features:
                 self._tasks.append(asyncio.create_task(self._scheduler_loop()))
             if self.shutdown_on_last_client and self.config.companion.orphan_timeout_s > 0:
                 self._tasks.append(asyncio.create_task(self._watchdog_loop()))
@@ -744,6 +759,7 @@ class CompanionService:
                 await self.scheduler_tick()
             except Exception as exc:  # noqa: BLE001 - the loop must survive anything
                 print(f"companion service: scheduler error ({_short_error(exc)})", file=sys.stderr)
+            await tick_features(self.features, datetime.fromtimestamp(self.clock()).astimezone())
 
     # -------------------------------------------------------------- backups
 
@@ -822,6 +838,8 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
     config = load_config(args.config)
     memory_dir = Path(config.paths.memory_dir)
     closers: list[Callable[[], Any]] = []
+    quota = QuotaGuard(config)
+    features: list[Any] = []
     if args.fake:
         from core.fakes import FakeBrain, FakeTTS
 
@@ -836,7 +854,12 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         from providers.gemini import GeminiProvider
 
         memory = MemoryStore(config)
-        brain = CompanionBrain(config, GeminiProvider(config), ChatHistory(), memory)
+        model, history = GeminiProvider(config), ChatHistory()
+        brain = CompanionBrain(config, model, history, memory)
+        features = load_features(FeatureContext(
+            config, model, history, memory, embed=memory.embed, memory_dir=memory_dir,
+            logs_dir=Path(config.paths.logs_dir), quota=quota,
+        ))
         tts = FishTTS(config)
         idle = IdleController(config, state_path=memory_dir / "idle_state.json", start=time.time())
         closers += [tts.close, memory.close]
@@ -847,8 +870,8 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
 
     transient = config.service.shutdown_on_last_client or not config.service.persistent
     server = CompanionService(
-        config, brain, tts, seed_source=seed, idle=idle, quota=QuotaGuard(config),
-        shutdown_on_last_client=transient, backup_root=None if args.fake else REPO_ROOT,
+        config, brain, tts, seed_source=seed, idle=idle, quota=quota,
+        shutdown_on_last_client=transient, backup_root=None if args.fake else REPO_ROOT, features=features,
     )
     info_path = Path(args.service_file) if args.service_file else None if args.fake else service_file(config)
     try:

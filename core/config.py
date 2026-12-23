@@ -52,6 +52,14 @@ class FakeProviderSection:
 
 
 @dataclass(slots=True)
+class SummariesSection:
+    """``[memory.summaries]``: a summary of each guest's chat. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+    guest_summary_every_turns: int = 30
+
+
+@dataclass(slots=True)
 class MemorySection:
     enabled: bool = True
     recent_buffer_size: int = 20
@@ -60,6 +68,7 @@ class MemorySection:
     embedding_model: str = "all-MiniLM-L6-v2"
     # Edited by hand only, so ``to_dict`` leaves it out.
     model_cache_dir: str = ""  # where fastembed keeps the model; "" = $FASTEMBED_CACHE_PATH, else the temp folder
+    summaries: SummariesSection = field(default_factory=SummariesSection)
 
 
 @dataclass(slots=True)
@@ -88,6 +97,7 @@ class RoleplaySection:
     """Roleplay chats (Discord ``/rp``). Edited by hand only, so ``to_dict`` leaves it out."""
 
     reply_max_chars: int = 600  # instead of [companion] max_reply_chars
+    cast_enabled: bool = True  # "Cast: Name | voice_id" lines in a scenario give characters their own voice
 
 
 @dataclass(slots=True)
@@ -136,6 +146,8 @@ class TTSSection:
     voice_id: str = ""  # Fish Audio reference_id; empty = default voice
     format: str = "mp3"
     timeout_s: float = 20.0
+    # Edited by hand only, so ``to_dict`` leaves it out.
+    voices: dict[str, str] = field(default_factory=dict)  # tone -> reference_id; a missing tone uses voice_id
 
 
 @dataclass(slots=True)
@@ -165,6 +177,50 @@ class BackupSection:
     keep: int = 14  # how many backups to keep, the newest included
     path: str = "backups"  # relative to the repo root
     include_config: bool = False  # config.toml holds Discord ids
+
+
+@dataclass(slots=True)
+class RemindersSection:
+    """Discord ``/remind``. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    max_per_user: int = 50
+
+
+@dataclass(slots=True)
+class DiarySection:
+    """Discord ``/diary``. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+
+
+@dataclass(slots=True)
+class SearchSection:
+    """Discord ``/search``. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    owner_only: bool = True
+
+
+@dataclass(slots=True)
+class DocRagSection:
+    """Discord ``/doc``. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    max_file_mb: float = 5.0
+
+
+@dataclass(slots=True)
+class BrainUISection:
+    """The memory dashboard at ``/brain``. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+
+
+@dataclass(slots=True)
+class ConsolidationSection:
+    """The nightly tidying of the facts in memory. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+    hour_local: int = 3  # once a day, after this hour
+    min_new_facts: int = 10  # or as soon as there are this many new facts
 
 
 @dataclass(slots=True)
@@ -201,6 +257,12 @@ class AppConfig:
     quota: QuotaSection = field(default_factory=QuotaSection)
     idle: IdleSection = field(default_factory=IdleSection)
     backup: BackupSection = field(default_factory=BackupSection)
+    reminders: RemindersSection = field(default_factory=RemindersSection)
+    diary: DiarySection = field(default_factory=DiarySection)
+    search: SearchSection = field(default_factory=SearchSection)
+    doc_rag: DocRagSection = field(default_factory=DocRagSection)
+    brain_ui: BrainUISection = field(default_factory=BrainUISection)
+    consolidation: ConsolidationSection = field(default_factory=ConsolidationSection)
     deployment: DeploymentSection = field(default_factory=DeploymentSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
@@ -329,6 +391,8 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
     quota_raw = raw.get("quota", {})
     idle_raw = raw.get("idle", {})
     backup_raw = raw.get("backup", {})
+    summaries_raw = memory_raw.get("summaries", {})
+    consolidation_raw = raw.get("consolidation", {})
 
     return AppConfig(
         app=AppSection(
@@ -354,6 +418,10 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             retrieval_top_k=int(memory_raw.get("retrieval_top_k", 5)),
             embedding_model=str(memory_raw.get("embedding_model", "all-MiniLM-L6-v2")),
             model_cache_dir=str(memory_raw.get("model_cache_dir", "")).strip(),
+            summaries=SummariesSection(
+                enabled=bool(summaries_raw.get("enabled", True)),
+                guest_summary_every_turns=int(summaries_raw.get("guest_summary_every_turns", 30)),
+            ),
         ),
         ui=UISection(
             icon_set=str(ui_raw.get("icon_set", "nerd")),
@@ -370,7 +438,10 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             max_output_tokens=int(companion_raw.get("max_output_tokens", 1024)),
             orphan_timeout_s=float(companion_raw.get("orphan_timeout_s", 30)),
         ),
-        roleplay=RoleplaySection(reply_max_chars=int(roleplay_raw.get("reply_max_chars", 600))),
+        roleplay=RoleplaySection(
+            reply_max_chars=int(roleplay_raw.get("reply_max_chars", 600)),
+            cast_enabled=bool(roleplay_raw.get("cast_enabled", True)),
+        ),
         service=ServiceSection(
             host=str(service_raw.get("host", "127.0.0.1")),
             port=int(service_raw.get("port", 8765)),
@@ -405,6 +476,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             voice_id=str(tts_raw.get("voice_id", "")),
             format=str(tts_raw.get("format", "mp3")),
             timeout_s=float(tts_raw.get("timeout_s", 20)),
+            voices={str(k).strip().lower(): str(v).strip() for k, v in tts_raw.get("voices", {}).items()},
         ),
         quota=QuotaSection(
             daily_limit=int(quota_raw.get("daily_limit", 500)),
@@ -426,6 +498,16 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             keep=int(backup_raw.get("keep", 14)),
             path=str(backup_raw.get("path", "")).strip() or "backups",
             include_config=bool(backup_raw.get("include_config", False)),
+        ),
+        reminders=RemindersSection(max_per_user=int(raw.get("reminders", {}).get("max_per_user", 50))),
+        diary=DiarySection(enabled=bool(raw.get("diary", {}).get("enabled", True))),
+        search=SearchSection(owner_only=bool(raw.get("search", {}).get("owner_only", True))),
+        doc_rag=DocRagSection(max_file_mb=float(raw.get("doc_rag", {}).get("max_file_mb", 5))),
+        brain_ui=BrainUISection(enabled=bool(raw.get("brain_ui", {}).get("enabled", True))),
+        consolidation=ConsolidationSection(
+            enabled=bool(consolidation_raw.get("enabled", True)),
+            hour_local=int(consolidation_raw.get("hour_local", 3)),
+            min_new_facts=int(consolidation_raw.get("min_new_facts", 10)),
         ),
     )
 
