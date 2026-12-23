@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from textual.widgets import OptionList, Static
+from textual.widgets import Input, OptionList, Static
 
 from core.config import AppConfig, MemorySection
 from core.history import ChatHistory
@@ -171,6 +171,29 @@ async def test_ctrl_n_and_popup_n_create_new_chat(tmp_path: Path) -> None:
             await pilot.pause()
             assert not isinstance(app.screen, HistoryScreen)
             assert len(history.list_chats()) == 3  # previous empty chat replaced again
+
+
+async def test_a_title_that_looks_like_markup_is_plain_text(tmp_path: Path) -> None:
+    title = "notes [/b] for [red]today"
+    history = ChatHistory(tmp_path / "history", clock=Clock())
+    app = _app(history)
+    with patch("ui.chat.requests_today", return_value=0):
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.query_one("#chat-input", Input).value = title  # the first message becomes the title
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert title in str(app.query_one("#chat-title", Static).render())
+
+            await pilot.press("f4")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, HistoryScreen)
+            assert title in str(screen.query_one("#history-list", OptionList).get_option_at_index(0).prompt)
+            await pilot.press("d")
+            await pilot.pause()
+            assert f"Delete \u201c{title}\u201d?" in str(screen.query_one("#history-status", Static).render())
 
 
 async def test_rename_and_delete_inline(tmp_path: Path) -> None:

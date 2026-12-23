@@ -277,7 +277,7 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
                 )
                 yield Static(f"Key is currently: {key_state}", id="api-key-status")
 
-            yield Static("", id="settings-error")
+            yield Static("", id="settings-error", markup=False)  # shows error texts
             with Horizontal(id="settings-actions"):
                 yield Static("↑↓ move · Enter next/open/toggle", id="settings-help")
                 yield Button("Cancel", id="cancel-button")
