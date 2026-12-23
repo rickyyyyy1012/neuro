@@ -466,6 +466,8 @@ The orb, its microphone, F6, `speak_to` and `--shutdown-on-last-client` mentione
   dashboard, self-learning memory, tones and the roleplay cast. Details in HANDOFF and `FEATURE_MATRIX.md`.
 - **Phase 20:** tones removed again; `/search` uses LangSearch and one ordinary Gemini call instead of Google Search grounding.
 - **Phase 21:** slash commands and their answers are written into the channel's chat (`discord_bot/command_log.py`).
+- **Phase 22a:** the `/brain` page is a 3D cloud of memories (three.js, vendored) with tabs, search and a drawer; `/brain/data` has a
+  new shape. Candidates for 22b: light travelling along the edges, a bloom toggle, a timeline, focus on one person.
 - **One-click launcher:** `neuro.cmd` runs `launcher.py`: the terminal chat with the service and the bot hidden
   behind it, stopped together (see HANDOFF).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the

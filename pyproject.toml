@@ -31,6 +31,7 @@ discord = [
 ]
 memory = [
     "sqlite-vec>=0.1.6",
+    "numpy>=1.26",  # core/features/brain_layout.py
     # Its onnxruntime has no Python 3.15 wheel yet (December 2026). There, core/memory.py uses a
     # sentence-transformers that is already installed; we do not depend on it, because it pulls in torch.
     "fastembed>=0.7.0; python_version < '3.15'",

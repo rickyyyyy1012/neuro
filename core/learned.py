@@ -82,6 +82,10 @@ class Learned:
     def write_relationship(self, speaker_id: str, note: str) -> None:
         _write(self._of("relationships", speaker_id), " ".join(note.split()[:RELATIONSHIP_MAX_WORDS]) + "\n")
 
+    def relationship_speakers(self) -> list[str]:
+        """Everybody there is a relationship note about."""
+        return sorted(p.stem for p in (self.dir / "relationships").glob("*.md") if valid_speaker(p.stem))
+
     # ------------------------------------------------------ guest summaries
 
     def summary(self, speaker_id: str) -> str:

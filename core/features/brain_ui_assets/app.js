@@ -1,21 +1,21 @@
-// The brain dashboard. Fact texts come from Discord guests and a model: they are only ever set as text.
-"use strict";
+// The page around the cloud: polling, tabs, search, the drawer. Fact texts come from Discord guests and a model: they
+// are only ever set as text.
+import { Cloud } from "./cloud.js";
+import {
+  OWNER_COLOR, clamp, cut, diffNodes, displayName, formatWhen, lastConsolidation, matches, plural, related, statLine,
+} from "./logic.mjs";
 
-const POLL_MS = 15000;
+const POLL_MS = 5000;
 const TIMEOUT_MS = 10000;
 const TOKEN_KEY = "neuro-brain-token";
-const DAY_MS = 86400000;
-const MAX_LINKS = 60; // in the details of one node
-const COLORS = {
-  background: "#10141B", primary: "#7AA2F7", accent: "#E0B872", text: "#C8D0DC", secondary: "#8A94A8",
-  success: "#9ECE8A", border: "#2A3245", relation: "#6B7489",
-};
+const NARROW_PX = 760;
+const EVENT_NAMES = { new_fact: "learned", retrieval: "recalled", consolidation: "consolidated", diary: "diary" };
 const $ = (id) => document.getElementById(id);
-const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const state = {
-  token: "", timer: 0, busy: false, expired: false, lastPoll: 0,
-  nodes: new Map(), edges: [], recent: "", mood: [], selected: null, details: "",
+  token: "", timer: 0, busy: false, expired: false,
+  data: null, nodes: new Map(), people: new Map(), known: null, consolidated: 0,
+  tab: "mind", query: "", selected: null, opener: null, drawn: new Map(),
 };
 
 // ------------------------------------------------------------------ token
@@ -43,409 +43,374 @@ function element(tag, text, className) {
   return made;
 }
 
-function formatTime(raw) {
-  const at = raw ? new Date(raw) : null;
-  if (!at || Number.isNaN(at.getTime())) return "";
-  return at.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+function setText(id, text) {
+  if ($(id).textContent !== text) $(id).textContent = text;
 }
 
-function mix(color, other, share) { // share of `color`, 0..1
-  const part = (hex, i) => parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
-  const channel = (i) => Math.round(part(color, i) * share + part(other, i) * (1 - share));
-  return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`;
+function notice(text) {
+  setText("notice", text);
+  $("notice").hidden = !text;
 }
 
-function banner(text) {
-  if ($("banner").textContent !== text) $("banner").textContent = text;
-  $("banner").hidden = !text;
+function online(name, text) {
+  $("online").dataset.state = name;
+  setText("online-text", text);
 }
 
-// ------------------------------------------------------------------ graph
+const personOf = (speakerId) => state.people.get(speakerId) || { name: displayName(speakerId, ""), color: speakerId === "owner" ? OWNER_COLOR : "" };
 
-const visNodes = new vis.DataSet();
-const visEdges = new vis.DataSet();
-const network = new vis.Network($("graph"), { nodes: visNodes, edges: visEdges }, {
-  autoResize: true,
-  layout: { improvedLayout: false, randomSeed: 7 }, // the same picture after a reload
-  nodes: { borderWidth: 1, borderWidthSelected: 3, font: { color: COLORS.text, face: "Segoe UI, system-ui, sans-serif" } },
-  edges: {
-    width: 1, selectionWidth: 1, smooth: false, color: { color: COLORS.border, highlight: COLORS.primary, hover: COLORS.primary },
-    font: { color: COLORS.secondary, size: 11, strokeWidth: 3, strokeColor: COLORS.background, face: "Segoe UI, system-ui, sans-serif" },
-  },
-  interaction: { hover: true, keyboard: { enabled: true, bindToWindow: false, autoFocus: false } },
-  physics: {
-    solver: "forceAtlas2Based",
-    forceAtlas2Based: { gravitationalConstant: -70, centralGravity: 0.012, springLength: 110, springConstant: 0.06, damping: 0.6, avoidOverlap: 0.3 },
-    stabilization: { iterations: 300, fit: true },
-  },
+function personTag(speakerId, name) {
+  const person = personOf(speakerId);
+  const tag = element("span", undefined, "person");
+  const dot = element("span", undefined, "dot");
+  if (person.color) dot.style.setProperty("--dot", person.color);
+  tag.append(dot, element("span", name || person.name));
+  return tag;
+}
+
+function importanceBar(importance) {
+  const bar = element("span", undefined, "bar");
+  bar.style.setProperty("--share", `${(clamp(importance, 0, 5) / 5) * 100}%`);
+  bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", `importance ${importance} of 5`);
+  return bar;
+}
+
+// Fill a list again only if something in it changed, and leave the keyboard focus where it was.
+function draw(id, signature, items) {
+  const key = JSON.stringify(signature);
+  if (state.drawn.get(id) === key) return;
+  state.drawn.set(id, key);
+  const focused = $(id).contains(document.activeElement) ? document.activeElement.dataset.node : undefined;
+  $(id).replaceChildren(...items());
+  if (focused) $(id).querySelector(`[data-node="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+const nothing = (tag, text) => [element(tag, text, "quiet")];
+
+// ------------------------------------------------------------------ the cloud
+
+let cloud = null;
+try {
+  cloud = new Cloud($("cloud"), $("labels"), { onHover: showTooltip, onSelect: (id) => (id ? openDrawer(id, null) : clickedNothing()) });
+} catch (error) {
+  console.warn("no 3D:", error.name);
+  notice("This browser cannot show the 3D cloud (no WebGL). The other tabs work.");
+}
+
+function showTooltip(id) {
+  const node = id && state.nodes.get(id);
+  $("tooltip").hidden = !node;
+  if (!node) return;
+  setText("tooltip-text", node.label);
+  $("tooltip").style.setProperty("--dot", personOf(node.speaker_id).color);
+}
+
+window.addEventListener("pointermove", (event) => {
+  const tip = $("tooltip");
+  const left = Math.min(event.clientX + 16, window.innerWidth - Math.max(tip.offsetWidth, 200) - 12);
+  tip.style.transform = `translate(${left}px, ${Math.max(8, event.clientY - 28)}px)`;
 });
-network.on("click", (event) => select(event.nodes.length ? event.nodes[0] : null));
-// With reduced motion the layout is worked out unseen, and then nothing moves.
-network.on("stabilizationIterationsDone", () => {
-  if (reducedMotion.matches) network.setOptions({ physics: { enabled: false } });
-});
 
-function recallShare(node) { // how bright: 1 = recalled this week
-  const at = node.last_retrieved ? Date.parse(node.last_retrieved) : NaN;
-  if (Number.isNaN(at)) return 0.45;
-  const days = (Date.now() - at) / DAY_MS;
-  if (days <= 7) return 1;
-  return days <= 30 ? 0.72 : 0.45;
+function placeCloud() { // right of the middle, unless something is there
+  if (!cloud) return;
+  const open = $("drawer").classList.contains("open");
+  let shift = 0.12;
+  if (window.innerWidth < NARROW_PX) shift = 0;
+  else if (state.tab !== "mind") shift = open ? 0.1 : 0.26;
+  else if (document.body.classList.contains("focus")) shift = open ? -0.1 : 0;
+  else if (open) shift = -0.04;
+  cloud.setShift(shift);
 }
 
-function sizeOf(nodes) { // facts by importance; while all have the same one, by how often they were recalled
-  const facts = nodes.filter((node) => node.type === "fact");
-  const varied = new Set(facts.map((node) => node.importance)).size > 1;
-  $("legend-size").textContent = varied || !facts.length ? "Bigger: more important" : "Bigger: recalled more often";
-  const value = (node) => (varied ? node.importance : Math.sqrt(node.retrieve_count));
-  let low = Infinity;
-  let high = -Infinity;
-  for (const node of facts) {
-    low = Math.min(low, value(node));
-    high = Math.max(high, value(node));
-  }
-  return (node) => 6 + 10 * (high > low ? (value(node) - low) / (high - low) : 0.2);
+window.addEventListener("resize", placeCloud);
+
+// ------------------------------------------------------------------ data
+
+function schedule() {
+  clearTimeout(state.timer);
+  if (!state.expired && !document.hidden) state.timer = setTimeout(poll, POLL_MS);
 }
 
-function paint(node, factSize) {
-  const own = node.speaker_id === "owner" ? COLORS.primary : COLORS.success;
-  if (node.type === "person") return dress(node, own, "dot", 26, 18, own);
-  if (node.type === "topic") return dress(node, COLORS.accent, "diamond", 13, 14, COLORS.accent);
-  return dress(node, mix(own, COLORS.background, recallShare(node)), "dot", factSize(node), 11, own);
-}
-
-function dress(node, color, shape, size, fontSize, border) {
-  const label = node.label.length > 34 ? `${node.label.slice(0, 33)}…` : node.label;
-  return {
-    id: node.id, label, shape, size, font: { size: fontSize },
-    color: { background: color, border, highlight: { background: color, border: "#FFFFFF" }, hover: { background: color, border: COLORS.text } },
-  };
-}
-
-function edgeStyle(edge) {
-  const made = { id: JSON.stringify([edge.type, edge.from, edge.to, edge.label || ""]), from: edge.from, to: edge.to };
-  if (edge.type === "relation") {
-    Object.assign(made, { label: edge.label, dashes: true, arrows: { to: { enabled: true, scaleFactor: 0.5 } }, color: { color: COLORS.relation, highlight: COLORS.primary } });
-  } else if (edge.type === "topic") {
-    made.color = { color: mix(COLORS.accent, COLORS.background, 0.35), highlight: COLORS.accent };
-  }
-  return made;
-}
-
-// Give a DataSet only what differs from its last content. True if something appeared or went away.
-function applyDifference(dataset, drawn, items, place) {
-  const wanted = new Map(items.map((item) => [item.id, item]));
-  const gone = [...drawn.keys()].filter((id) => !wanted.has(id));
-  const added = [];
-  const changed = [];
-  for (const [id, item] of wanted) {
-    const text = JSON.stringify(item);
-    if (!drawn.has(id)) added.push(place ? { ...item, ...place(item) } : item);
-    else if (drawn.get(id) !== text) changed.push(item);
-    drawn.set(id, text);
-  }
-  gone.forEach((id) => drawn.delete(id));
-  if (gone.length) dataset.remove(gone);
-  if (added.length) dataset.add(added);
-  if (changed.length) dataset.update(changed);
-  return gone.length > 0 || added.length > 0;
-}
-
-const drawnNodes = new Map();
-const drawnEdges = new Map();
-
-function drawGraph(data) {
-  const first = drawnNodes.size === 0;
-  const neighbours = new Map();
-  for (const edge of data.edges) {
-    neighbours.set(edge.from, [...(neighbours.get(edge.from) || []), edge.to]);
-    neighbours.set(edge.to, [...(neighbours.get(edge.to) || []), edge.from]);
-  }
-  const place = (item) => { // a new node starts next to one that it belongs to, not in the middle of the others
-    const near = (neighbours.get(item.id) || []).find((id) => visNodes.get(id));
-    if (!near) return {};
-    const { [near]: at } = network.getPositions([near]);
-    const angle = Math.random() * 2 * Math.PI;
-    return at ? { x: at.x + 90 * Math.cos(angle), y: at.y + 90 * Math.sin(angle) } : {};
-  };
-  const factSize = sizeOf(data.nodes);
-  const nodes = data.nodes.map((node) => paint(node, factSize));
-  const edges = [...new Map(data.edges.map((edge) => [edgeStyle(edge).id, edgeStyle(edge)])).values()];
-  if (first) { // both at once, so that the first layout knows the edges
-    applyDifference(visNodes, drawnNodes, nodes);
-    applyDifference(visEdges, drawnEdges, edges);
-    network.setData({ nodes: visNodes, edges: visEdges });
-    return;
-  }
-  const moved = [applyDifference(visNodes, drawnNodes, nodes, place), applyDifference(visEdges, drawnEdges, edges)];
-  if (reducedMotion.matches && moved.includes(true)) {
-    network.setOptions({ physics: { enabled: true } });
-    network.stabilize(150);
-  }
-}
-
-// ------------------------------------------------------------------ details
-
-function select(id, { reveal = false } = {}) {
-  const from = document.activeElement;
-  state.selected = id && state.nodes.has(id) ? id : null;
-  if (state.selected) {
-    network.selectNodes([id]);
-    if (reveal) {
-      $("stage").scrollIntoView({ block: "nearest" }); // in a narrow window the lists are far below the graph
-      network.focus(id, {
-        scale: Math.max(network.getScale(), 0.9), locked: false,
-        animation: reducedMotion.matches ? false : { duration: 400, easingFunction: "easeInOutQuad" },
-      });
+async function poll() {
+  if (state.busy || state.expired) return;
+  state.busy = true;
+  try {
+    const answer = await fetch("/brain/data", {
+      headers: { Authorization: `Bearer ${state.token}` }, cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (answer.status === 401) {
+      state.expired = true; // the token is a new one after every start of the service
+      online("offline", "link expired");
+      if (!state.data) setText("stats", "");
+      notice("This link is no longer valid, because Neuro was restarted. Open it again: tray icon, Open Brain.");
+      return;
     }
-  } else {
-    network.unselectAll();
+    if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+    const data = await answer.json();
+    if (data.error) {
+      online("waiting", "memory busy");
+      if (!state.data) notice("The memory cannot be read right now. Trying again…");
+      return;
+    }
+    if (cloud) notice("");
+    online("online", "online");
+    show(data);
+  } catch {
+    online("offline", "offline");
+    if (!state.data) notice("Neuro's service does not answer. Trying again…");
+  } finally {
+    state.busy = false;
+    schedule();
   }
-  showDetails();
-  markCurrent();
-  // The button that was pressed may be gone with the old details: keep the keyboard where the new ones are.
-  if (state.selected && from && from !== document.body && !from.isConnected) $("details").focus();
 }
 
-function markCurrent() {
-  for (const button of $("recent").querySelectorAll("button")) {
-    button.setAttribute("aria-current", String(button.dataset.node === state.selected));
+document.addEventListener("visibilitychange", () => (document.hidden ? clearTimeout(state.timer) : poll()));
+
+function show(data) {
+  state.data = data;
+  state.nodes = new Map(data.nodes.map((node) => [node.id, node]));
+  state.people = new Map(data.people.map((person) => [person.speaker_id, { ...person, name: displayName(person.speaker_id, person.name) }]));
+  const changes = diffNodes(state.known, data.nodes);
+  state.known = state.nodes;
+
+  setText("stats", statLine(data));
+  setText("requests", `${data.stats.requests_today} / ${data.stats.requests_limit} requests`);
+  const energy = clamp(data.mood.energy, 0, 1);
+  $("mood-fill").setAttribute("stroke-dasharray", `${energy * 100} 100`);
+  const mood = `Energy ${Math.round(energy * 100)}%, mischief ${Math.round(data.mood.mischief * 100)}%`;
+  if ($("mood").title !== mood) $("mood").title = mood;
+  $("tint").style.setProperty("--tint", (0.03 * energy).toFixed(4));
+
+  const consolidated = lastConsolidation(data.recent_events);
+  const isNews = state.consolidated !== null && consolidated > state.consolidated && state.drawn.size > 0;
+  state.consolidated = consolidated;
+  if (cloud) {
+    cloud.setData(data.nodes, data.edges, new Map(data.people.map((person) => [person.speaker_id, person.color])), changes.added);
+    cloud.pulse(changes.retrieved);
+    if (isNews) cloud.sweep();
   }
+  if (state.selected && !state.nodes.has(state.selected)) closeDrawer(); // merged into another one
+  search(false);
+  drawTexts();
+  drawDrawer();
+  $("empty").hidden = state.tab !== "mind" || data.nodes.length > 0;
 }
 
-function nodeButton(id, text, note) {
-  const button = element("button", text);
-  button.type = "button";
-  button.dataset.node = id;
-  if (note) button.append(element("small", note));
-  button.addEventListener("click", () => select(id, { reveal: true }));
+// ------------------------------------------------------------------ search
+
+function search(isTyped) {
+  const query = state.query.trim();
+  const found = query ? new Set([...state.nodes.values()].filter((node) => matches(node, query, personOf(node.speaker_id).name)).map((node) => node.id)) : null;
+  setText("found", found ? (found.size ? plural(found.size, "match", "matches") : "no matches") : "");
+  if (cloud) {
+    cloud.setMatches(found);
+    if (isTyped && found) cloud.pulse(found);
+  }
+  drawMemories(found);
+}
+
+let typing = 0;
+$("search").addEventListener("input", () => {
+  state.query = $("search").value;
+  clearTimeout(typing);
+  typing = setTimeout(() => search(true), 120);
+});
+
+// ------------------------------------------------------------------ tabs
+
+function drawMemories(found) {
+  const age = (node) => Date.parse(node.created || "") || 0;
+  const nodes = [...state.nodes.values()].filter((node) => !found || found.has(node.id)).sort((a, b) => age(b) - age(a));
+  const signature = [new Date().toDateString(), nodes.map((node) => [node, personOf(node.speaker_id)])];
+  draw("memory-list", signature, () => nodes.map((node) => {
+    const facts = element("span", undefined, "facts");
+    facts.append(
+      personTag(node.speaker_id), importanceBar(node.importance), element("span", `recalled ${node.retrieve_count}×`),
+      element("span", node.last_retrieved ? `last used ${formatWhen(node.last_retrieved)}` : "never used"),
+    );
+    return row(node, 80, facts);
+  }));
+  markRows();
+  $("memory-none").hidden = nodes.length > 0;
+  setText("memory-none", found ? "Nothing matches." : "No memories yet — chat with Neuro and facts will appear here.");
+}
+
+function row(node, limit, below) {
   const item = element("li");
+  const button = element("button");
+  button.type = "button";
+  button.dataset.node = node.id;
+  button.append(element("span", cut(node.content, limit), "text"), below);
   item.append(button);
   return item;
 }
 
-function linksOf(id) {
-  const groups = { People: [], Topics: [], Related: [], Facts: [] };
-  for (const edge of state.edges) {
-    if (edge.from !== id && edge.to !== id) continue;
-    const other = state.nodes.get(edge.from === id ? edge.to : edge.from);
-    if (!other) continue;
-    if (edge.type === "relation") groups.Related.push([other, edge.from === id ? edge.label : `${edge.label} (from there)`]);
-    else if (other.type === "person") groups.People.push([other]);
-    else if (other.type === "topic") groups.Topics.push([other]);
-    else groups.Facts.push([other]);
+function markRows() {
+  for (const button of $("memory-list").querySelectorAll("button")) {
+    button.setAttribute("aria-current", String(button.dataset.node === state.selected));
   }
-  return groups;
 }
 
-function showDetails() {
-  const node = state.nodes.get(state.selected);
-  const groups = node ? linksOf(node.id) : {};
-  const text = node ? JSON.stringify([node, groups]) : "";
-  if (text === state.details) return; // nothing new: a poll must not take the focus or the scroll position
-  state.details = text;
-  $("details").hidden = !node;
+function timed(iso, ...rest) {
+  const item = element("li");
+  const time = element("time", formatWhen(iso));
+  time.dateTime = iso;
+  item.append(time, ...rest);
+  return item;
+}
+
+function drawTexts() {
+  const data = state.data;
+  const today = new Date().toDateString(); // times of today are written without the day
+  const notes = data.notes_to_self.split("\n").map((line) => line.replace(/^\s*[-*]\s+/, "").trim()).filter(Boolean);
+  draw("notes", notes, () => (notes.length ? notes.map((line) => element("li", line)) : nothing("li", "None yet.")));
+  const perPerson = (id, entries, texts) => draw(id, entries, () => (entries.length ? entries.flatMap((entry) => {
+    const who = element("dt");
+    who.append(personTag(entry.speaker_id, displayName(entry.speaker_id, entry.name)));
+    return [who, ...texts(entry).map((text) => element("dd", text))];
+  }) : nothing("dd", "None yet.")));
+  perPerson("relationships", data.relationships, (entry) => [entry.note]);
+  perPerson("curiosity", data.curiosity, (entry) => entry.questions);
+  draw("consolidations", [today, data.consolidation_history], () => (data.consolidation_history.length
+    ? data.consolidation_history.map((entry) => timed(entry.ts, element("span", entry.summary, "wide"))) : nothing("li", "None yet.")));
+  draw("events", [today, data.recent_events], () => (data.recent_events.length ? data.recent_events.map((event) => {
+    const detail = element(event.node_id ? "button" : "span", event.detail, "detail");
+    if (event.node_id) {
+      detail.type = "button";
+      detail.dataset.node = event.node_id;
+    }
+    return timed(event.ts, element("span", EVENT_NAMES[event.type] || event.type, "kind"), detail);
+  }) : nothing("li", "Nothing yet.")));
+  draw("diary", data.diary_entries, () => (data.diary_entries.length ? data.diary_entries.map((entry) => {
+    const item = element("li");
+    item.append(element("time", entry.date), element("span", entry.preview, "wide"));
+    return item;
+  }) : nothing("li", "No entries yet.")));
+}
+
+function openTab(name) {
+  state.tab = name;
+  document.body.dataset.tab = name;
+  for (const button of document.querySelectorAll("nav button")) {
+    if (button.dataset.tab === name) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  for (const id of ["memories", "learnings", "activity"]) $(id).hidden = id !== name;
+  $("panel").hidden = name === "mind";
+  $("panel").scrollTop = 0;
+  $("empty").hidden = name !== "mind" || !state.data || state.data.nodes.length > 0;
+  placeCloud();
+}
+
+document.querySelector("nav").addEventListener("click", (event) => {
+  if (event.target.dataset.tab) openTab(event.target.dataset.tab);
+});
+
+// ------------------------------------------------------------------ the drawer
+
+function openDrawer(id, opener) {
+  if (!state.nodes.has(id)) return;
+  const drawer = $("drawer");
+  if (!drawer.classList.contains("open")) state.opener = opener;
+  state.selected = id;
+  if (cloud) {
+    cloud.setSelected(id);
+    cloud.pulse([id]);
+  }
+  drawer.inert = false;
+  drawer.classList.add("open");
+  drawer.scrollTop = 0;
+  drawDrawer();
+  markRows();
+  placeCloud();
+  drawer.focus({ preventScroll: true });
+}
+
+function closeDrawer() {
+  const drawer = $("drawer");
+  if (!drawer.classList.contains("open")) return;
+  const hadFocus = drawer.contains(document.activeElement);
+  drawer.classList.remove("open");
+  drawer.inert = true;
+  state.selected = null;
+  if (cloud) cloud.setSelected(null);
+  markRows();
+  placeCloud();
+  if (hadFocus && state.opener?.isConnected) state.opener.focus({ preventScroll: true });
+  state.opener = null;
+}
+
+function drawDrawer() {
+  const node = state.selected && state.nodes.get(state.selected);
   if (!node) return;
-
-  $("details-title").textContent = node.type === "fact" ? "Fact" : node.label;
-  $("details-content").textContent = node.type === "fact" ? node.content : "";
-  const fields = [];
-  if (node.type === "fact") {
-    fields.push(["Importance", node.importance.toLocaleString(undefined, { maximumFractionDigits: 2 })]);
-    fields.push(["Learned", formatTime(node.created) || "unknown"]);
-    fields.push(["Last recalled", formatTime(node.last_retrieved) || "never"]);
-    fields.push(["Times recalled", node.retrieve_count.toLocaleString()]);
-  } else {
-    fields.push(["Kind", node.type === "topic" ? "Topic" : node.speaker_id === "owner" ? "Owner" : "Guest"]);
-    fields.push(["Facts", groups.Facts.length.toLocaleString()]);
-  }
-  $("details-fields").replaceChildren(...fields.flatMap(([name, value]) => [element("dt", name), element("dd", value)]));
-
-  const sections = [];
-  for (const [name, links] of Object.entries(groups)) {
-    if (!links.length) continue;
-    const list = element("ul", undefined, "links");
-    const shown = links.slice(0, MAX_LINKS);
-    list.append(...shown.map(([other, note]) => nodeButton(other.id, other.content || other.label, note)));
-    sections.push(element("h3", name), list);
-    if (links.length > shown.length) sections.push(element("p", `and ${links.length - shown.length} more`, "quiet"));
-  }
-  $("details-links").replaceChildren(...sections);
-  $("details").parentElement.scrollTop = 0;
+  setText("detail-content", node.content);
+  const importance = element("dd");
+  importance.append(importanceBar(node.importance), element("span", String(Math.round(node.importance * 10) / 10)));
+  const speaker = element("dd");
+  speaker.append(personTag(node.speaker_id));
+  const fields = [
+    ["Speaker", speaker], ["Importance", importance], ["Recalled", element("dd", plural(node.retrieve_count, "time", "times"))],
+    ["Last used", element("dd", formatWhen(node.last_retrieved) || "never")], ["Created", element("dd", formatWhen(node.created) || "unknown")],
+  ];
+  if (node.category) fields.push(["Category", element("dd", node.category)]);
+  $("detail-fields").replaceChildren(...fields.flatMap(([name, value]) => [element("dt", name), value]));
+  $("detail-topics").hidden = !node.topics.length;
+  $("detail-topics").replaceChildren(...node.topics.map((topic) => element("li", topic)));
+  const others = related(node.id, state.data.edges, state.nodes);
+  $("detail-related-title").hidden = !others.length;
+  draw("detail-related", [node.id, others], () => others.map(({ node: other, how }) => row(other, 80, element("span", how, "facts"))));
 }
 
-// ------------------------------------------------------------------ stats and recent facts
+$("close").addEventListener("click", closeDrawer);
 
-function showStats(stats) {
-  const count = (value) => (typeof value === "number" ? value.toLocaleString() : "–");
-  const set = (id, text) => { $(id).textContent = text; };
-  set("stat-facts", count(stats.facts_total));
-  set("stat-facts-sub", `${count(stats.facts_owner)} owner, ${count(stats.facts_guest)} guests`);
-  set("stat-retrieved", count(stats.facts_retrieved_30d));
-  set("stat-importance", count(stats.avg_importance));
-  set("stat-turns", count(stats.turns_total));
-  set("stat-turns-sub", `${count(stats.turns_today)} today`);
-  set("stat-requests", count(stats.requests_today));
-  set("stat-requests-sub", `of ${count(stats.requests_limit)}`);
-  set("stat-chats", count(stats.chats));
-  set("stat-diary", count(stats.diary_entries));
-  set("stat-consolidation", formatTime(stats.consolidation_last) || "never");
+function clickedNothing() { // an empty place in the cloud. On a touch screen this is the way out of focus mode
+  if ($("drawer").classList.contains("open")) closeDrawer();
+  else if (document.body.classList.contains("focus") && window.matchMedia("(hover: none)").matches) setFocus(false);
 }
 
-function showRecent(facts) {
-  const text = JSON.stringify(facts);
-  if (text === state.recent) return;
-  state.recent = text;
-  const who = (fact) => (state.nodes.get(`person:${fact.speaker_id}`) || {}).label || "";
-  const note = (fact) => [who(fact), formatTime(fact.created)].filter(Boolean).join(", ");
-  const focused = $("recent").contains(document.activeElement) ? document.activeElement.dataset.node : null;
-  $("recent").replaceChildren(...facts.map((fact) => nodeButton(fact.id, fact.content, note(fact))));
-  $("recent-empty").hidden = facts.length > 0;
-  if (focused) [...$("recent").querySelectorAll("button")].find((button) => button.dataset.node === focused)?.focus();
-}
-
-// ------------------------------------------------------------------ mood chart
-
-const PLOT = { left: 26, right: 292, top: 8, bottom: 108 };
-
-function shape(tag, attributes, text) { // in the namespace of the <svg> that is in the page
-  const made = document.createElementNS($("mood").namespaceURI, tag);
-  for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
-  if (text !== undefined) made.textContent = text;
-  return made;
-}
-
-const moodY = (value) => PLOT.bottom - Math.min(1, Math.max(0, value)) * (PLOT.bottom - PLOT.top);
-
-function moodX(at) {
-  const first = state.mood[0].at;
-  const span = state.mood[state.mood.length - 1].at - first;
-  return span ? PLOT.left + ((at - first) / span) * (PLOT.right - PLOT.left) : (PLOT.left + PLOT.right) / 2;
-}
-
-function showMood(history) {
-  const text = JSON.stringify(history);
-  if (text === $("mood").dataset.drawn) return;
-  $("mood").dataset.drawn = text;
-  state.mood = history.map((point) => ({ ...point, at: Date.parse(point.ts) })).filter((point) => !Number.isNaN(point.at));
-  state.mood.sort((a, b) => a.at - b.at);
-  const points = state.mood;
-  $("mood").toggleAttribute("hidden", !points.length);
-  $("mood-legend").hidden = !points.length;
-  $("mood-empty").hidden = points.length > 0;
-  if (!points.length) return;
-
-  const parts = [];
-  for (const value of [0, 0.5, 1]) {
-    parts.push(shape("line", { class: "grid", x1: PLOT.left, x2: PLOT.right, y1: moodY(value), y2: moodY(value) }));
-    parts.push(shape("text", { x: PLOT.left - 6, y: moodY(value) + 4, "text-anchor": "end" }, String(value)));
-  }
-  const first = points[0].at;
-  const last = points[points.length - 1].at;
-  const tick = last - first < 1.5 * DAY_MS ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short" };
-  const ticks = last > first ? [[first, "start"], [(first + last) / 2, "middle"], [last, "end"]] : [[first, "middle"]];
-  for (const [at, anchor] of ticks) {
-    parts.push(shape("text", { x: moodX(at), y: 125, "text-anchor": anchor }, new Date(at).toLocaleString(undefined, tick)));
-  }
-  for (const name of ["energy", "mischief"]) {
-    const line = points.map((point, i) => `${i ? "L" : "M"}${moodX(point.at).toFixed(1)} ${moodY(point[name]).toFixed(1)}`);
-    parts.push(shape("path", { class: name, d: line.join("") }));
-  }
-  parts.push(shape("line", { class: "cursor", id: "mood-cursor", y1: PLOT.top, y2: PLOT.bottom }));
-  for (const name of ["energy", "mischief"]) parts.push(shape("circle", { class: name, id: `mood-dot-${name}`, r: 5 }));
-  $("mood").replaceChildren(...parts);
-  readMood(null);
-}
-
-function readMood(at) { // the values of the point nearest to `at`, or the newest ones
-  const points = state.mood;
-  if (!points.length) return;
-  let point = points[points.length - 1];
-  if (at !== null) for (const other of points) if (Math.abs(other.at - at) < Math.abs(point.at - at)) point = other;
-  $("mood-when").textContent = at === null ? "now" : formatTime(point.ts);
-  $("mood-cursor").toggleAttribute("hidden", at === null);
-  $("mood-cursor").setAttribute("x1", moodX(point.at));
-  $("mood-cursor").setAttribute("x2", moodX(point.at));
-  for (const name of ["energy", "mischief"]) {
-    $(`mood-${name}`).textContent = point[name].toFixed(2);
-    $(`mood-dot-${name}`).setAttribute("cx", moodX(point.at));
-    $(`mood-dot-${name}`).setAttribute("cy", moodY(point[name]));
-  }
-}
-
-$("mood").addEventListener("pointermove", (event) => {
-  if (state.mood.length < 2) return;
-  const box = $("mood").getBoundingClientRect();
-  const x = ((event.clientX - box.left) / box.width) * 300;
-  const share = (x - PLOT.left) / (PLOT.right - PLOT.left);
-  const first = state.mood[0].at;
-  readMood(first + share * (state.mood[state.mood.length - 1].at - first));
+document.addEventListener("click", (event) => {
+  const path = event.composedPath(); // as it was at the click: what was clicked may be gone from the page by now
+  const opener = path.find((part) => part.dataset?.node);
+  if (opener) openDrawer(opener.dataset.node, opener);
+  else if (!path.includes($("drawer")) && !path.includes($("cloud"))) closeDrawer();
 });
-$("mood").addEventListener("pointerleave", () => readMood(null));
 
-// ------------------------------------------------------------------ polling
+// ------------------------------------------------------------------ labels, focus, keys
 
-function show(data) {
-  state.nodes = new Map(data.nodes.map((node) => [node.id, node]));
-  state.edges = data.edges;
-  drawGraph(data);
-  $("empty").hidden = data.stats.facts_total > 0;
-  $("legend-owner").textContent = (state.nodes.get("person:owner") || { label: "Owner" }).label;
-  showStats(data.stats);
-  showRecent(data.recent_facts);
-  showMood(data.mood_history);
-  if (state.selected) select(state.selected); // still selected after the update, or gone with its node
-}
-
-function expire(text) {
-  state.expired = true; // this page's token will never be valid again, so asking on would be no use
-  banner(text);
-}
-
-async function poll() {
-  window.clearTimeout(state.timer);
-  if (state.busy || state.expired || document.hidden) return;
-  state.busy = true;
-  state.lastPoll = Date.now();
-  try {
-    const response = await fetch("/brain/data", {
-      headers: { Authorization: `Bearer ${state.token}` }, cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (response.status === 401) {
-      expire("This page is out of date: Neuro's service was restarted. Open the page from the tray icon again.");
-      return;
-    }
-    if (!response.ok) throw new Error(`status ${response.status}`);
-    const data = await response.json();
-    if (data.error) {
-      banner("Neuro's memory can't be read right now. Trying again in a few seconds.");
-    } else {
-      banner("");
-      show(data);
-    }
-  } catch (error) {
-    if (error instanceof TypeError || error.name === "TimeoutError" || error.message.startsWith("status")) {
-      banner("Neuro's service does not answer. This is what it said last; trying again every 15 seconds.");
-    } else {
-      banner("Something went wrong on this page. Reload it.");
-    }
-    console.warn("brain dashboard:", error.message);
-  } finally {
-    state.busy = false;
-    if (!state.expired) state.timer = window.setTimeout(poll, POLL_MS);
-  }
-}
-
-document.addEventListener("visibilitychange", () => {
-  window.clearTimeout(state.timer);
-  if (!document.hidden) state.timer = window.setTimeout(poll, Math.max(0, state.lastPoll + POLL_MS - Date.now()));
+$("toggle-labels").addEventListener("click", () => {
+  const on = $("toggle-labels").getAttribute("aria-pressed") !== "true";
+  $("toggle-labels").setAttribute("aria-pressed", String(on));
+  if (cloud) cloud.setLabels(on);
 });
+
+function setFocus(on) {
+  if (on && state.tab !== "mind") openTab("mind");
+  document.body.classList.toggle("focus", on);
+  $("toggle-focus").setAttribute("aria-pressed", String(on));
+  placeCloud();
+  if (!on) requestAnimationFrame(() => $("toggle-focus").focus({ preventScroll: true })); // it is visible again by then
+}
+
+$("toggle-focus").addEventListener("click", () => setFocus(true));
+
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && state.selected) select(null);
+  if (event.key !== "Escape") return;
+  if ($("drawer").classList.contains("open")) closeDrawer();
+  else if (document.body.classList.contains("focus")) setFocus(false);
+  else if (state.query) {
+    $("search").value = state.query = "";
+    search(false);
+  }
 });
-$("close").addEventListener("click", () => { select(null); $("fit").focus(); });
-$("fit").addEventListener("click", () => network.fit({ animation: !reducedMotion.matches }));
 
+// ------------------------------------------------------------------ start
+
+placeCloud();
 state.token = readToken();
 if (state.token) poll();
-else expire("Open this page from Neuro's tray icon: it needs the key that the tray passes on.");
+else {
+  online("offline", "no access");
+  setText("stats", "");
+  notice("Open this page from the tray icon: Open Brain.");
+}

@@ -3,65 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Neuro's brain</title>
+<meta name="color-scheme" content="dark">
+<title>neuro</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/brain/assets/app.css">
-<script src="/brain/assets/vis-network.min.js" defer></script>
-<script src="/brain/assets/app.js" defer></script>
+<link rel="modulepreload" href="/brain/assets/cloud.js">
+<link rel="modulepreload" href="/brain/assets/logic.mjs">
+<link rel="modulepreload" href="/brain/assets/three.module.min.js">
+<script type="module" src="/brain/assets/app.js"></script>
 </head>
-<body>
-<header>
-  <h1>Neuro's brain</h1>
-  <dl class="stats" aria-label="Statistics">
-    <div><dt>Facts</dt><dd id="stat-facts">–</dd><dd class="sub" id="stat-facts-sub"></dd></div>
-    <div><dt>Recalled, 30 days</dt><dd id="stat-retrieved">–</dd></div>
-    <div><dt>Avg. importance</dt><dd id="stat-importance">–</dd></div>
-    <div><dt>Messages to her</dt><dd id="stat-turns">–</dd><dd class="sub" id="stat-turns-sub"></dd></div>
-    <div><dt>Requests today</dt><dd id="stat-requests">–</dd><dd class="sub" id="stat-requests-sub"></dd></div>
-    <div><dt>Chats</dt><dd id="stat-chats">–</dd></div>
-    <div><dt>Diary entries</dt><dd id="stat-diary">–</dd></div>
-    <div><dt>Last consolidation</dt><dd id="stat-consolidation">–</dd></div>
-  </dl>
-</header>
-<p id="banner" role="status" hidden></p>
-<main>
-  <section id="stage" aria-label="Memory graph">
-    <div id="graph"></div>
-    <p id="empty" hidden>Nothing in here yet. Talk to Neuro for a while, and what she remembers will show up.</p>
-    <ul class="legend" aria-label="Legend">
-      <li><span class="mark owner"></span><span id="legend-owner">Owner</span></li>
-      <li><span class="mark guest"></span>Guests</li>
-      <li><span class="mark topic"></span>Topics</li>
-      <li><span class="mark dim"></span><span class="mark owner"></span>Brighter: recalled recently</li>
-      <li id="legend-size">Bigger: more important</li>
+<body data-tab="mind">
+<canvas id="cloud" aria-label="Neuro's memories as a cloud of points. The Memories tab has the same as a list."></canvas>
+<div id="labels" aria-hidden="true"></div>
+<div id="tint" aria-hidden="true"></div>
+
+<div id="hud">
+  <header>
+    <div class="brand">
+      <h1>neuro</h1>
+      <p id="stats">loading…</p>
+      <p id="notice" role="status" hidden></p>
+    </div>
+    <ul class="pills" aria-label="Status">
+      <li id="online" data-state="waiting"><span class="dot"></span><span id="online-text">connecting</span></li>
+      <li id="requests" title="Gemini requests since the daily reset">– requests</li>
+      <li id="mood">mood
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <circle cx="6" cy="6" r="2.5" fill="none" stroke="currentColor" stroke-width="5" pathLength="100" stroke-dasharray="0 100" transform="rotate(90 6 6)" id="mood-fill"></circle>
+          <circle cx="6" cy="6" r="5.5" fill="none" stroke="currentColor" stroke-width="1"></circle>
+        </svg>
+      </li>
     </ul>
-    <button type="button" id="fit">Show all</button>
-  </section>
-  <aside aria-label="Details">
-    <section id="details" tabindex="-1" aria-labelledby="details-title" hidden>
-      <div class="row">
-        <h2 id="details-title"></h2>
-        <button type="button" id="close" aria-label="Close details">Close</button>
-      </div>
-      <p id="details-content"></p>
-      <dl id="details-fields"></dl>
-      <div id="details-links"></div>
+  </header>
+
+  <p id="empty" hidden>No memories yet — chat with Neuro and facts will appear here.</p>
+
+  <main id="panel" hidden>
+    <section id="memories" aria-label="Memories" hidden>
+      <ul id="memory-list" class="rows"></ul>
+      <p id="memory-none" class="quiet" hidden></p>
     </section>
-    <section aria-labelledby="mood-title">
-      <div class="row"><h2 id="mood-title">Mood</h2><span id="mood-when" class="quiet"></span></div>
-      <ul class="legend" id="mood-legend">
-        <li><span class="line energy"></span>Energy <b id="mood-energy"></b></li>
-        <li><span class="line mischief"></span>Mischief <b id="mood-mischief"></b></li>
-      </ul>
-      <svg id="mood" viewBox="0 0 300 130" role="img" aria-labelledby="mood-title"></svg>
-      <p id="mood-empty" class="quiet" hidden>No mood recorded yet.</p>
+    <section id="learnings" aria-label="Learnings" hidden>
+      <h2>Notes to self</h2><ul id="notes" class="plain"></ul>
+      <h2>Relationships</h2><dl id="relationships"></dl>
+      <h2>Curiosity</h2><dl id="curiosity"></dl>
+      <h2>Consolidation history</h2><ul id="consolidations" class="plain timed"></ul>
     </section>
-    <section aria-labelledby="recent-title">
-      <h2 id="recent-title">Recent facts</h2>
-      <ul id="recent" class="links"></ul>
-      <p id="recent-empty" class="quiet" hidden>None yet.</p>
+    <section id="activity" aria-label="Activity" hidden>
+      <h2>Recent</h2><ul id="events" class="plain timed"></ul>
+      <h2>Diary</h2><ul id="diary" class="plain timed"></ul>
     </section>
-  </aside>
-</main>
+  </main>
+
+  <footer>
+    <div class="search">
+      <input id="search" type="search" placeholder="search memories…" aria-label="Search memories" autocomplete="off" spellcheck="false">
+      <span id="found" role="status"></span>
+    </div>
+    <nav aria-label="Views">
+      <button type="button" data-tab="mind" aria-current="page">Mind</button>
+      <button type="button" data-tab="memories">Memories</button>
+      <button type="button" data-tab="learnings">Learnings</button>
+      <button type="button" data-tab="activity">Activity</button>
+    </nav>
+    <div class="toggles">
+      <button type="button" id="toggle-labels" aria-pressed="false">labels</button>
+      <button type="button" id="toggle-focus" aria-pressed="false">focus</button>
+    </div>
+  </footer>
+</div>
+
+<p id="hint" aria-hidden="true">Esc to leave focus</p>
+<div id="tooltip" hidden><span class="dot"></span><span id="tooltip-text"></span></div>
+
+<aside id="drawer" aria-label="Memory" tabindex="-1" inert>
+  <div class="drawer-top"><span class="eyebrow">Memory</span><button type="button" id="close">close</button></div>
+  <p id="detail-content"></p>
+  <dl id="detail-fields"></dl>
+  <ul id="detail-topics" class="chips" aria-label="Topics"></ul>
+  <h2 id="detail-related-title">Related</h2>
+  <ul id="detail-related" class="rows"></ul>
+</aside>
 </body>
 </html>

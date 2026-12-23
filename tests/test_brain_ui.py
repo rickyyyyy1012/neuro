@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
 from typing import Any
 
 import aiohttp
+import numpy as np
 import pytest
 from yarl import URL
 
@@ -22,15 +24,21 @@ from core.config import AppConfig, BrainUISection
 from core.fakes import FakeBrain, FakeTTS
 from core.features import brain_ui
 from core.features._registry import FeatureContext, feature_routes
-from core.features.brain_ui import ASSETS, ASSETS_DIR, BrainUI, parse_topics, read_memory, setup
+from core.features.brain_ui import ASSETS, ASSETS_DIR, BrainUI, Memory, build_events, parse_topics, read_memory, setup
 from core.history import ChatHistory
+from core.learned import Learned
+from core.memory import MemoryStore
 from core.mood import read_mood_history
 
 ZONE = timezone(timedelta(hours=2))
 NOW = datetime(2026, 12, 22, 21, 0, tzinfo=ZONE)
 STATS = {
     "facts_total", "facts_owner", "facts_guest", "facts_retrieved_30d", "avg_importance", "turns_total", "turns_today",
-    "requests_today", "requests_limit", "consolidation_last", "diary_entries", "chats",
+    "requests_today", "requests_limit", "consolidation_last", "diary_entries", "chats", "people", "topics",
+}
+KEYS = {
+    "version", "generated_at", "stats", "people", "nodes", "edges", "mood", "recent_events", "notes_to_self", "relationships",
+    "curiosity", "consolidation_history", "diary_entries",
 }
 BASE = "id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, role TEXT NOT NULL, kind TEXT, content TEXT NOT NULL"
 SPEAKER = ", speaker_id TEXT NOT NULL DEFAULT 'owner'"
@@ -92,30 +100,36 @@ async def serving(ui: BrainUI) -> AsyncIterator[tuple[aiohttp.ClientSession, str
 # ---------------------------------------------------------------- graph
 
 
-def test_nodes_and_edges(tmp_path: Path) -> None:
+def test_nodes_people_and_edges(tmp_path: Path) -> None:
     learned(tmp_path / "memory")
     data = feature(tmp_path).snapshot()
+    assert set(data) == KEYS and data["version"] == 1 and data["generated_at"] == NOW.isoformat()
     nodes = {node["id"]: node for node in data["nodes"]}
-    assert set(nodes) == {"person:owner", "person:42", "fact:1", "fact:2", "fact:5", "topic:python", "topic:code"}
-    assert nodes["person:owner"]["label"] == "Sam" and nodes["person:42"]["label"] == "Guest 42"
-    assert nodes["topic:python"] == {"id": "topic:python", "type": "topic", "label": "Python"}
-    assert nodes["fact:1"] == {
-        "id": "fact:1", "type": "fact", "label": "Likes Python", "speaker_id": "owner", "importance": 2.5,
-        "content": "Likes Python", "created": NOW.isoformat(), "last_retrieved": (NOW - timedelta(days=2)).isoformat(),
-        "retrieve_count": 4,
+    assert set(nodes) == {"mem:1", "mem:2", "mem:5"}
+    pos = nodes["mem:1"].pop("pos")
+    assert len(pos) == 3 and all(-1 <= value <= 1 for value in pos)
+    assert nodes["mem:1"] == {
+        "id": "mem:1", "type": "fact", "label": "Likes Python", "content": "Likes Python", "speaker_id": "owner",
+        "importance": 2.5, "retrieve_count": 4, "last_retrieved": (NOW - timedelta(days=2)).isoformat(),
+        "created": NOW.isoformat(), "updated_at": NOW.isoformat(), "topics": ["Python", "python", "Code"], "category": None,
     }
-    assert (nodes["fact:2"]["importance"], nodes["fact:2"]["retrieve_count"]) == (1.5, 0)
-    edges = [(edge["from"], edge["to"], edge["type"], edge.get("label")) for edge in data["edges"]]
-    assert sorted(edges, key=str) == sorted([
-        ("fact:1", "person:owner", "speaker", None), ("fact:2", "person:42", "speaker", None),
-        ("fact:5", "person:owner", "speaker", None),
-        ("fact:1", "topic:python", "topic", None), ("fact:1", "topic:code", "topic", None),
-        ("fact:2", "topic:python", "topic", None),
-        ("fact:1", "fact:5", "relation", "leads to"),
-    ], key=str)
+    assert (nodes["mem:2"]["importance"], nodes["mem:2"]["retrieve_count"]) == (1.5, 0)
+    assert data["people"] == [
+        {"speaker_id": "owner", "name": "Sam", "is_owner": True, "fact_count": 2, "color": "#7FD4FF"},
+        {"speaker_id": "42", "name": "42", "is_owner": False, "fact_count": 1, "color": "#B7A8FF"},
+    ]
+    relations = [edge for edge in data["edges"] if edge["type"] == "relation"]
+    assert relations == [{"from": "mem:1", "to": "mem:5", "type": "relation", "label": "leads to", "weight": 1.0}]
     assert "Java" not in json.dumps(data)  # superseded
-    assert [fact["id"] for fact in data["recent_facts"]] == ["fact:5", "fact:2", "fact:1"]
-    assert set(data["recent_facts"][0]) == {"id", "content", "created", "speaker_id"}
+
+
+def test_a_long_fact_has_a_short_label_and_a_later_pass_counts_as_an_update(tmp_path: Path) -> None:
+    later = (NOW + timedelta(hours=6)).isoformat()
+    row = {"content": "word " * 30, "consolidated_at": later, "category": "hobby"}
+    database(tmp_path / "memory", BASE + SPEAKER + LEARNING, [row])
+    [node] = feature(tmp_path).snapshot()["nodes"]
+    assert len(node["label"]) <= 40 and node["content"] == "word " * 30
+    assert (node["updated_at"], node["category"]) == (later, "hobby")
 
 
 @pytest.mark.parametrize("columns", [BASE, BASE + SPEAKER])
@@ -125,33 +139,37 @@ def test_databases_from_before_the_learning(tmp_path: Path, columns: str) -> Non
         rows[2]["speaker_id"] = "123456789"
     database(tmp_path / "memory", columns, rows)
     data = feature(tmp_path).snapshot()
-    facts = [node for node in data["nodes"] if node["type"] == "fact"]
-    assert [fact["content"] for fact in facts] == ["Likes tea", "Has a dog"]
-    assert all((f["importance"], f["retrieve_count"], f["last_retrieved"]) == (1.5, 0, None) for f in facts)
-    people = [node["label"] for node in data["nodes"] if node["type"] == "person"]
-    assert people == (["Sam"] if columns == BASE else ["Sam", "Guest …6789"])
-    assert {edge["type"] for edge in data["edges"]} == {"speaker"}
+    assert [node["content"] for node in data["nodes"]] == ["Likes tea", "Has a dog"]
+    assert all((n["importance"], n["retrieve_count"], n["last_retrieved"]) == (1.5, 0, None) for n in data["nodes"])
+    assert [person["name"] for person in data["people"]] == (["Sam"] if columns == BASE else ["Sam", "123456789"])
     assert data["stats"]["facts_total"] == 2 and data["stats"]["avg_importance"] == 1.5
 
 
 def test_a_missing_database_is_an_empty_answer_and_stays_missing(tmp_path: Path) -> None:
     data = feature(tmp_path).snapshot()
-    assert [node["id"] for node in data["nodes"]] == ["person:owner"]
-    assert data["edges"] == data["mood_history"] == data["recent_facts"] == []
-    assert set(data["stats"]) == STATS
-    assert data["stats"]["facts_total"] == data["stats"]["turns_total"] == data["stats"]["requests_today"] == 0
-    assert data["stats"]["avg_importance"] is None and data["stats"]["consolidation_last"] is None
+    assert set(data) == KEYS and set(data["stats"]) == STATS
+    for key in ("people", "nodes", "edges", "recent_events", "relationships", "curiosity", "consolidation_history", "diary_entries"):
+        assert data[key] == []
+    assert data["notes_to_self"] == "" and data["mood"] == {"energy": 0.5, "mischief": 0.5}
+    assert data["stats"].pop("requests_limit") == 500 and data["stats"].pop("consolidation_last") is None
+    assert set(data["stats"].values()) == {0}
     assert not list(tmp_path.iterdir())
+
+
+def test_a_guest_keeps_their_colour_when_somebody_new_comes() -> None:
+    before, after = brain_ui.speaker_colors(["9", "5"]), brain_ui.speaker_colors(["9", "5", "1", "7", "3"])
+    assert before.items() <= after.items() and len({after[guest] for guest in "9517"}) == 4
+    assert after["3"] == after["9"]
 
 
 def test_an_empty_database_is_an_empty_answer(tmp_path: Path) -> None:
     (tmp_path / "vectors.db").touch()
-    assert read_memory(tmp_path / "vectors.db") == ([], [])
+    assert read_memory(tmp_path / "vectors.db") == Memory()
 
 
 def test_a_folder_name_with_special_characters(tmp_path: Path) -> None:
     path = learned(tmp_path / "100% me#mory é & co")
-    assert len(read_memory(path)[0]) == 3
+    assert len(read_memory(path).facts) == 3
     with closing(sqlite3.connect(brain_ui.read_only_uri(path), uri=True)) as conn:
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
             conn.execute("DELETE FROM memory_entries")
@@ -160,13 +178,45 @@ def test_a_folder_name_with_special_characters(tmp_path: Path) -> None:
 def test_only_the_most_important_facts_are_nodes_but_all_are_counted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(brain_ui, "RECENT_FACTS", 2)
+    monkeypatch.setattr(brain_ui, "NEW_FACT_EVENTS", 2)
     rows = [{"content": f"fact {n}", "importance": 3.0 if n == 4 else 1.0} for n in range(1, 21)]
-    facts, relations = read_memory(database(tmp_path, BASE + SPEAKER + LEARNING, rows, [("4", "5", "x")]))
-    nodes, edges = brain_ui.build_graph(facts, relations, "Sam", limit=4)
-    assert [node["id"] for node in nodes[1:]] == ["fact:4", "fact:18", "fact:19", "fact:20"]
-    assert len(edges) == 4  # and no relation to a fact that is not shown
-    assert len(facts) == 20
+    memory = read_memory(database(tmp_path, BASE + SPEAKER + LEARNING, rows, [("4", "5", "x")]))
+    nodes, edges = brain_ui.build_graph(memory, limit=4)
+    assert [node["id"] for node in nodes] == ["mem:4", "mem:18", "mem:19", "mem:20"]
+    assert "relation" not in {edge["type"] for edge in edges}  # its other end is not shown
+    assert len(memory.facts) == 20
+
+
+def test_edges_are_capped_and_have_both_ends(tmp_path: Path) -> None:
+    rows = [{"content": f"fact {n}"} for n in range(12)]
+    relations = [(str(a), str(b), "x") for a in range(1, 13) for b in range(1, 13)]
+    ui = feature(tmp_path)
+    database(tmp_path / "memory", BASE + SPEAKER + LEARNING, rows, relations)
+    data = ui.snapshot()
+    assert len(data["edges"]) == 3 * 12
+    ids = {node["id"] for node in data["nodes"]}
+    assert all(edge["from"] in ids and edge["to"] in ids for edge in data["edges"])
+
+
+def test_vectors_come_from_the_real_database_and_close_facts_are_neighbours(tmp_path: Path) -> None:
+    pytest.importorskip("sqlite_vec")
+    config = AppConfig()
+    vectors = {"tea": 0, "coffee": 0, "rowing": 1, "climbing": 1}
+    noise = np.random.default_rng(1)
+
+    def embed(text: str) -> list[float]:
+        return list(np.eye(384)[vectors[text]] + noise.normal(size=384) * 0.002)
+
+    store = MemoryStore(config, embedder=embed, base_dir=tmp_path)
+    for text in vectors:
+        store.add_fact(text)
+    store.close()
+    memory = read_memory(tmp_path / "memory" / "vectors.db")
+    assert set(memory.embeddings) == {1, 2, 3, 4} and all(len(v) == 384 for v in memory.embeddings.values())
+    nodes, edges = brain_ui.build_graph(memory)
+    assert {(edge["from"], edge["to"]) for edge in edges} == {("mem:1", "mem:2"), ("mem:3", "mem:4")}
+    assert all(edge["type"] == "neighbour" and edge["weight"] == 0.4 for edge in edges)
+    assert (nodes, edges) == brain_ui.build_graph(read_memory(tmp_path / "memory" / "vectors.db"))
 
 
 def test_damaged_topics_are_no_topics() -> None:
@@ -199,6 +249,7 @@ def test_stats(tmp_path: Path) -> None:
         "facts_total": 3, "facts_owner": 2, "facts_guest": 1, "facts_retrieved_30d": 1, "avg_importance": 1.5,
         "turns_total": 2, "turns_today": 1, "requests_today": 1, "requests_limit": 500,
         "consolidation_last": "2026-12-22T03:00:00+02:00", "diary_entries": 2, "chats": 1,
+        "people": 2, "topics": 2,
     }
 
 
@@ -221,6 +272,72 @@ def test_a_chat_is_read_again_only_when_it_changed(tmp_path: Path, monkeypatch: 
     assert (stats["turns_total"], stats["chats"]) == (1, 1)
 
 
+# ---------------------------------------------------------------- what happened, and what was learned
+
+
+def test_recent_events(tmp_path: Path) -> None:
+    memory, logs = tmp_path / "memory", tmp_path / "logs"
+    database(memory, BASE + SPEAKER + LEARNING, [
+        {"content": "old", "ts": (NOW - timedelta(days=9)).isoformat(), "last_retrieved": (NOW - timedelta(hours=1)).isoformat()},
+        {"content": "new", "ts": (NOW - timedelta(hours=2)).isoformat(), "last_retrieved": (NOW - timedelta(hours=25)).isoformat()},
+    ])
+    logs.mkdir()
+    (logs / "consolidation.log").write_text("\n".join([
+        "not json", '{"ts": "nonsense", "ok": true}', "[]",
+        json.dumps({"ts": (NOW - timedelta(days=1)).isoformat(), "ok": False, "error": "GeminiError"}),
+        json.dumps({"ts": (NOW - timedelta(hours=3)).isoformat(), "ok": True, "new": 1, "applied": {"merges": 2, "relations": 1}}),
+    ]), encoding="utf-8")
+    (memory / "diary").mkdir()
+    entry = memory / "diary" / "2026-12-21.md"
+    entry.write_text("---\ndate: 2026-12-21\n---\n\n" + "calm " * 60, encoding="utf-8")
+    at = (NOW - timedelta(days=1, hours=5)).timestamp()
+    os.utime(entry, (at, at))
+    data = feature(tmp_path).snapshot()
+    assert [(e["type"], e["node_id"], e["detail"]) for e in data["recent_events"]] == [
+        ("retrieval", "mem:1", "old"), ("new_fact", "mem:2", "new"), ("consolidation", None, "1 new fact: 2 merges, 1 link"),
+        ("diary", None, "Entry for 2026-12-21"), ("new_fact", "mem:1", "old"),
+    ]
+    assert [entry["summary"] for entry in data["consolidation_history"]] == ["1 new fact: 2 merges, 1 link", "Failed (GeminiError)"]
+    [diary] = data["diary_entries"]
+    assert diary["date"] == "2026-12-21" and diary["preview"].startswith("calm calm") and len(diary["preview"]) <= 120
+
+
+def test_without_a_log_the_facts_know_about_the_passes(tmp_path: Path) -> None:
+    nights = [(NOW - timedelta(days=n)).isoformat() for n in (1, 1, 2)]
+    database(tmp_path / "memory", BASE + SPEAKER + LEARNING, [{"content": "x", "consolidated_at": night} for night in nights])
+    data = feature(tmp_path).snapshot()
+    found = [event["detail"] for event in data["recent_events"] if event["type"] == "consolidation"]
+    assert found == ["2 facts gone through", "1 fact gone through"] and data["consolidation_history"] == []
+
+
+def test_there_are_never_more_than_fifty_events(tmp_path: Path) -> None:
+    rows = [{"content": f"fact {n}", "last_retrieved": NOW.isoformat()} for n in range(30)]
+    facts = read_memory(database(tmp_path, BASE + SPEAKER + LEARNING, rows)).facts
+    passes = [{"ts": (NOW - timedelta(days=n)).isoformat(), "ok": True} for n in range(30)]
+    diary = [(NOW - timedelta(days=n), f"day {n}") for n in range(30)]
+    events = build_events(facts, {"mem:1"}, passes, diary, NOW)
+    kinds = [event["type"] for event in events]
+    assert len(events) == 50 and kinds.count("new_fact") == kinds.count("retrieval") == 20
+    assert {event["node_id"] for event in events} <= {None, "mem:1"}  # the others have no node to open
+    times = [datetime.fromisoformat(event["ts"]) for event in events]
+    assert times == sorted(times, reverse=True)
+
+
+def test_what_was_learned(tmp_path: Path) -> None:
+    files = Learned(tmp_path / "memory")
+    files.write_notes(["Be brief."])
+    files.write_relationship("owner", "Good friends.")
+    files.write_relationship("42", "Shy.")
+    files.write_curiosity({"owner": ["Why tea?"], "42": []})
+    (tmp_path / "memory" / "relationships" / "README.md").write_text("not a speaker", encoding="utf-8")
+    data = feature(tmp_path).snapshot()
+    assert data["notes_to_self"] == "- Be brief."
+    assert data["relationships"] == [
+        {"speaker_id": "42", "name": "42", "note": "Shy."}, {"speaker_id": "owner", "name": "Sam", "note": "Good friends."},
+    ]
+    assert data["curiosity"] == [{"speaker_id": "owner", "name": "Sam", "questions": ["Why tea?"]}]
+
+
 # ---------------------------------------------------------------- service
 
 
@@ -232,7 +349,7 @@ async def test_data_needs_the_token(tmp_path: Path) -> None:
         async with session.get("/brain/data") as r:
             assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
             data = await r.json()
-        assert set(data) == {"nodes", "edges", "stats", "mood_history", "recent_facts"} and set(data["stats"]) == STATS
+        assert set(data) == KEYS and set(data["stats"]) == STATS
         async with aiohttp.ClientSession() as anyone:
             async with anyone.get(f"{base}/brain/data") as r:
                 assert r.status == 401
@@ -260,12 +377,13 @@ async def test_static_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             assert csp[name] == "'none'"
         assert headers["Referrer-Policy"] == "no-referrer" and headers["X-Content-Type-Options"] == "nosniff"
         assert headers["Cache-Control"] == "no-store"
-        for name, content_type in {"app.js": "text/javascript", "app.css": "text/css",
-                                   "vis-network.min.js": "text/javascript"}.items():
+        assert csp["style-src"] == "'self'"
+        for name in ASSETS:
+            content_type = "text/css" if name.endswith(".css") else "text/javascript"  # a module needs exactly that
             async with session.get(f"/brain/assets/{name}") as r:
                 assert (r.status, r.content_type) == (200, content_type)
                 assert await r.read() == ASSETS[name][0].read_bytes()
-        for name in ("index.html", "vendor", "LICENSE-MIT", "..%2Fbrain_ui.py", "..%5Cbrain_ui.py", "C:%5Cwin.ini"):
+        for name in ("index.html", "vendor", "LICENSE-three.txt", "test_logic.mjs", "..%2Fbrain_ui.py", "..%5Cbrain_ui.py", "C:%5Cwin.ini"):
             async with session.get(URL(f"{base}/brain/assets/{name}", encoded=True)) as r:
                 assert r.status == 404
 
@@ -282,7 +400,7 @@ async def test_tick_fills_the_mood_history(tmp_path: Path) -> None:
     await ui.tick(NOW)
     await ui.tick(NOW + timedelta(minutes=1))  # nothing changed
     await ui.tick(NOW + timedelta(hours=1))
-    history = ui.snapshot()["mood_history"]
+    history = read_mood_history(tmp_path / "memory")
     assert len(history) == 2 and history[0] == {"ts": NOW.isoformat(), "energy": 0.5, "mischief": 0.5}
 
 
@@ -290,21 +408,33 @@ async def test_tick_fills_the_mood_history(tmp_path: Path) -> None:
 
 
 def test_the_page_is_safe_and_local() -> None:
-    names = ("index.html", "app.js", "app.css")
-    page, script, style = ((ASSETS_DIR / name).read_text(encoding="utf-8") for name in names)
-    for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "title:"):
-        assert unsafe not in script
-    for text in (page, script, style):
-        assert not re.search(r"https?:|url\(|@import", text)
+    own = {name: (ASSETS_DIR / name).read_text(encoding="utf-8") for name in ("index.html", "app.js", "cloud.js", "logic.mjs", "app.css")}
+    for name, text in own.items():
+        for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "console.log"):
+            assert unsafe not in text, (name, unsafe)
+        assert not re.search(r"https?:|url\(|@import", text), name
+    page = own["index.html"]
     assert not re.search(r"<style|\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)", page)  # the CSP would block them
-    assert {name.rsplit("/", 1)[1] for name in re.findall(r"/brain/assets/[\w.-]+", page)} == set(ASSETS)
+    linked = {name.rsplit("/", 1)[1] for name in re.findall(r"/brain/assets/[\w.-]+", page)}
+    imported = set(re.findall(r'from "\./([\w.-]+)"', own["app.js"] + own["cloud.js"] + own["logic.mjs"]))
+    assert linked | imported == set(ASSETS)
 
 
-def test_the_style_hashes_belong_to_the_vendored_file() -> None:
-    """The short styles have no escapes in the script, so their hashes can be computed from its text."""
-    script = ASSETS["vis-network.min.js"][0].read_text(encoding="utf-8")
-    hashes = {
-        "sha256-" + base64.b64encode(hashlib.sha256(style.encode()).digest()).decode()
-        for style in re.findall(r'\bA\("([^"\\]+)"\);', script)
-    }
-    assert "vis-overlay" in script and len(hashes & set(brain_ui.VIS_STYLE_HASHES)) >= 2
+def test_every_id_in_the_script_is_on_the_page() -> None:
+    page = set(re.findall(r'\sid="([\w-]+)"', (ASSETS_DIR / "index.html").read_text(encoding="utf-8")))
+    script = (ASSETS_DIR / "app.js").read_text(encoding="utf-8")
+    assert set(re.findall(r'(?:\$|setText|draw|perPerson)\("([\w-]+)"', script)) <= page
+
+
+def test_the_vendored_file_is_the_pinned_version_and_complete() -> None:
+    script = ASSETS["three.module.min.js"][0].read_text(encoding="utf-8")
+    assert re.search(r'const \w+="170"', script)
+    assert not re.search(r'\bfrom ?"|\bimport ?\(', script)  # nothing else to load
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+def test_the_logic_of_the_page() -> None:
+    done = subprocess.run(
+        [str(shutil.which("node")), "--test", str(ASSETS_DIR / "test_logic.mjs")], capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert done.returncode == 0, done.stdout
