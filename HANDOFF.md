@@ -16,7 +16,8 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 20 (tones removed, `/search` through LangSearch) is on master, see "Phases". **Restart the service
   and the bot together.**
 - Phase 22a (the brain page as a 3D cloud) is on master, see "Phases". Restart the service for it.
-- Tests: 887 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
+- Phase 22b (polish of that page) is on master, see "Phases".
+- Tests: 888 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 - Phase 21 (slash commands in the history) is on master, see "Phases". Restart the service and the bot together.
@@ -321,7 +322,14 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     consolidation; lens around the cursor. `prefers-reduced-motion` turns all of it off.
   - The token goes in a header, not in the address of `/brain/data`: a failed request would show it in the browser console. After a restart
     of the service it is a new one, so an open page says "link expired" and has to be opened from the tray again.
-  - Candidates for 22b: light travelling along the edges, a bloom toggle, a timeline, focus on one person.
+- Phase 22b — BRAIN POLISH — DONE (merged; checked in a browser with made-up data):
+  - 800 ambient points in an ellipsoid (1, 0.72, 0.72), fading to its rim. `cloud.js` puts the server's places into the same one, so
+    nothing lies outside it and it no longer grows with the data. `SCALE` = its size in the window.
+  - Relations have alpha 0.16-0.20, neighbours 0.08-0.10; x1.6 on hover, x2 in a pulse. Entrance: memories appear 40 ms apart from the
+    middle outwards (4 s at most for all).
+  - Enter in the search flies to `bestMatch` (typed words, then importance, then last use) and opens it; one Esc undoes all of it.
+  - `stats.relations` is new; `stats.topics` counts the different topics of the shown facts, without regard to case.
+  - Still open: light travelling along the edges, a bloom toggle, a timeline, focus on one person.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.

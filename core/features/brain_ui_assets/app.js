@@ -2,7 +2,7 @@
 // are only ever set as text.
 import { Cloud } from "./cloud.js";
 import {
-  OWNER_COLOR, clamp, cut, diffNodes, displayName, formatWhen, lastConsolidation, matches, plural, related, statLine,
+  OWNER_COLOR, bestMatch, clamp, cut, diffNodes, displayName, formatWhen, lastConsolidation, matches, plural, related, statLine,
 } from "./logic.mjs";
 
 const POLL_MS = 5000;
@@ -15,7 +15,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   token: "", timer: 0, busy: false, expired: false,
   data: null, nodes: new Map(), people: new Map(), known: null, consolidated: 0,
-  tab: "mind", query: "", selected: null, opener: null, drawn: new Map(),
+  tab: "mind", query: "", zoomed: false, selected: null, opener: null, drawn: new Map(),
 };
 
 // ------------------------------------------------------------------ token
@@ -178,7 +178,7 @@ function show(data) {
   setText("requests", `${data.stats.requests_today} / ${data.stats.requests_limit} requests`);
   const energy = clamp(data.mood.energy, 0, 1);
   $("mood-fill").setAttribute("stroke-dasharray", `${energy * 100} 100`);
-  const mood = `Energy ${Math.round(energy * 100)}%, mischief ${Math.round(data.mood.mischief * 100)}%`;
+  const mood = `energy ${energy.toFixed(2)} · mischief ${data.mood.mischief.toFixed(2)}`;
   if ($("mood").title !== mood) $("mood").title = mood;
   $("tint").style.setProperty("--tint", (0.03 * energy).toFixed(4));
 
@@ -215,7 +215,31 @@ $("search").addEventListener("input", () => {
   state.query = $("search").value;
   clearTimeout(typing);
   typing = setTimeout(() => search(true), 120);
+  if (!state.query.trim()) leaveCloseUp();
 });
+
+$("search").addEventListener("keydown", (event) => { // Enter: fly to the best match and open it
+  if (event.key !== "Enter" || event.isComposing) return;
+  clearTimeout(typing);
+  search(false);
+  const id = bestMatch(state.nodes.values(), state.query, (node) => personOf(node.speaker_id).name);
+  if (!id) return;
+  state.zoomed = true;
+  if (cloud) cloud.flyTo(id);
+  openDrawer(id, $("search"));
+});
+
+function leaveCloseUp() {
+  if (state.zoomed && cloud) cloud.flyHome();
+  state.zoomed = false;
+}
+
+function clearSearch() {
+  clearTimeout(typing);
+  $("search").value = state.query = "";
+  search(false);
+  leaveCloseUp();
+}
 
 // ------------------------------------------------------------------ tabs
 
@@ -396,13 +420,19 @@ $("toggle-focus").addEventListener("click", () => setFocus(true));
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
-  if ($("drawer").classList.contains("open")) closeDrawer();
+  if (state.zoomed) { // back to how it was before Enter, in one go
+    closeDrawer();
+    clearSearch();
+  } else if ($("drawer").classList.contains("open")) closeDrawer();
   else if (document.body.classList.contains("focus")) setFocus(false);
-  else if (state.query) {
-    $("search").value = state.query = "";
-    search(false);
-  }
+  else if (state.query) clearSearch();
 });
+
+// ------------------------------------------------------------------ the hint, once per visit
+
+const hideTips = () => $("tips").classList.add("gone");
+setTimeout(hideTips, 8000);
+window.addEventListener("pointerdown", hideTips, { once: true });
 
 // ------------------------------------------------------------------ start
 

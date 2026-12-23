@@ -34,7 +34,7 @@ ZONE = timezone(timedelta(hours=2))
 NOW = datetime(2026, 12, 22, 21, 0, tzinfo=ZONE)
 STATS = {
     "facts_total", "facts_owner", "facts_guest", "facts_retrieved_30d", "avg_importance", "turns_total", "turns_today",
-    "requests_today", "requests_limit", "consolidation_last", "diary_entries", "chats", "people", "topics",
+    "requests_today", "requests_limit", "consolidation_last", "diary_entries", "chats", "people", "topics", "relations",
 }
 KEYS = {
     "version", "generated_at", "stats", "people", "nodes", "edges", "mood", "recent_events", "notes_to_self", "relationships",
@@ -187,6 +187,15 @@ def test_only_the_most_important_facts_are_nodes_but_all_are_counted(
     assert len(memory.facts) == 20
 
 
+def test_topics_are_counted_once_and_relations_only_if_shown(tmp_path: Path) -> None:
+    database(tmp_path / "memory", BASE + SPEAKER + LEARNING, [
+        {"content": "a", "topics": '["Tea", "Cats"]'}, {"content": "b", "topics": '["tea"]', "speaker_id": "42"},
+        {"content": "c", "topics": '["Tea", "Music"]'}, {"content": "gone", "topics": '["Java"]', "superseded_by": "1"},
+    ], [("1", "2", "x"), ("2", "3", "y"), ("1", "4", "to a hidden one")])
+    stats = feature(tmp_path).snapshot()["stats"]
+    assert (stats["topics"], stats["relations"]) == (3, 2)
+
+
 def test_edges_are_capped_and_have_both_ends(tmp_path: Path) -> None:
     rows = [{"content": f"fact {n}"} for n in range(12)]
     relations = [(str(a), str(b), "x") for a in range(1, 13) for b in range(1, 13)]
@@ -249,7 +258,7 @@ def test_stats(tmp_path: Path) -> None:
         "facts_total": 3, "facts_owner": 2, "facts_guest": 1, "facts_retrieved_30d": 1, "avg_importance": 1.5,
         "turns_total": 2, "turns_today": 1, "requests_today": 1, "requests_limit": 500,
         "consolidation_last": "2026-12-22T03:00:00+02:00", "diary_entries": 2, "chats": 1,
-        "people": 2, "topics": 2,
+        "people": 2, "topics": 2, "relations": 1,
     }
 
 
