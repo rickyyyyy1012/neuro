@@ -44,6 +44,11 @@ class FakeBrain:
             await asyncio.sleep(self.delay_s)
         return self._result(f"you said: {user_text}", "chat")
 
+    async def record_turns(self, chat: str, turns: Any, speaker: dict[str, Any]) -> int | None:
+        self.calls.append(("record", chat, turns))
+        self.speakers.append(speaker)
+        return len(turns)
+
     async def roleplay_title(self, scenario: str) -> str:
         self.calls.append(("title", scenario, None))
         return "A Fake Title"

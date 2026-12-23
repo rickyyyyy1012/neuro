@@ -68,6 +68,8 @@ voice_wake_word = "" # if set, speech must contain it
 voice_chat_id = "Companion" # chat for speech from a call
 log_voice_transcripts = true # post what was said to the text channel
 whisper_model = "base.en" # or "tiny.en": less RAM, more mistakes
+record_commands = true # write slash commands and their answers into the chat of the channel
+record_commands_in_roleplay = false
 
 [watch] # Discord /watch: periodic screenshots, off until the owner turns it on
 interval_s = 600

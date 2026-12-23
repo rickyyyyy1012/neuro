@@ -285,7 +285,7 @@ async def test_voice_commands_are_registered() -> None:
     def interaction(channel_id: int) -> Any:
         return types.SimpleNamespace(
             channel_id=channel_id, response=types.SimpleNamespace(send_message=record, defer=record),
-            followup=types.SimpleNamespace(send=record),
+            followup=types.SimpleNamespace(send=record), extras={},
         )
 
     voice_channel = FakeVoiceChannel()

@@ -519,6 +519,7 @@ class FakeInteraction:
         self.log: list[tuple[str, Any]] = []
         self.response = types.SimpleNamespace(send_message=self._send, defer=self._defer)
         self.followup = types.SimpleNamespace(send=self._followup)
+        self.extras: dict[str, Any] = {}
 
     async def _send(self, text: str, *, ephemeral: bool = False) -> None:
         self.log.append(("ephemeral" if ephemeral else "message", text))

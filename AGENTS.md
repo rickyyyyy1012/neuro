@@ -178,6 +178,9 @@ Target platform: Windows 11 with Windows Terminal (not legacy conhost), Python 3
   `core.keys.stored_secret`, never `keyring` directly. `*.sh` files keep LF line endings.
 - **LangSearch** (`/search`): key in `LANGSEARCH_API_KEY` or keyring `("langsearch", "api_key")`. Its calls are in
   `logs/requests.jsonl` as provider `langsearch`, which `core/telemetry.py` leaves out of the Gemini quota. No Gemini grounding.
+- **Command log**: `discord_bot/command_log.py` writes every slash command and its answer into the channel's chat through
+  `POST /history/append` (no model call). A command answers through `NeuroBot._answer`, whose `respond` notes the text for it. Test
+  fakes of an interaction need `extras = {}`.
 - **Discord token**: `DISCORD_TOKEN` or keyring `("discord", "token")`. Never log it.
 - **Proactive turns**: the only activity signal is the user's last message on any client (`/watch` does not count).
 - **Modal animations**: never animate a modal dialog's `opacity` (it poisons Textual 8.2.8's cached

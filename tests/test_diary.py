@@ -253,6 +253,7 @@ class FakeInteraction:
         self.sent: list[str] = []
         self.response = types.SimpleNamespace(defer=self._defer)
         self.followup = types.SimpleNamespace(send=self._send)
+        self.extras: dict[str, Any] = {}
 
     async def _defer(self, *, thinking: bool = False) -> None:
         pass

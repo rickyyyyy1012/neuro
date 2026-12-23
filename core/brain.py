@@ -290,10 +290,33 @@ class CompanionBrain:
     def _chat_titled(self, title: str) -> str:
         """Most recent chat with this title, created on first use. Never a roleplay: those go by id only,
         so one that happens to be called like a channel's chat cannot take the channel over."""
+        return self._find_titled(title) or self.history.create_chat(title=title)
+
+    def _find_titled(self, title: str) -> str | None:
         for info in self.history.list_chats():
             if info.title == title and self.history.roleplay_scenario(info.id) is None:
                 return info.id
-        return self.history.create_chat(title=title)
+        return None
+
+    async def record_turns(self, chat: str, turns: Sequence[dict[str, str]], speaker: dict[str, Any]) -> int | None:
+        """Append turns that the model has no part in, such as a slash command and its answer.
+
+        ``chat`` is an id or a title; None if there is no such chat. The history is what the next prompt shows. The
+        turns also go to the speaker's long-term memory, except in a roleplay, as nothing in one does.
+        """
+        chat_id = chat if self.history.exists(chat) else self._find_titled(chat)
+        if chat_id is None:
+            return None
+        for turn in turns:
+            self.history.append(chat_id, turn["role"], turn["content"])
+        if self.history.roleplay_scenario(chat_id) is None and getattr(self.memory, "enabled", False):
+            in_terminal = chat_id == self.history.last_chat_id()  # whose recent buffer it is
+            try:
+                for turn in turns:
+                    self.memory.add_turn(turn["role"], turn["content"], speaker_key(speaker), recent=in_terminal)
+            except Exception as exc:  # noqa: BLE001 - it is in the history, and must not be sent again
+                print(f"brain warning: turns not in long-term memory ({type(exc).__name__})", file=sys.stderr)
+        return len(turns)
 
     def companion_chat_id(self) -> str:
         """The chat for turns that name none: ``[discord] active_chat_id``, created on first use."""

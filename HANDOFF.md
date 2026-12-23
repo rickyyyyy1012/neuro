@@ -15,8 +15,10 @@ use this to orient, then read only files relevant to the next phase.
   is on master, see "Phases".
 - Phase 20 (tones removed, `/search` through LangSearch) is on master, see "Phases". **Restart the service
   and the bot together.**
-- Tests: 841 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
+- Tests: 870 Python (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. There is no Node code any more. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
+
+- Phase 21 (slash commands in the history) is on `feat/record-slash-commands`, see "Phases". Restart the service and the bot together.
 
 ### How it fits together
 ```
@@ -287,6 +289,20 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     answers from them and cites [1], [2]. No results = no model call. The numbers in the Sources list are those in the answer, so a
     link that does not fit leaves a gap. Links in the model's own text are made unclickable.
   - Gemini's Google Search grounding is removed from `GeminiProvider`. Do not add it back.
+- Phase 21 — SLASH COMMANDS IN THE HISTORY — DONE (not checked live):
+  - Every slash command becomes two messages in the chat of its channel: `/search weather`, or `/remind in duration=5m text=tea` with
+    several options (at most 200 characters of them, a file as `file:<name>`), and the answer (at most 800). A command that fails
+    is recorded as `[error] <exception type>`, and now also tells the user. It costs no Gemini request.
+  - Hook: discord.py's `on_app_command_completion` and the command tree's error handler. The answer is what `_answer` sent, else
+    Discord's original response, else "Ran /<name> <args>."
+  - Not recorded: commands in unmapped channels, in a roleplay (`[discord] record_commands_in_roleplay = true` changes that), and
+    everything with `[discord] record_commands = false`. Nor what is done in the terminal (F1, F4, ...).
+  - `POST /history/append` finds a chat by id or title but never creates one (400). So a channel whose chat does not exist yet
+    records nothing until the first normal message in it.
+  - The turns also go to `vectors.db` under the speaker's id, except in a roleplay. `recent.jsonl` only gets them if the owner used the
+    command in the chat that is open in the terminal; ordinary Discord turns never go there.
+  - A failed append is not tried again: after a timeout it may have been written, and would be there twice.
+  - Commands take up some of the 12 messages of history in a prompt, and `/diary today` reads them as part of the day.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -331,6 +347,7 @@ HIGH), or leave thinking at MINIMAL.
   voice. Takes effect when the service restarts.
 
 ## Not confirmed live yet
+- Phase 21: recording commands with the real Discord.
 - Phase 17: everything with the real Gemini, Discord and Fish. The dashboard was looked at in a browser with made-up data.
 - Phase 16: everything in a real call (join, move, leave, `/leave` while you stay, `/autovoice off`).
 - Phase 14: everything on Linux (the packages resolve for it; the start script ran under Git Bash only), and `/join` + `/leave`

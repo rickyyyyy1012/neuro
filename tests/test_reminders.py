@@ -52,6 +52,7 @@ class Interaction:
         self.answers: list[str] = []
         self.response = types.SimpleNamespace(send_message=self._answer, defer=self._defer)
         self.followup = types.SimpleNamespace(send=self._answer)
+        self.extras: dict[str, Any] = {}
 
     async def _answer(self, text: str, **_kw: Any) -> None:
         self.answers.append(text)

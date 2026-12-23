@@ -29,6 +29,7 @@ from discord import app_commands
 from core.config import DEFAULT_CONFIG_PATH, load_config
 from core.history import ROLEPLAY_TITLE_MAX_CHARS, SCENARIO_MAX_CHARS, SCENARIO_PREVIEW_CHARS, one_line
 from core.process_control import BOT_LOCK_NAME, claim_single_instance, pid_file, stop_on_ctrl_break
+from discord_bot.command_log import REPLY_KEY, CommandLog
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token
 from discord_bot.features._registry import setup_features
 from discord_bot.rp import REGISTRY_PATH, Entry, ThreadRegistry
@@ -707,6 +708,7 @@ class NeuroBot(discord.Client):
         self.service = service
         self.bridge = Bridge(config, service, registry)
         self.bridge.follow.find_owner = self._owner_channel
+        self.command_log = CommandLog(config, service, self.bridge.roleplays)
         self.exit_code = 0
         self._started = False
         self._service_task: asyncio.Task[None] | None = None
@@ -714,6 +716,7 @@ class NeuroBot(discord.Client):
         self._loops: list[Callable[[], Awaitable[None]]] = []  # of the features
         self._loop_tasks: list[asyncio.Task[None]] = []
         self.tree = app_commands.CommandTree(self)
+        self.tree.error(self._on_command_error)
         self._add_commands()
 
     def add_loop(self, run: Callable[[], Awaitable[None]]) -> None:
@@ -862,12 +865,32 @@ class NeuroBot(discord.Client):
 
         async def respond(text: str) -> None:
             await interaction.followup.send(text[:MESSAGE_LIMIT])
+            interaction.extras[REPLY_KEY] = text  # for the command log
 
         try:
             await run(respond)
         except ServiceUnavailable as exc:
             log.error("a command could not reach the companion service (%s)", exc)
             await respond(SERVICE_DOWN)
+
+    async def on_app_command_completion(self, interaction: discord.Interaction, command: Any) -> None:
+        """discord.py calls this after every command that did not fail, subcommands included."""
+        await self.command_log.completed(interaction, command)
+
+    async def _on_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+        name = type(getattr(error, "original", error)).__name__
+        log.error("a command failed (%s)", name, exc_info=error)
+        if interaction.command is None:  # one that Discord still lists, but we no longer have
+            return
+        text = f"That didn't work ({name})."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(text)
+            else:
+                await interaction.response.send_message(text, ephemeral=True)
+        except (discord.DiscordException, OSError) as exc:
+            log.warning("could not say that a command failed (%s)", type(exc).__name__)
+        await self.command_log.failed(interaction, interaction.command, name)
 
     async def setup_hook(self) -> None:
         # In the background: Discord allows this only about twice a minute, and discord.py waits that out,

@@ -45,6 +45,8 @@ class DiscordConfig:
     voice_chat_id: str = ""  # "" = active_chat_id
     log_voice_transcripts: bool = True
     whisper_model: str = "base.en"  # one of WHISPER_MODELS
+    record_commands: bool = True  # see discord_bot/command_log.py
+    record_commands_in_roleplay: bool = False
     hosted: bool = False  # no screen to look at: /screenshot, /watch and the trigger phrases are off
     watch: WatchSection = field(default_factory=WatchSection)  # the [watch] section
 
@@ -127,6 +129,8 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         voice_chat_id=shared.voice_chat_id,
         log_voice_transcripts=shared.log_voice_transcripts,
         whisper_model=shared.whisper_model,
+        record_commands=shared.record_commands,
+        record_commands_in_roleplay=shared.record_commands_in_roleplay,
         hosted=app_config.deployment.hosted,
         watch=app_config.watch,
     )
