@@ -41,7 +41,7 @@ class ScreenTurns:
     _speaker: Callable[[Any], dict[str, Any]]
 
     def _asks_for_screen(self, user_id: int, text: str) -> bool:
-        """Whether the owner said one of the ``screen_trigger_phrases``. It is their screen: owner only."""
+        """Whether the owner asks Neuro to look at the screen. It is their screen: owner only."""
         return user_id == self.config.owner_user_id and self.config.triggers_screenshot(text)
 
     async def _refuses_screen(self, user: Any, respond: Any) -> bool:
