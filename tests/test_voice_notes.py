@@ -162,7 +162,7 @@ async def test_a_voice_note_becomes_a_turn(
     assert turn["speaker"] == {"id": str(OWNER_ID), "name": "Ric", "is_owner": True}
     assert (turn["chat_id"], turn["channel_id"], turn["image"]) == ("Friends", CHANNEL_ID, None)
     assert message.channel.sent == []
-    assert model.made == [("base.en", {"device": "cpu", "compute_type": "int8"})]  # type: ignore[attr-defined]
+    assert model.made == [("base.en", {"local_files_only": True, "device": "cpu", "compute_type": "int8"})]  # type: ignore[attr-defined]
     assert model.threads[0] is not threading.main_thread()
     assert model.calls[0][1]["vad_filter"] is True
     assert "voice-message.ogg" in caplog.text and "secret" not in caplog.text

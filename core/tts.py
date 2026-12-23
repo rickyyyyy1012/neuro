@@ -12,6 +12,7 @@ so they do not count against the Gemini daily quota in ``core/quota.py``.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import os
 from pathlib import Path
 import time
@@ -60,7 +61,7 @@ def resolve_fish_key() -> str:
 
 
 class FishTTS:
-    """``await FishTTS(config).synthesize(text)`` -> MP3 bytes."""
+    """``await FishTTS(config).synthesize(text)`` -> MP3 bytes; ``stream(text)`` -> the same while it is being made."""
 
     def __init__(
         self,
@@ -98,7 +99,8 @@ class FishTTS:
         }
 
     def _body(self, text: str, voice_id: str | None = None) -> dict[str, str]:
-        body = {"text": text, "format": self.config.tts.format or "mp3"}
+        # "balanced" is also what Fish does without it. With "normal" nothing arrives until the whole file is made.
+        body = {"text": text, "format": self.config.tts.format or "mp3", "latency": "balanced"}
         if voice := (voice_id or self.config.tts.voice_id).strip():
             body["reference_id"] = voice
         return body
@@ -116,9 +118,14 @@ class FishTTS:
         )
 
     async def synthesize(self, text: str, voice_id: str | None = None) -> bytes:
-        """POST the text without emoji (inline ``[bracket]`` cues are intended) and return audio bytes.
+        """All of ``stream`` at once."""
+        return b"".join([chunk async for chunk in self.stream(text, voice_id)])
 
-        ``voice_id`` is used instead of ``[tts] voice_id``.
+    async def stream(self, text: str, voice_id: str | None = None) -> AsyncIterator[bytes]:
+        """POST the text without emoji (inline ``[bracket]`` cues are intended) and yield the audio as it arrives.
+
+        ``voice_id`` is used instead of ``[tts] voice_id``. ``[tts] timeout_s`` is for the whole answer. Raises ``TTSError``,
+        also in the middle of the audio if the connection breaks off. Close it (``aclose``) to give up earlier.
         """
         import aiohttp
 
@@ -136,11 +143,10 @@ class FishTTS:
                 ) as resp:
                     status = int(resp.status)
                     if status == 200:
-                        audio = await resp.read()
+                        async for chunk in resp.content.iter_any():
+                            yield chunk
                         self._log(start, True, None)
-                        return audio
-            except asyncio.CancelledError:
-                raise
+                        return
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
                 self._log(start, False, type(exc).__name__)
                 raise TTSError(f"Fish Audio TTS network error: {type(exc).__name__}") from None
@@ -153,5 +159,3 @@ class FishTTS:
                 raise TTSRateLimited("Fish Audio TTS rate limited (HTTP 429).", status=429)
             self._log(start, False, f"http_{status}")
             raise TTSError(f"Fish Audio TTS failed (HTTP {status}).", status=status)
-
-        raise TTSError("Fish Audio TTS failed.")  # unreachable

@@ -17,7 +17,7 @@ import gc
 import io
 import logging
 import time
-from typing import Any
+from typing import Any, NamedTuple
 import warnings
 
 from discord_bot.config import DiscordConfig
@@ -45,6 +45,13 @@ MAX_FILE_S = 300  # only the start of a longer file is transcribed: 10 MB of Opu
 
 Transcribe = Callable[[bytes], str]
 OnSpeech = Callable[[int, str, str], Awaitable[None]]  # user id, display name, text
+
+
+class SpokenTurn(NamedTuple):
+    """When (``time.monotonic``) a sentence was over, ``SILENCE_S`` after its last word, and when its text was there."""
+
+    ended: float
+    heard: float
 
 
 class Segmenter:
@@ -181,7 +188,11 @@ class Whisper:
             from faster_whisper import WhisperModel
 
             unloads = self._unloads
-            model = WhisperModel(self.model_name, **self.options)
+            try:  # otherwise it asks huggingface.co each time, although the model is on the disk
+                model = WhisperModel(self.model_name, local_files_only=True, **self.options)
+            except Exception as exc:  # noqa: BLE001 - not there, or only a part of it
+                log.info("downloading the Whisper model %s (%s)", self.model_name, type(exc).__name__)
+                model = WhisperModel(self.model_name, **self.options)
             if unloads == self._unloads:  # else the bot left the call in the meantime: do not keep it
                 self._model = model
         return model
@@ -244,8 +255,14 @@ class VoiceReceiver:
         self._last_frame: dict[int, float] = {}
         self._over_bot: dict[int, float] = {}  # who began to talk while the bot spoke -> seconds of loud speech so far
         self._deaf_until = 0.0
-        self._sentences: asyncio.Queue[tuple[int, str, bytes]] = asyncio.Queue(MAX_WAITING)
+        self._sentences: asyncio.Queue[tuple[int, str, bytes, float]] = asyncio.Queue(MAX_WAITING)
         self._tasks: list[asyncio.Task[None]] = []
+        self._turn: SpokenTurn | None = None  # the last sentence that became a turn, until its answer is heard
+
+    def take_turn(self) -> SpokenTurn | None:
+        """The times of the last sentence passed to ``on_speech``, once."""
+        turn, self._turn = self._turn, None
+        return turn
 
     # ------------------------------------------------------ joining, leaving
 
@@ -298,6 +315,7 @@ class VoiceReceiver:
         self._people.clear()
         self._last_frame.clear()
         self._over_bot.clear()
+        self._turn = None
         self._sentences = asyncio.Queue(MAX_WAITING)
         if client is not None and client.is_listening():
             client.stop_listening()
@@ -352,7 +370,7 @@ class VoiceReceiver:
         if sentence is None or loud_s < BARGE_IN_S:
             return
         try:
-            self._sentences.put_nowait((user_id, self._people[user_id][0], sentence))
+            self._sentences.put_nowait((user_id, self._people[user_id][0], sentence, time.monotonic()))
         except asyncio.QueueFull:
             log.warning("dropped a sentence: too many are waiting to be transcribed")
 
@@ -368,10 +386,11 @@ class VoiceReceiver:
             except Exception as exc:  # noqa: BLE001 - e.g. the download failed; the first sentence tries again
                 log.error("could not load the Whisper model (%s)", type(exc).__name__)
         while True:
-            user_id, name, pcm = await self._sentences.get()
+            user_id, name, pcm, ended = await self._sentences.get()
             try:
                 text = await asyncio.to_thread(self.transcribe, pcm)
                 if text and self.config.accepts_speech(user_id, text):
+                    self._turn = SpokenTurn(ended, time.monotonic())
                     await self.on_speech(user_id, name, text)
                 else:
                     log.debug("ignored %.1f s of speech", len(pcm) / BYTES_PER_S)  # never what was said

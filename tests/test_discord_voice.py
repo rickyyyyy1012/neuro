@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+import logging
 import types
 from typing import Any
 
@@ -18,7 +20,7 @@ from discord_bot import bot as bot_module, voice as voice_module  # noqa: E402
 from discord_bot.bot import Bridge, NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.service_client import ServiceClient, ServiceUnavailable  # noqa: E402
-from discord_bot.voice import VoiceController  # noqa: E402
+from discord_bot.voice import FRAME_BYTES, StreamSource, VoiceController  # noqa: E402
 
 CHAT_ID, BOT_ID = 42, 999
 IN_CALL = {"in_voice": True, "muted": False, "channel_id": 77}
@@ -39,9 +41,12 @@ class FakeVoiceClient:
     def play(self, source: Any) -> None:
         assert not self.playing  # the real client refuses this
         self.playing = True
-        self.log.append(source.audio)
+        self.source = source
+        self.log.append(bytes(source._pcm) if isinstance(source, StreamSource) else source.audio)
 
     def stop(self) -> None:
+        if self.playing and isinstance(self.source, StreamSource):
+            self.source.cleanup()  # the real player thread does this within 20 ms
         self.playing = False
         self.log.append("stop")
 
@@ -87,6 +92,9 @@ class FakeService:
             raise ServiceUnavailable("HTTP 502")
         return reply_id.encode()
 
+    async def stream_audio(self, reply_id: str) -> AsyncIterator[bytes]:
+        yield await self.get_audio(reply_id)
+
     async def close(self) -> None:
         self.states.append({"closed": True})
 
@@ -100,9 +108,44 @@ class FakeFFmpeg:
         pass
 
 
+class FakeProcess:
+    """ffmpeg for ``play_stream``: what goes in comes out."""
+
+    def __init__(self) -> None:
+        self.stdin, self.stdout, self.returncode = self, asyncio.StreamReader(), None
+        self.killed = False
+
+    def write(self, data: bytes) -> None:
+        self.stdout.feed_data(data)
+
+    async def drain(self) -> None: ...
+
+    def close(self) -> None:
+        if self.returncode is None:
+            self.stdout.feed_eof()
+            self.returncode = 0
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    async def wait(self) -> int:
+        assert self.returncode is not None
+        return self.returncode
+
+
 @pytest.fixture(autouse=True)
-def no_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+def processes(monkeypatch: pytest.MonkeyPatch) -> list[FakeProcess]:
+    """No real ffmpeg. The ones that ``play_stream`` started."""
+    started: list[FakeProcess] = []
+
+    async def spawn(*_args: str, **_options: Any) -> FakeProcess:
+        started.append(FakeProcess())
+        return started[-1]
+
     monkeypatch.setattr(voice_module.discord, "FFmpegPCMAudio", FakeFFmpeg)
+    monkeypatch.setattr(voice_module.asyncio, "create_subprocess_exec", spawn)
+    return started
 
 
 def _bridge(**config: Any) -> tuple[Bridge, FakeService]:
@@ -236,6 +279,136 @@ async def test_missing_ffmpeg_is_logged(error: Exception, monkeypatch: pytest.Mo
     assert "ffmpeg not found" in caplog.text and controller.voice_client.log == []
 
 
+# ------------------------------------------------- playing while it arrives
+
+
+class Chunks:
+    """An audio stream the test fills. ``closed`` says that the request behind it was given up or is over."""
+
+    def __init__(self, *chunks: bytes | Exception) -> None:
+        self.queue: asyncio.Queue[bytes | Exception] = asyncio.Queue()
+        self.closed = False
+        for chunk in chunks:
+            self.queue.put_nowait(chunk)
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        try:
+            while chunk := await self.queue.get():
+                if isinstance(chunk, Exception):
+                    raise chunk
+                yield chunk
+        finally:
+            self.closed = True
+
+
+async def _controller() -> VoiceController:
+    controller = VoiceController()
+    await controller.join(FakeVoiceChannel())
+    return controller
+
+
+async def _soon(check: Any) -> None:
+    async with asyncio.timeout(5):
+        while not check():
+            await asyncio.sleep(0.005)
+
+
+async def test_playback_starts_with_the_first_audio(processes: list[FakeProcess]) -> None:
+    controller, chunks = await _controller(), Chunks(b"a" * FRAME_BYTES)
+    playing = asyncio.create_task(controller.play_stream(chunks.stream()))
+    await _soon(lambda: controller.voice_client.log)
+    source = controller.voice_client.source
+    assert controller.voice_client.log == [b"a" * FRAME_BYTES] and not playing.done()
+    assert source.read() == b"a" * FRAME_BYTES
+    assert source.read() == bytes(FRAME_BYTES)  # nothing there yet: silence, not the end
+    chunks.queue.put_nowait(b"bb")
+    chunks.queue.put_nowait(b"")
+    await asyncio.wait_for(playing, 5)
+    assert source.read() == b"bb".ljust(FRAME_BYTES, b"\0") and source.read() == b""
+    assert chunks.closed and not processes[0].killed
+
+
+async def test_stopping_ends_the_download_and_ffmpeg(processes: list[FakeProcess]) -> None:
+    controller, chunks = await _controller(), Chunks(b"a")
+    playing = asyncio.create_task(controller.play_stream(chunks.stream()))
+    await _soon(lambda: controller.voice_client.log)
+    controller.voice_client.stop()  # as an interruption does, without asking the controller
+    await asyncio.wait_for(playing, 5)
+    assert chunks.closed and processes[0].returncode is not None
+
+
+async def test_a_newer_stream_takes_over(processes: list[FakeProcess]) -> None:
+    controller, old, new = await _controller(), Chunks(b"old"), Chunks()
+    first = asyncio.create_task(controller.play_stream(old.stream()))
+    await _soon(lambda: controller.voice_client.log)
+    second = asyncio.create_task(controller.play_stream(new.stream()))
+    await asyncio.sleep(0.02)
+    assert controller.voice_client.log == [b"old"]  # until there is something to hear
+    new.queue.put_nowait(b"new")
+    await asyncio.wait_for(first, 5)
+    assert controller.voice_client.log == [b"old", "stop", b"new"] and old.closed and not second.done()
+    new.queue.put_nowait(b"")
+    await asyncio.wait_for(second, 5)
+    assert all(process.returncode is not None for process in processes)
+
+
+async def test_an_unwanted_stream_is_not_played(processes: list[FakeProcess]) -> None:
+    controller, chunks = await _controller(), Chunks(b"late")
+    await controller.play_stream(chunks.stream(), wanted=lambda: False)
+    answers = iter((True, False))  # a newer one came while ffmpeg started
+    second = Chunks(b"late")
+    await controller.play_stream(second.stream(), wanted=lambda: next(answers))
+    assert controller.voice_client.log == [] and chunks.closed and second.closed
+    assert len(processes) == 1 and processes[0].returncode is not None
+    await controller.play_stream(Chunks(b"").stream())  # the service does not know the reply
+    controller.voice_client.connected = False
+    await controller.play_stream(Chunks(b"x").stream())
+    assert controller.voice_client.log == [] and len(processes) == 1
+
+
+async def test_a_stream_that_breaks_off_or_stalls_plays_what_came(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, processes: list[FakeProcess]
+) -> None:
+    monkeypatch.setattr(voice_module, "STALL_S", 0.05)
+    controller = await _controller()
+    with pytest.raises(ServiceUnavailable):
+        await controller.play_stream(Chunks(b"one", ServiceUnavailable("ClientPayloadError")).stream())
+    with pytest.raises(ServiceUnavailable):
+        await controller.play_stream(Chunks(ServiceUnavailable("HTTP 502")).stream())
+    source = controller.voice_client.source
+    assert controller.voice_client.log == [b"one"] and source.read()[:3] == b"one" and source.read() == b""
+    stalled = Chunks(b"two")
+    await asyncio.wait_for(controller.play_stream(stalled.stream()), 5)
+    source = controller.voice_client.source
+    assert source.read()[:3] == b"two" and source.read() == b"" and stalled.closed
+    assert "stopped coming" in caplog.text and len(processes) == 2
+
+
+async def test_a_stream_without_ffmpeg_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def missing(*_a: Any, **_k: Any) -> None:
+        raise FileNotFoundError("ffmpeg")
+
+    monkeypatch.setattr(voice_module.asyncio, "create_subprocess_exec", missing)
+    controller, chunks = await _controller(), Chunks(b"x")
+    await controller.play_stream(chunks.stream())
+    assert "ffmpeg not found" in caplog.text and controller.voice_client.log == [] and chunks.closed
+
+
+async def test_the_times_of_a_spoken_turn_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="discord_bot.voice")
+    controller = await _controller()
+    turns = [types.SimpleNamespace(ended=voice_module.time.monotonic() - 3, heard=voice_module.time.monotonic() - 2)]
+    controller.receiver = types.SimpleNamespace(take_turn=lambda: turns.pop() if turns else None)
+    await controller.play_stream(Chunks(b"a", b"").stream())
+    assert len(turns) == 1 and "spoken turn" not in caplog.text  # e.g. an answer to something typed
+    for _ in range(2):
+        await controller.play_stream(Chunks(b"a", b"").stream(), spoken_turn=True)
+    lines = [r.message for r in caplog.records if r.message.startswith("spoken turn")]
+    assert len(lines) == 1 and "transcription 1.00 s, answer 2.0" in lines[0] and "together 3.0" in lines[0]
+
+
 # ---------------------------------------------------- keeping the service informed
 
 
@@ -329,6 +502,12 @@ async def test_real_service_round_trip_and_reconnect() -> None:
         await until(lambda: bridge.voice.voice_client.log)
         assert bridge.voice.voice_client.log == [FakeTTS.AUDIO] and tts.texts == ["you said: yo"]
         assert await client.get_audio("unknown") is None
+        assert [chunk async for chunk in client.stream_audio("unknown")] == []
+        reply_id = servers[0]._remember("again")  # noqa: SLF001
+        assert b"".join([chunk async for chunk in client.stream_audio(reply_id)]) == FakeTTS.AUDIO
+        tts.error = RuntimeError("no")
+        with pytest.raises(ServiceUnavailable, match="HTTP 502"):
+            await anext(client.stream_audio(servers[0]._remember("fails")))  # noqa: SLF001
 
         port = await servers[1].start(port=0, background=False)
         current[0] = ServiceInfo(port=port, token=servers[1].token)
