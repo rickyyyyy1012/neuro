@@ -139,3 +139,65 @@ export function related(nodeId, edges, nodes) { // [{node, how}], relations firs
   }
   return [...found.values()];
 }
+
+// ------------------------------------------------------------------ the timeline
+
+export function createdMs(node) { // null = not known
+  const at = Date.parse(node.created || "");
+  return Number.isNaN(at) ? null : at;
+}
+
+export function timeRange(nodes) { // {from, to} of the memories that have a date, or null
+  let range = null;
+  for (const node of nodes) {
+    const at = createdMs(node);
+    if (at === null) continue;
+    if (!range) range = { from: at, to: at };
+    range.from = Math.min(range.from, at);
+    range.to = Math.max(range.to, at);
+  }
+  return range;
+}
+
+// 0 is the oldest memory and 100 is everything, also what comes in later. Infinity = no limit.
+export function cutoffAt(range, value) {
+  if (!range || value >= 100) return Infinity;
+  return range.from + ((range.to - range.from) * clamp(value, 0, 100)) / 100;
+}
+
+export function isBefore(node, cutoff) { // a memory without a date is never hidden: nobody knows when it came
+  const at = createdMs(node);
+  return at === null || at <= cutoff;
+}
+
+// ------------------------------------------------------------------ what stands out
+
+export const SHADE = { later: 0.06, others: 0.08, unmatched: 0.15 };
+
+export function shadeOf({ later, others, unmatched }, shade = 1) { // the strongest reason to be dim wins
+  let least = shade;
+  if (unmatched) least = Math.min(least, SHADE.unmatched);
+  if (others) least = Math.min(least, SHADE.others);
+  if (later) least = Math.min(least, SHADE.later);
+  return least;
+}
+
+export function lobeView(points) { // where to look, and from how far, to see all these places. In the cloud's own units
+  const middle = [0, 1, 2].map((axis) => {
+    const values = points.map((point) => point[axis]);
+    return (Math.min(...values) + Math.max(...values)) / 2;
+  });
+  const radius = Math.max(...points.map((point) => Math.hypot(...point.map((value, axis) => value - middle[axis]))));
+  return { x: middle[0], y: middle[1], z: middle[2], distance: clamp(0.75 + 1.3 * radius, 0.85, 1.7) };
+}
+
+// What the next Esc undoes: one layer, the topmost first. A close-up from the search is one with its drawer.
+export function topLayer({ confirming, zoomed, drawer, focus, person, query, timeline }) {
+  if (confirming) return "confirming";
+  if (zoomed) return "zoomed";
+  if (drawer) return "drawer";
+  if (focus) return "focus";
+  if (person) return "person";
+  if (query) return "query";
+  return timeline ? "timeline" : null;
+}

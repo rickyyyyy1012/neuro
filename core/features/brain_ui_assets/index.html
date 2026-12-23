@@ -22,6 +22,7 @@
     <div class="brand">
       <h1>neuro</h1>
       <p id="stats">loading…</p>
+      <ul id="people" aria-label="People" hidden></ul>
       <p id="notice" role="status" hidden></p>
     </div>
     <ul class="pills" aria-label="Status">
@@ -56,6 +57,11 @@
   </main>
 
   <footer>
+    <div id="timeline" hidden>
+      <span aria-hidden="true">oldest</span>
+      <input id="time" type="range" min="0" max="100" step="1" value="100" aria-label="Show memories up to" aria-valuetext="everything">
+      <span id="time-text" aria-hidden="true">everything</span>
+    </div>
     <div class="search">
       <input id="search" type="search" placeholder="search memories…" aria-label="Search memories" autocomplete="off" spellcheck="false">
       <span id="found" role="status"></span>
@@ -69,6 +75,7 @@
     </nav>
     <div class="toggles">
       <button type="button" id="toggle-labels" aria-pressed="false">labels</button>
+      <button type="button" id="toggle-bloom" aria-pressed="false">bloom</button>
       <button type="button" id="toggle-focus" aria-pressed="false">focus</button>
     </div>
   </footer>
@@ -82,8 +89,26 @@
   <p id="detail-content"></p>
   <dl id="detail-fields"></dl>
   <ul id="detail-topics" class="chips" aria-label="Topics"></ul>
+  <div id="actions" role="group" aria-label="Change this memory" aria-describedby="actions-note" hidden>
+    <div id="actions-all">
+      <button type="button" id="action-pin">Pin</button>
+      <button type="button" id="action-boost">Boost</button>
+      <button type="button" id="action-forget">Forget</button>
+    </div>
+    <div id="actions-confirm" hidden>
+      <p id="confirm-text">Forget this memory?</p>
+      <button type="button" id="confirm-yes" aria-describedby="confirm-text">Forget it</button>
+      <button type="button" id="confirm-no" aria-describedby="confirm-text">Keep it</button>
+    </div>
+    <p id="actions-note" class="quiet">Owner only: changes what Neuro remembers.</p>
+  </div>
   <h2 id="detail-related-title">Related</h2>
   <ul id="detail-related" class="rows"></ul>
 </aside>
+
+<div id="toast">
+  <span id="toast-text" role="status"></span>
+  <button type="button" id="toast-undo" hidden>Undo</button>
+</div>
 </body>
 </html>

@@ -105,6 +105,9 @@ def test_the_command_line() -> None:
     assert line("chats") == "/chats"
     assert line("rp start", scenario="a  noir\ndetective", title=None) == "/rp start a noir detective"
     assert line("remind in", duration="5m", text="tea") == "/remind in duration=5m text=tea"
+    private = line("remind in", duration="5m", text="tea", private=True)
+    assert private == "/remind in duration=5m text=(private) private=True"
+    assert "text=tea" in line("remind in", duration="5m", text="tea", private=False)
     assert line("doc add", file=file) == "/doc add file:house.md"
     assert line("memory add", file=file, note="x") == "/memory add file:house.md note=x"
     assert line("join", channel=types.SimpleNamespace(name="General")) == "/join General"

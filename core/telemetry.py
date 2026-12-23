@@ -22,10 +22,12 @@ def log_request(
     path: Path | str = DEFAULT_REQUESTS_LOG,
     ts: datetime | None = None,
     source: str = "chat",
+    tool_rounds: int | None = None,
 ) -> None:
     """Append a single JSONL telemetry entry.
 
-    ``source`` tags who spent the request (``"chat"``, ``"proactive"``, ...).
+    ``source`` tags who spent the request (``"chat"``, ``"proactive"``, ...). ``tool_rounds`` is how many rounds of
+    tool calls came before this request in its turn; left out for a request that could not use tools.
 
     Never raises if writing fails; logs the failure to stderr instead.
     Never include API keys or prompt contents in telemetry fields.
@@ -41,6 +43,8 @@ def log_request(
         "error": error,
         "source": source,
     }
+    if tool_rounds is not None:
+        entry["tool_rounds"] = tool_rounds
     try:
         log_path = Path(path)
         log_path.parent.mkdir(parents=True, exist_ok=True)

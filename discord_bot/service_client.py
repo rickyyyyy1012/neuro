@@ -177,9 +177,27 @@ class ServiceClient:
         """A reply's TTS audio (MP3); None if the service no longer knows the reply."""
         return await self._request("GET", f"/tts/{reply_id}", AUDIO_TIMEOUT_S, lambda response: response.read())
 
+    async def post_for_audio(self, path: str, body: dict[str, Any]) -> tuple[bytes, str]:
+        """POST to an endpoint that answers with audio: ``(audio, "")``, or ``(b"", message)`` if it was refused.
+
+        The message is the ``message`` of the service's JSON error, meant for the user. Raises ``ServiceUnavailable`` if
+        there is no such answer.
+        """
+
+        async def read(response: Any) -> tuple[bytes, str]:
+            if response.status == 200:
+                return await response.read(), ""
+            data = await response.json()  # ValueError or ClientError if it is something else
+            message = data.get("message") if isinstance(data, dict) else None
+            if not message:
+                raise ServiceUnavailable(f"HTTP {response.status}")
+            return b"", str(message)
+
+        return await self._request("POST", path, AUDIO_TIMEOUT_S, read, body, any_status=True)
+
     async def _request(
         self, method: str, path: str, timeout_s: float, read: Callable[[Any], Awaitable[Any]],
-        body: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None, *, any_status: bool = False,
     ) -> Any:
         if self._http is None or self._info is None:
             raise ServiceUnavailable("not connected")
@@ -188,9 +206,9 @@ class ServiceClient:
             async with self._http.request(
                 method, self._info.base_url + path, headers=self._info.auth, timeout=timeout, json=body
             ) as r:
-                if r.status == 404:
+                if r.status == 404 and not any_status:
                     return None
-                if r.status != 200:
+                if r.status != 200 and not any_status:
                     raise ServiceUnavailable(f"HTTP {r.status}")
                 return await read(r)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:

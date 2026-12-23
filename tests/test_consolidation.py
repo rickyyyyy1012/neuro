@@ -14,7 +14,7 @@ import pytest
 from core.config import AppConfig
 from core.features import consolidation
 from core.features._registry import FeatureContext
-from core.features.brain_ui import read_memory, setup as setup_brain_ui
+from core.features.brain_ui import apply_action, read_memory, setup as setup_brain_ui
 from core.features.consolidation import INPUT_MAX_CHARS, MAX_NEW_FACTS, Consolidation, setup
 from core.memory import MemoryStore
 from providers.gemini import GeminiError
@@ -161,6 +161,60 @@ async def test_an_empty_answer_only_marks_the_facts_as_seen(world: World) -> Non
     assert (await world.run(notes_to_self=[]))["ok"]
     assert world.get(fact, "consolidated_at") and world.get(fact, "importance") == 1.5
     assert world.learned.notes() == "- Old note."
+
+
+# ------------------------------------------------------------------- pins
+
+
+async def test_a_pinned_fact_keeps_its_place(world: World) -> None:
+    pin, other, newer, plain = world.facts("Likes tea", "Enjoys tea", "Hates tea", "Has a cat")
+    apply_action(world.memory.connection, "pin", pin)
+    count = world.memory.vector_count()
+    entry = await world.run(
+        merges=[{"keep": other, "drop": pin}],
+        supersedes=[{"old": pin, "new": newer, "reason": "changed"}],
+        importance=[{"id": pin, "value": 1}, {"id": plain, "value": 2}],
+        topics=[{"id": pin, "topics": ["drinks"], "category": "taste"}, {"id": plain, "topics": ["Pinned", "pets"]},
+                {"id": other, "topics": ["pinned"]}],
+    )
+    assert world.get(pin, "superseded_by") is None and world.get(pin, "importance") == 5.0
+    assert json.loads(world.get(pin, "topics")) == ["drinks", "pinned"] and world.get(pin, "category") == "taste"
+    assert json.loads(world.get(plain, "topics")) == ["pets"] and world.get(other, "topics") is None  # only the owner pins
+    assert entry["ignored"] == {"merges": 1, "supersedes": 1, "importance": 1, "topics": 1}
+    assert world.memory.vector_count() == count
+    world.facts("Something new")
+    await world.run(NIGHT + timedelta(days=1), topics=[{"id": pin, "topics": ["a", "b", "c", "d", "e"]}])
+    assert json.loads(world.get(pin, "topics")) == ["a", "b", "c", "d", "pinned"]
+
+
+async def test_another_fact_can_be_merged_into_a_pinned_one(world: World) -> None:
+    pin, copy, copy2 = world.facts("Likes tea", "Enjoys tea", "Drinks tea")
+    apply_action(world.memory.connection, "pin", pin)
+    await world.run(merges=[{"keep": copy, "drop": copy2}, {"keep": pin, "drop": copy}])
+    assert [world.get(i, "superseded_by") for i in (pin, copy, copy2)] == [None, str(pin), str(pin)]
+    assert world.get(pin, "importance") == 5.0 and json.loads(world.get(pin, "topics")) == ["pinned"]
+
+
+async def test_a_pin_during_the_pass_counts(world: World) -> None:
+    pin, other = world.facts("Likes tea", "Enjoys tea")
+    world.model.during = lambda: apply_action(world.memory.connection, "pin", pin)
+    await world.run(merges=[{"keep": other, "drop": pin}], importance=[{"id": pin, "value": 2}])
+    assert world.get(pin, "superseded_by") is None and world.get(pin, "importance") == 5.0
+
+
+async def test_a_fact_forgotten_by_hand_stays_out(world: World) -> None:
+    gone, during, kept = world.facts("Likes tea", "Enjoys tea", "Has a cat")
+    apply_action(world.memory.connection, "forget", gone)
+    world.model.during = lambda: apply_action(world.memory.connection, "forget", during)
+    entry = await world.run(merges=[{"keep": gone, "drop": kept}, {"keep": during, "drop": kept}],
+                            relations=[{"src": kept, "dst": during, "relation": "x"}])
+    assert "Likes tea" not in world.model.calls[0][1]
+    assert entry["ok"] and entry["new"] == 2 and entry["applied"] == {}
+    assert [world.get(i, "superseded_by") for i in (gone, during, kept)] == ["manual", "manual", None]
+    data = setup_brain_ui(world.context()).snapshot()
+    assert [node["content"] for node in data["nodes"]] == ["Has a cat"] and "tea" not in json.dumps(data)
+    apply_action(world.memory.connection, "restore", gone)
+    assert consolidation.new_fact_count(world.memory.connection) == 1  # its turn comes in the next pass
 
 
 # --------------------------------------------------------------- validation

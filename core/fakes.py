@@ -17,6 +17,7 @@ class FakeBrain:
         self.chat_kwargs: list[dict[str, Any]] = []  # chat_id / input_source per companion_turn
         self.reply_tos: list[dict[str, Any] | None] = []  # reply_to per companion_turn
         self.speakers: list[dict[str, Any] | None] = []  # speaker per companion_turn
+        self.channel_ids: list[int | None] = []  # channel_id per companion_turn
 
     def _result(self, reply: str, source: str) -> BrainResult:
         return BrainResult(
@@ -35,7 +36,9 @@ class FakeBrain:
         input_source: str = "terminal",
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
+        channel_id: int | None = None,
     ) -> BrainResult:
+        self.channel_ids.append(channel_id)
         self.calls.append(("chat", user_text, image))
         self.chat_kwargs.append({"chat_id": chat_id, "input_source": input_source})
         self.reply_tos.append(reply_to)

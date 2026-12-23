@@ -36,11 +36,16 @@ body:not([data-tab="mind"]) #labels { opacity: 0; }
 #hud button, #hud input, #hud .pills li, #panel { pointer-events: auto; }
 #hud::before, #hud::after { content: ""; position: absolute; z-index: -1; left: 0; right: 0; }
 #hud::before { top: 0; height: 60px; background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0)); }
-#hud::after { bottom: 0; height: 90px; background: linear-gradient(rgba(0, 0, 0, 0), #000000 70%); }
+#hud::after { bottom: 0; height: 110px; background: linear-gradient(rgba(0, 0, 0, 0), #000000 70%); }
 body.focus #hud { opacity: 0; visibility: hidden; }
 header { grid-row: 1; display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; padding: 28px var(--edge) 0; }
 h1 { font-size: 26px; font-weight: 300; line-height: 1.1; letter-spacing: 0.01em; }
 #stats { margin-top: 8px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+#people { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 10px; font-size: 12px; }
+#people button { padding: 2px 0; color: var(--quiet); transition: color 200ms; }
+#people button:hover, #people button[aria-pressed="true"] { color: var(--text); }
+#people button[aria-pressed="true"] .person > span:last-child { text-decoration: underline; text-underline-offset: 4px; }
+body[data-tab="learnings"] #people, body[data-tab="activity"] #people { display: none; }
 #notice { margin-top: 8px; max-width: 46ch; }
 .pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pills li { display: flex; align-items: center; gap: 7px; padding: 4px 11px; border: 1px solid var(--hairline); border-radius: 999px; white-space: nowrap; color: rgba(255, 255, 255, 0.8); }
@@ -50,6 +55,16 @@ h1 { font-size: 26px; font-weight: 300; line-height: 1.1; letter-spacing: 0.01em
 #empty { grid-row: 2; align-self: end; justify-self: center; margin-bottom: 40px; padding: 0 var(--edge); text-align: center; color: var(--quiet); }
 
 footer { position: relative; grid-row: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 24px; padding: 16px var(--edge) 24px; }
+#timeline { grid-column: 1 / -1; justify-self: center; display: flex; align-items: center; gap: 14px; width: min(560px, 100%); font-size: 11px; color: var(--quiet); opacity: 0.35; transition: opacity 250ms; pointer-events: auto; }
+#timeline:hover, #timeline:focus-within, #timeline.active { opacity: 1; }
+body:not([data-tab="mind"]) #timeline { display: none; }
+#time-text { width: 96px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#timeline > :first-child { width: 96px; text-align: right; }
+#time { flex: 1; min-width: 0; height: 20px; appearance: none; cursor: pointer; }
+#time::-webkit-slider-runnable-track { height: 1px; background: rgba(255, 255, 255, 0.35); }
+#time::-moz-range-track { height: 1px; background: rgba(255, 255, 255, 0.35); }
+#time::-webkit-slider-thumb { appearance: none; width: 11px; height: 11px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--text); }
+#time::-moz-range-thumb { width: 11px; height: 11px; border: 0; border-radius: 50%; background: var(--text); }
 .search { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 #search { width: 210px; min-width: 0; padding: 4px 0; border-bottom: 1px solid transparent; border-radius: 0; outline: none; appearance: none; transition: border-color 200ms; }
 #search:focus { border-bottom-color: rgba(255, 255, 255, 0.5); }
@@ -92,7 +107,7 @@ body.focus #hint { animation: hint 3s ease-out; }
 
 /* ---- one memory ---- */
 #drawer { position: fixed; z-index: 4; top: 0; right: 0; bottom: 0; width: min(var(--drawer), 100vw); padding: 28px 28px 40px; overflow-y: auto; background: #000000; border-left: 1px solid var(--hairline); outline: none; transform: translateX(100%); visibility: hidden; transition: transform 220ms ease-out, visibility 220ms; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.2) transparent; }
-#drawer.open { transform: none; visibility: visible; }
+#drawer.open { transform: none; visibility: visible; transition: transform 220ms ease-out; } /* visible at once, or it cannot take the focus */
 .drawer-top { display: flex; justify-content: space-between; align-items: baseline; }
 #close { font-size: 12px; color: var(--quiet); padding: 4px 0; }
 #detail-content { margin: 20px 0 28px; font-size: 17px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -103,12 +118,27 @@ body.focus #hint { animation: hint 3s ease-out; }
 #detail-fields .person { min-width: 0; overflow-wrap: anywhere; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 14px; border-top: 1px solid var(--hairline); }
 .chips li { padding: 2px 10px; font-size: 12px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 999px; color: rgba(255, 255, 255, 0.8); }
+#detail-fields button { min-width: 0; text-align: right; }
+#detail-fields button:hover, #detail-fields button[aria-pressed="true"] { text-decoration: underline; text-decoration-color: var(--quiet); text-underline-offset: 4px; }
+#actions { margin-top: 28px; }
+#actions-all, #actions-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#actions-confirm p { flex-basis: 100%; }
+#actions button { padding: 5px 14px; font-size: 12px; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 999px; transition: border-color 150ms; }
+#actions button:hover { border-color: rgba(255, 255, 255, 0.6); }
+#actions button[aria-disabled="true"] { cursor: default; color: var(--quiet); border-color: var(--hairline); }
+#actions #confirm-yes { border-color: #FF9D8A; color: #FF9D8A; }
+#actions-note { margin-top: 10px; font-size: 11px; }
 #drawer h2 { margin: 32px 0 4px; }
+
+#toast { position: fixed; z-index: 5; left: 50%; bottom: 128px; display: flex; gap: 16px; max-width: calc(100vw - 32px); padding: 8px 18px; font-size: 13px; background: #000000; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 999px; transform: translateX(-50%); opacity: 0; visibility: hidden; transition: opacity 200ms, visibility 200ms; }
+#toast.open { opacity: 1; visibility: visible; transition: opacity 200ms; }
+#toast-undo { color: var(--owner); }
 
 @media (max-width: 1080px) {
   footer { grid-template-columns: 1fr auto; row-gap: 12px; }
-  #hud::after { height: 130px; }
-  footer nav { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
+  #hud::after { height: 150px; }
+  #toast { bottom: 160px; }
+  footer nav { grid-column: 1 / -1; grid-row: 3; justify-self: center; }
 }
 @media (max-width: 759px) {
   :root { --edge: 20px; }

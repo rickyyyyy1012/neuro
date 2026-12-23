@@ -256,6 +256,17 @@ class ChatHistory:
 
     # --------------------------------------------------------- active chat
 
+    def find_titled(self, title: str) -> str | None:
+        """The most recent chat with this title. Never a roleplay: those are found by id only."""
+        for info in self.list_chats():
+            if info.title == title and self.roleplay_scenario(info.id) is None:
+                return info.id
+        return None
+
+    def find_chat(self, chat: str) -> str | None:
+        """The chat with this id, or else this title; None if there is none."""
+        return chat if self.exists(chat) else self.find_titled(chat)
+
     def _read_last(self) -> str | None:
         path = self.base_dir / _LAST_FILE
         try:

@@ -41,8 +41,13 @@ def _value(value: Any) -> str:
 
 
 def command_line(interaction: Any, command: Any) -> str:
-    """``/search weather`` for a single option, ``/remind in duration=5m text=tea`` for several."""
+    """``/search weather`` for a single option, ``/remind in duration=5m text=tea`` for several.
+
+    The chat history is shared: with ``private=True`` the text of a command stays out of it.
+    """
     options = [(name, value) for name, value in interaction.namespace if value is not None]
+    if ("private", True) in options:
+        options = [(name, "(private)" if name == "text" else value) for name, value in options]
     if len(options) == 1:
         args = _value(options[0][1])
     else:

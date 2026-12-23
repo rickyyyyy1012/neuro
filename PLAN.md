@@ -468,8 +468,12 @@ The orb, its microphone, F6, `speak_to` and `--shutdown-on-last-client` mentione
 - **Phase 21:** slash commands and their answers are written into the channel's chat (`discord_bot/command_log.py`).
 - **Phase 22a:** the `/brain` page is a 3D cloud of memories (three.js, vendored) with tabs, search and a drawer; `/brain/data` has a
   new shape.
-- **Phase 22b:** polish of that page: shaped cloud, stronger edges, entrance, Enter in the search flies to the best match. Still open:
-  light travelling along the edges, a bloom toggle, a timeline, focus on one person.
+- **Phase 22b:** polish of that page: shaped cloud, stronger edges, entrance, Enter in the search flies to the best match. The rest
+  (light along the edges, bloom, timeline, focus on one person) came in Phase 23.
+- **Phase 23:** voice notes, `/say`, the daily brief, `/mood`, `/note`, private reminders, brain page v2, and tools. Shape of a turn with
+  tools: every `generate_content` has `tools` + `response_schema` + `response_mime_type`; function calls are run and sent back as
+  `function_response` parts after the model's own content; at most `[tools] max_rounds` rounds, then one request with mode NONE. The first
+  answer without calls is the brain's usual JSON, whose schema did not change. Deferred: a screenshot tool, unpin, `/note remove`.
 - **One-click launcher:** `neuro.cmd` runs `launcher.py`: the terminal chat with the service and the bot hidden
   behind it, stopped together (see HANDOFF).
 - **TODO:** post terminal messages through a webhook so they look like a real user message. It needs the

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 import json
 import os
 from pathlib import Path
@@ -45,6 +45,16 @@ class MissingAPIKeyError(GeminiError):
 
 class TextAnswer(NamedTuple):
     text: str
+
+
+class ToolCalls(NamedTuple):
+    """The model wants tools before it answers. ``content`` goes back as it came: it holds the thought signatures."""
+
+    content: dict[str, Any]
+    calls: list[Any]  # types.FunctionCall
+
+
+RunTool = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]  # name, arguments -> result; must not raise
 
 
 def resolve_api_key() -> str:
@@ -111,6 +121,9 @@ def _estimate_contents_tokens(contents: Sequence[dict[str, Any]], system: str = 
     for item in contents:
         for part in item.get("parts", []):
             total_chars += len(str(part.get("text", "")))
+            for key in ("function_call", "function_response"):
+                if key in part:
+                    total_chars += len(str(part[key]))
     return (total_chars + 3) // 4 if total_chars else 0
 
 
@@ -168,6 +181,21 @@ def parse_json_object(text: str | None) -> dict[str, Any] | None:
         if isinstance(value, dict):
             return value
     return None
+
+
+def _read_json(response: Any) -> dict[str, Any] | None:
+    parsed = getattr(response, "parsed", None)
+    text = getattr(response, "text", None)
+    if not isinstance(parsed, dict):
+        parsed = parse_json_object(text if isinstance(text, str) else None)
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _read_json_or_calls(response: Any) -> dict[str, Any] | ToolCalls | None:
+    calls = getattr(response, "function_calls", None)
+    if calls:
+        return ToolCalls(response.candidates[0].content.model_dump(exclude_none=True), list(calls))
+    return _read_json(response)
 
 
 def response_snippet(text: str | None, limit: int = SNIPPET_CHARS) -> str:
@@ -306,8 +334,25 @@ class GeminiProvider(LLMProvider):
 
     # ------------------------------------------------------------ JSON mode
 
-    def _build_json_config(self, system_instruction: str, schema: Any, max_output_tokens: int | None = None) -> Any:
+    def _build_json_config(
+        self,
+        system_instruction: str,
+        schema: Any,
+        max_output_tokens: int | None = None,
+        declarations: Sequence[dict[str, Any]] = (),
+        *,
+        may_call: bool = True,
+    ) -> Any:
         from google.genai import types
+
+        tools: dict[str, Any] = {}
+        if declarations:
+            mode = types.FunctionCallingConfigMode.AUTO if may_call else types.FunctionCallingConfigMode.NONE
+            tools = {
+                "tools": [types.Tool(function_declarations=[types.FunctionDeclaration(**d) for d in declarations])],
+                "tool_config": types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode=mode)),
+                "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+            }
 
         level_name = self._config.model.thinking_level.strip().upper()
         return types.GenerateContentConfig(
@@ -316,6 +361,7 @@ class GeminiProvider(LLMProvider):
             response_schema=schema,
             thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel[level_name]),
             max_output_tokens=max_output_tokens or self._config.companion.max_output_tokens,
+            **tools,
         )
 
     async def generate_json(
@@ -341,17 +387,49 @@ class GeminiProvider(LLMProvider):
         if image is not None:
             contents = attach_image(contents, image)
 
-        def read(response: Any) -> dict[str, Any] | None:
-            parsed = getattr(response, "parsed", None)
-            text = getattr(response, "text", None)
-            if not isinstance(parsed, dict):
-                parsed = parse_json_object(text if isinstance(text, str) else None)
-            return parsed if isinstance(parsed, dict) else None
-
         return await self._generate(
             system_instruction, contents, lambda: self._build_json_config(system_instruction, schema, max_output_tokens),
-            read, source=source, unusable="invalid_json", complaint="Gemini returned a response that is not a JSON object",
+            _read_json, source=source, unusable="invalid_json",
+            complaint="Gemini returned a response that is not a JSON object",
         )
+
+    async def generate_json_with_tools(
+        self,
+        system_instruction: str,
+        contents: list[dict[str, Any]],
+        schema: Any,
+        declarations: Sequence[dict[str, Any]],
+        run_tool: RunTool,
+        *,
+        max_rounds: int,
+        source: str = "chat",
+    ) -> dict[str, Any]:
+        """``generate_json``, but the model may first ask for tools, at most ``max_rounds`` times.
+
+        Every request carries both the tools and the schema (Gemini 3 takes them together): an answer is either function
+        calls or the final JSON. After the last round the tools are switched off, because a model can go on asking for the
+        same one. So a turn costs 1 to ``max_rounds`` + 1 requests, each one logged with the ``tool_rounds`` before it.
+        ``declarations`` are keyword arguments of ``types.FunctionDeclaration``.
+        """
+        contents = list(contents)
+        for done in range(max_rounds + 1):
+            may_call = done < max_rounds
+            answer = await self._generate(
+                system_instruction, contents,
+                lambda: self._build_json_config(system_instruction, schema, None, declarations, may_call=may_call),
+                _read_json_or_calls if may_call else _read_json,
+                source=source, unusable="invalid_json", tool_rounds=done,
+                complaint="Gemini returned a response that is not a JSON object",
+            )
+            if not isinstance(answer, ToolCalls):
+                return answer
+            contents.append(answer.content)
+            parts = []
+            for call in answer.calls:  # one after the other: the memory's database belongs to this thread
+                response = {"name": call.name, "response": await run_tool(str(call.name), dict(call.args or {}))}
+                parts.append({"function_response": {"id": call.id, **response} if call.id else response})
+            contents.append({"role": "user", "parts": parts})
+        raise AssertionError("the last round has no tools")
 
     async def generate_text(
         self,
@@ -393,6 +471,7 @@ class GeminiProvider(LLMProvider):
         source: str,
         unusable: str,
         complaint: str,
+        tool_rounds: int | None = None,
     ) -> Any:
         """The call and its retries. ``read`` gives what the caller wants of a response, or None if it is unusable."""
         est_tokens = _estimate_contents_tokens(contents, system_instruction)
@@ -420,6 +499,7 @@ class GeminiProvider(LLMProvider):
                 error=error,
                 path=self._log_path,
                 source=source,
+                tool_rounds=tool_rounds,
             )
 
         while True:

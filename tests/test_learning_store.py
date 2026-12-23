@@ -13,6 +13,7 @@ import pytest
 from core import memory as memory_module
 from core.brain import CompanionBrain
 from core.config import AppConfig
+from core.features.persona_notes import add_note
 from core.history import ChatHistory
 from core.learned import Learned, is_asked, valid_speaker
 from core.memory import LEARNING_COLUMNS, MemoryStore, relevance
@@ -281,3 +282,15 @@ def test_a_failed_embedding_leaves_no_entry(tmp_path: Path) -> None:
     memory.add_fact("good")
     assert not memory.has_fact("bad") and memory.vector_count() == 1
     memory.close()
+
+
+async def test_the_owners_instructions_are_for_the_owners_turns_only(world: Any) -> None:
+    brain, model, learned = world
+    add_note(learned.dir, "No puns before noon.")
+    roleplay = brain.history.create_roleplay_chat("Space", "On a ship.")
+    await brain.companion_turn("hi")
+    await brain.companion_turn("hi", input_source="discord", speaker=GUEST)
+    await brain.companion_turn("hi", chat_id=roleplay)
+    owner, guest, scene = model.systems
+    assert owner.index("[Notes to self]") < owner.index("[Instructions from your owner]") < owner.index("- No puns")
+    assert "No puns" not in guest + scene and "[Instructions from your owner]" not in guest + scene

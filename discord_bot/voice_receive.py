@@ -14,6 +14,7 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
 import gc
+import io
 import logging
 import time
 from typing import Any
@@ -38,6 +39,7 @@ MAX_SPEECH_S = 15.0
 ECHO_TAIL_S = 0.2  # still deaf for this long after the bot stopped speaking
 TICK_S = 0.1
 MAX_WAITING = 4  # sentences waiting for Whisper
+MAX_FILE_S = 300  # only the start of a longer file is transcribed: 10 MB of Opus can be hours
 
 Transcribe = Callable[[bytes], str]
 OnSpeech = Callable[[int, str, str], Awaitable[None]]  # user id, display name, text
@@ -127,6 +129,34 @@ def decrypt(voice_client: Any, user_id: int, frame: bytes) -> bytes | None:
         return None
 
 
+def decode_audio(data: bytes) -> Any:
+    """An audio file as the 16 kHz mono float array Whisper takes. PyAV brings its own FFmpeg libraries.
+
+    Stops after ``MAX_FILE_S``. faster-whisper 1.2.1 has the same function, but it passes ``av.open`` an argument that
+    PyAV 19 no longer has.
+    """
+    import av
+    import numpy as np
+
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE_OUT)
+    pieces: list[Any] = [np.empty(0, dtype=np.int16)]
+    samples, most = 0, MAX_FILE_S * RATE_OUT
+    with av.open(io.BytesIO(data)) as container:
+        try:
+            for frame in container.decode(audio=0):
+                frame.pts = None  # some files have wrong timestamps
+                new = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
+                pieces += new
+                samples += sum(map(len, new))
+                if samples >= most:
+                    log.info("an audio file is longer than %d s: the rest is left out", MAX_FILE_S)
+                    break
+        except av.error.InvalidDataError as exc:
+            log.debug("the rest of an audio file is broken (%s)", type(exc).__name__)
+        pieces += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
+    return np.concatenate(pieces)[:most].astype(np.float32) / 32768
+
+
 class Whisper:
     """faster-whisper on the CPU. ``load`` and calls are blocking: use a thread. ``unload`` is not."""
 
@@ -137,6 +167,11 @@ class Whisper:
             self.options["cpu_threads"] = 1
         self._model: Any = None
         self._unloads = 0
+
+    @property
+    def loaded(self) -> Any | None:
+        """The model, if it is in memory. Whoever holds on to it can go on using it after ``unload``."""
+        return self._model
 
     def load(self) -> Any:
         model = self._model
@@ -162,6 +197,23 @@ class Whisper:
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
         segments, _info = model.transcribe(audio, language="en", condition_on_previous_text=False)
         return " ".join(s.text.strip() for s in segments).strip()
+
+    def transcribe_file(self, data: bytes, *, model: Any = None, stopped: Callable[[], bool] = lambda: False) -> str:
+        """The text of a whole audio file, "" if nobody speaks in it.
+
+        ``model`` is one that is already loaded elsewhere. ``stopped`` is asked between two pieces of the text: the
+        process cannot end before this returns.
+        """
+        segments, _info = (model or self.load()).transcribe(
+            decode_audio(data), language="en", condition_on_previous_text=False,
+            vad_filter=True,  # without it Whisper makes up words for silence
+        )
+        texts: list[str] = []
+        for segment in segments:  # each one is transcribed when it is asked for
+            if stopped():
+                break
+            texts.append(segment.text.strip())
+        return " ".join(texts).strip()
 
 
 class VoiceReceiver:
