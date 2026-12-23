@@ -34,7 +34,7 @@ WS messages, client -> server:
   ``speaker`` = ``{"id", "name", "is_owner"}``: who wrote it, honoured for Discord turns only (every
   other turn is the owner's). It goes into the system instruction, not into the saved history.
   For Discord and ``watch`` turns ``chat_id`` may be a chat title; the brain creates that chat on first use.
-  ``channel_id`` is the Discord channel or thread it was written in: for the log only, ``chat_id`` decides.
+  ``channel_id`` is the Discord channel or thread it was written in: for the log and for reminders, ``chat_id`` decides.
   Whether a turn is roleplay follows from the chat's own metadata, whichever client sends it.
 - ``{"type": "voice_state", "in_voice", "muted", "channel_id"}`` from the Discord bot: whether it is in a
   voice call (forgotten when that socket closes).
@@ -164,6 +164,7 @@ class Brain(Protocol):
         input_source: str = "terminal",
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
+        channel_id: int | None = None,
     ) -> Any: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
     async def roleplay_title(self, scenario: str) -> str: ...
@@ -246,6 +247,11 @@ def _discord_speaker(data: dict[str, Any]) -> dict[str, Any] | None:
         "name": " ".join(str(raw.get("name") or "").split())[:MAX_SPEAKER_NAME_CHARS] or "someone",
         "is_owner": raw.get("is_owner") is True,
     }
+
+
+def _channel_id(data: dict[str, Any]) -> int | None:
+    raw = data.get("channel_id")
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
 class CompanionService:
@@ -643,7 +649,7 @@ class CompanionService:
             try:
                 result = await self.brain.companion_turn(
                     text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
-                    speaker=speaker,
+                    speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
                 )
             except Exception as exc:  # noqa: BLE001
                 if not ws.closed:

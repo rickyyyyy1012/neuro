@@ -17,7 +17,8 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sys
-from typing import Any, Protocol
+import uuid
+from typing import Any, NamedTuple, Protocol
 
 from core.config import AppConfig
 from core.emoji import is_emoji
@@ -27,7 +28,7 @@ from core.history import ChatHistory, parse_ts
 from core.learned import Learned
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
-from core.persona import build_system_instruction, roleplay_block
+from core.persona import TOOLS_PROMPT, build_system_instruction, roleplay_block
 from providers.gemini import attach_image
 
 HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
@@ -40,6 +41,8 @@ REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
 TITLE_PROMPT = (
     "Give this roleplay scenario a short title of 3-6 words. Return ONLY the title, no quotes, no trailing punctuation."
 )
+# A timer, or an emoji on a message: nobody asked for anything, so these turns get no tools.
+SOURCES_WITHOUT_TOOLS = ("watch", "discord-reaction")
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
 
 
@@ -57,6 +60,26 @@ class JSONModel(Protocol):
         *,
         source: str = "chat",
     ) -> dict[str, Any]: ...
+
+
+class Caller(NamedTuple):
+    """On whose behalf a tool runs. Decided by the code, never by the model."""
+
+    speaker_id: str  # ``OWNER``, or a guest's Discord user id: whose memories
+    chat_id: str
+    user_id: int | None = None  # on Discord; None for the owner at the PC
+    channel_id: int | None = None  # where it was said; None at the PC
+
+    @property
+    def is_owner(self) -> bool:
+        return self.speaker_id == OWNER
+
+
+class Tools(Protocol):
+    """``core.tools.ToolBox``."""
+
+    def declarations(self, caller: Caller) -> list[dict[str, Any]]: ...
+    async def run(self, name: str, args: dict[str, Any], caller: Caller, turn_id: str) -> dict[str, Any]: ...
 
 
 @dataclass(slots=True)
@@ -120,6 +143,11 @@ def speaker_key(speaker: dict[str, Any] | None) -> str:
     if speaker and not speaker.get("is_owner") and speaker.get("id"):
         return str(speaker["id"])
     return OWNER  # including everything at the PC, which has no speaker
+
+
+def _discord_id(speaker: dict[str, Any] | None) -> int | None:
+    raw = str((speaker or {}).get("id") or "")
+    return int(raw) if raw.isascii() and raw.isdigit() else None
 
 
 def _strip_cues(text: str) -> str:
@@ -273,6 +301,7 @@ class CompanionBrain:
         mood_path: Path | str = DEFAULT_MOOD_PATH,
         clock: Callable[[], datetime] | None = None,
         schema: Any | None = None,
+        tools: Tools | None = None,
     ) -> None:
         self.config = config
         self.model = model
@@ -281,6 +310,7 @@ class CompanionBrain:
         self.mood_path = Path(mood_path)
         self._clock = clock or (lambda: datetime.now().astimezone())
         self._schema = schema
+        self.tools = tools  # None: a turn is one model call, without tools
 
     @property
     def schema(self) -> Any:
@@ -386,6 +416,8 @@ class CompanionBrain:
         user_text_to_save: str | None,
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
+        channel_id: int | None = None,
+        may_use_tools: bool = False,
     ) -> BrainResult:
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
@@ -416,7 +448,17 @@ class CompanionBrain:
         if scenario is not None:
             system += "\n\n" + roleplay_block(scenario, cast)
 
-        raw = await self.model.generate_json(system, contents, self.schema, source=source)
+        tools = self.tools if may_use_tools and not in_roleplay and self.config.tools.enabled else None
+        if tools is None:
+            raw = await self.model.generate_json(system, contents, self.schema, source=source)
+        else:
+            caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
+            turn_id = uuid.uuid4().hex
+            raw = await self.model.generate_json_with_tools(
+                f"{system}\n\n{TOOLS_PROMPT}", contents, self.schema, tools.declarations(caller),
+                lambda name, args: tools.run(name, args, caller, turn_id),
+                max_rounds=self.config.tools.max_rounds, source=source,
+            )
         result = parse_and_validate(raw, max_reply_chars, source=source)
         character = None
         if cast:
@@ -446,6 +488,7 @@ class CompanionBrain:
         input_source: str = "terminal",
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
+        channel_id: int | None = None,
     ) -> BrainResult:
         """``input_source`` (terminal | screenshot | discord | discord-reaction | discord-voice
         | watch) routes the reply's display in the companion service; the schema and saved history are the same for
@@ -453,7 +496,8 @@ class CompanionBrain:
         For the Discord sources and ``watch`` ``chat_id`` may also be a chat title (``[discord] channels``).
         ``reply_to`` is the Discord message being answered: prompt only, never saved.
         ``speaker`` (``{"id", "name", "is_owner"}``, None = the owner) goes into the prompt and decides
-        whose memories are used and added to (``speaker_key``); it is not saved to history."""
+        whose memories are used and added to (``speaker_key``); it is not saved to history.
+        ``channel_id`` is the Discord channel it was said in, for the tools (a reminder comes back there)."""
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")
@@ -472,6 +516,8 @@ class CompanionBrain:
             user_text_to_save=saved,
             reply_to=reply_to,
             speaker=speaker,
+            channel_id=channel_id,
+            may_use_tools=input_source not in SOURCES_WITHOUT_TOOLS,
         )
 
     async def roleplay_title(self, scenario: str) -> str:
