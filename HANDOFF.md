@@ -19,7 +19,7 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 22b (polish of that page) is on master, see "Phases".
 - Phase 23 (batch 6: voice notes, `/say`, daily brief, `/mood`, `/note`, private reminders, brain page v2, tools) is on master, see
   "Phases". **Restart the service and the bot together.** Not tried in Discord yet.
-- Phase 24 (Gemini fallback on 5xx, waiting messages, interrupting her in a call) is on the branch `feat/reliability-and-barge-in`,
+- Phase 24 (Gemini fallback on 5xx, waiting messages, interrupting her in a call) is on master,
   see "Phases". Restart the service and the bot together. The user is the only one who talks to Neuro now (2026-12-23).
 - Tests: 1107 Python and 15 Node (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
