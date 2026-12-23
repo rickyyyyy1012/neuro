@@ -20,10 +20,10 @@ import aiohttp
 import keyring
 import pytest
 
-from core import settings_schema as schema
+from core import companion_service, settings_schema as schema
 from core.brain import CompanionBrain
 from core.companion_service import CompanionService
-from core.config import AppConfig, DiscordSection, IdleSection, load_config
+from core.config import AppConfig, DiscordSection, IdleSection, load_config, save_config
 from core.fakes import FakeBrain, FakeTTS
 from core.features._registry import FeatureContext
 from core.features.settings_api import KEYS, setup
@@ -56,6 +56,7 @@ active_chat_id = "Companion"
 
 [discord.channels]
 223456789012345678 = "Companion"
+423456789012345678 = "Friends"
 
 [companion]
 max_reply_chars = 300
@@ -233,7 +234,7 @@ async def test_the_values_come_from_the_file_each_time(path: Path, store: Store,
         assert found["discord.mirror_terminal"]["value"] is False and found["discord.enabled"]["value"] is True
         assert found["discord.guild_id"]["value"] == "123456789012345678" and found["discord.guild_id"]["type"] == "string"
         assert found["discord.owner_user_id"]["value"] == "323456789012345678"
-        assert found["discord.channels"]["value"] == {"223456789012345678": "Companion"}
+        assert found["discord.channels"]["value"] == {"223456789012345678": "Companion", "423456789012345678": "Friends"}
         assert found["model.thinking_level"]["options"] == list(schema.THINKING_LEVELS) and found["model.thinking_level"]["type"] == "enum"
         assert found["consolidation.hour_local"]["min"] == 0 and found["consolidation.hour_local"]["max"] == 23
         assert found["personality.system_prompt"]["type"] == "text" and "options" not in found["model.default"]
@@ -246,8 +247,6 @@ async def test_the_values_come_from_the_file_each_time(path: Path, store: Store,
 
         path.write_text(CONFIG.replace('"first"', '"edited"').replace("[companion]", '[companion]\nenabled = false'), encoding="utf-8")
         assert by_name((await client.get())[1])["model.default"]["value"] == "edited"
-        path.unlink()
-        assert by_name((await client.get())[1])["model.default"]["value"] == ""
 
 
 @pytest.mark.parametrize("text", [
@@ -418,9 +417,8 @@ async def test_only_what_changed_is_written(path: Path) -> None:
     assert config.companion.max_reply_chars == 200 and config.memory.summaries.guest_summary_every_turns == 12
 
 
-async def test_saving_what_is_there_already_changes_nothing(tmp_path: Path) -> None:
-    path = tmp_path / "config.toml"
-    path.write_bytes((ROOT / "config.toml").read_bytes())
+async def test_saving_what_is_there_already_changes_nothing(path: Path) -> None:
+    path.write_text("# mine\n" + CONFIG, encoding="utf-8")
     before, config = path.read_bytes(), load_config(path)
     async with serving(config, path) as client:
         patch: dict[str, dict[str, Any]] = {}
@@ -471,11 +469,79 @@ async def test_without_a_config_file_nothing_can_be_saved() -> None:
         assert (status, answer["error"]) == (409, "not_writable") and config.companion.max_reply_chars == 77
 
 
-async def test_a_file_that_is_not_there_yet_is_made(tmp_path: Path) -> None:
-    path = tmp_path / "config.toml"
+@pytest.mark.parametrize("content", ["", "# only a comment\n", None])
+async def test_a_change_is_never_saved_to_an_empty_file(content: str | None, path: Path) -> None:
+    """F1 or an editor may be writing it right now: the Discord ids would be gone."""
+    config = load_config(path)
+    path.unlink()
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    async with serving(config, path) as client:
+        status, answer = await client.post("settings", {"quota": {"reserve_for_user": 50}})
+        assert (status, answer["error"]) == (503, "config_unreadable")
+        assert (await client.get())[0] == 503
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == content
+    assert config.quota.reserve_for_user == 100
+
+
+def test_f1_never_leaves_an_empty_file(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: Any) -> None:
+        assert path.read_text(encoding="utf-8") == CONFIG  # what the service would read now
+        raise OSError("disk full")
+
+    config = load_config(path)
+    monkeypatch.setattr("core.config.tomli_w.dump", fail)
+    with pytest.raises(OSError):
+        save_config(config, path)
+    assert [file.name for file in path.parent.iterdir()] == [path.name] and path.read_text(encoding="utf-8") == CONFIG
+
+
+@pytest.mark.parametrize("extra", ["[watch]\ninterval_s = inf\n", "[idle]\nproactive_min_s = nan\n"])
+async def test_a_number_that_json_does_not_have_is_an_error(extra: str, path: Path) -> None:
+    path.write_text(CONFIG + extra, encoding="utf-8")
     async with serving(AppConfig(), path) as client:
-        assert (await client.post("settings", {"tts": {"voice_id": "v"}}))[0] == 200
-    assert tomllib.loads(path.read_text(encoding="utf-8")) == {"tts": {"voice_id": "v"}}
+        for status, answer in (await client.get(), await client.post("settings", {"idle": {"proactive_max_s": 900}})):
+            assert (status, answer["error"]) == (503, "config_unreadable")
+
+
+async def test_the_main_chat_must_be_one_of_the_channels(path: Path) -> None:
+    async with serving(load_config(path), path) as client:
+        status, answer = await client.post("settings", {"discord": {"active_chat_id": "Main"}})
+        assert status == 400 and "discord.active_chat_id" in answer["message"] and "Companion" in answer["message"]
+        path.write_text(CONFIG.replace('223456789012345678 = "Companion"\n423456789012345678 = "Friends"\n', ""), encoding="utf-8")  # then the bot follows the main chat
+        assert (await client.post("settings", {"discord": {"active_chat_id": "Main"}}))[0] == 200
+
+
+async def test_the_real_service_can_save(path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_serve`` tells the features which file it has loaded. It is stopped there, before it listens or makes a backup."""
+    class Stop(Exception):
+        pass
+
+    def features(context: FeatureContext) -> Any:
+        context.memory.close()
+        raise Stop(context.config_path)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(companion_service, "load_features", features)
+    with pytest.raises(Stop) as stopped:
+        await companion_service._serve(companion_service._parse_args(["--config", path.name]))
+    assert stopped.value.args == (path.resolve(),)
+
+
+@pytest.mark.parametrize(("restart", "names"), [
+    # Read once, when the service starts. Each was looked up in the code that uses it.
+    ("service", ["brain_ui.enabled", "brief.time_local", "companion.orphan_timeout_s", "idle.scheduler_interval_s",
+                 "service.persistent", "service.shutdown_on_last_client"]),
+    # The service and the bot use these.
+    ("none bot", ["discord.active_chat_id", "discord.owner_name", "discord.owner_user_id", "doc_rag.max_file_mb",
+                  "reminders.dm_option", "reminders.max_per_user", "search.owner_only"]),
+    # The service and the terminal.
+    ("none terminal", ["memory.enabled", "memory.recent_buffer_size", "memory.retrieval_top_k", "model.default", "model.fallback",
+                       "model.max_prompt_tokens", "model.thinking_level", "quota.daily_limit", "quota.switch_model_at"]),
+])
+def test_who_must_restart(restart: str, names: list[str]) -> None:
+    found = [name for name, setting in SETTINGS.items() if " ".join(setting.details.restart) == restart]
+    assert sorted(set(found) - {"service.port"}) == names
 
 
 @pytest.mark.parametrize("where", ["settings", "keys"])
@@ -524,12 +590,12 @@ async def test_the_service_uses_a_new_value_at_once(path: Path, tmp_path: Path) 
     assert len((await brain.companion_turn("hi")).reply) > 250 and "Ada" not in model.systems[-1]
     async with serving(config, path) as client:
         _status, answer = await client.post("settings", {
-            "companion": {"max_reply_chars": 40}, "discord": {"owner_name": "Ada", "active_chat_id": "Elsewhere"},
+            "companion": {"max_reply_chars": 40}, "discord": {"owner_name": "Ada", "active_chat_id": "Friends"},
             "idle": {"asleep_after_s": 50, "sleepy_after_s": 20}, "quota": {"reserve_for_user": 5000, "switch_model_at": 10},
         })
     assert answer["restart_targets"] == {"bot": ["discord.owner_name", "discord.active_chat_id"], "terminal": ["quota.switch_model_at"]}
     assert len((await brain.companion_turn("hi")).reply) <= 40 and "Ada" in model.systems[-1]
-    assert brain.history.find_titled("Elsewhere") is not None
+    assert brain.history.find_titled("Friends") is not None
     idle.tick(60.0, 0.0)
     assert idle.state.value == "asleep"
     assert not quota.can_proactive() and model_now(config, {"first": 10}) == "second"
@@ -563,6 +629,8 @@ async def test_everything_hot_changes_in_place(name: str, path: Path) -> None:
     }[setting.kind]()
     if name in ("doc_rag.max_file_mb", "idle.proactive_min_s"):
         new = old - 1
+    if name == "discord.active_chat_id":
+        new = "Friends"
     async with serving(config, path) as client:
         status, answer = await client.post("settings", {setting.section: {setting.key: new}})
     assert status == 200 and answer["hot_reloaded"] == [name], answer

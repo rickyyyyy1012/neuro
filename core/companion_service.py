@@ -29,8 +29,8 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 - ``POST /history/append`` ``{"chat_id", "speaker", "turns": [{"role", "content"}]}`` -> ``{"ok", "appended"}``: turns without a
                                          model call (the bot's slash commands). ``chat_id`` may be a title, as in a chat
                                          message, but no chat is created: 400 ``unknown_chat``. 400 ``invalid_turns`` too.
-- ``POST /history/new`` ``{"title"?}``   -> ``{"ok", "chat_id", "title"}``: a new, empty chat. Without a title its first message
-                                         names it. A chat message for an id that does not exist goes to the active chat.
+- ``POST /history/new``               -> ``{"ok", "chat_id", "title"}``: a new, empty chat, which its first message names.
+                                         A chat message for an id that does not exist goes to the active chat.
 - ``POST /rp/start``  ``{"scenario", "title"?}`` -> ``{"ok", "chat_id", "title", "scenario"}``: a new roleplay chat.
                                          Without a title the model makes one. 400 for a bad scenario.
 - ``POST /rp/rename`` ``{"chat_id", "new_title"}`` -> ``{"ok"}``; 404 if unknown, 400 without a title.
@@ -669,10 +669,8 @@ class CompanionService:
         """
         if not self._authorized(request):
             return web.json_response({"error": "unauthorized"}, status=401)
-        raw = (await _json_body(request)).get("title")
-        text = raw.encode("utf-8", "ignore").decode("utf-8") if isinstance(raw, str) else ""  # half an emoji cannot be saved
-        title = one_line(text, ROLEPLAY_TITLE_MAX_CHARS) or DEFAULT_TITLE  # the limit of /rp/rename
-        return web.json_response({"ok": True, "chat_id": self.history.create_chat(title), "title": title})
+        # No title from the client: a Discord channel finds its chat by the title, and would take the new one.
+        return web.json_response({"ok": True, "chat_id": self.history.create_chat(), "title": DEFAULT_TITLE})
 
     async def rp_start(self, request: web.Request) -> web.Response:
         """Create a roleplay chat. Nothing is said in it yet."""

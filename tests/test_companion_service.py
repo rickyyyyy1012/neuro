@@ -489,17 +489,13 @@ async def test_a_new_chat(tmp_path: Path) -> None:
                 assert history.roleplay_scenario(chat.id) is None
                 return answer["title"]
 
-            assert await new(json={"title": "  Trip\n to   Lisbon "}) == "Trip to Lisbon"
-            assert len(await new(json={"title": "word " * 100})) <= 100
-            assert await new(json={"title": "cut \ud83d"}) == "cut"  # half an emoji
-            for body in ({}, {"title": ""}, {"title": " \n"}, {"title": None}, {"title": 7}, {"title": ["a"]}, [], "x", None):
-                assert await new(json=body) == DEFAULT_TITLE
-            assert await new() == await new(data=b"{") == await new(data=b"\xff") == DEFAULT_TITLE
-            assert await new(data=b"{}", headers={"Content-Type": "application/json; charset=nope"}) == DEFAULT_TITLE
-            assert len(history.list_chats()) == 16 and not (history.base_dir / "last.json").exists()
+            assert await new() == await new(json={}) == await new(data=b"{") == DEFAULT_TITLE
+            # A Discord channel finds its chat by the title, and takes the newest: a new one must not get between them.
+            assert await new(json={"title": "Companion"}) == DEFAULT_TITLE
+            assert len(history.list_chats()) == 4 and not (history.base_dir / "last.json").exists()
         async with aiohttp.ClientSession() as anyone, anyone.post(f"{base}/history/new", json={}) as r:
             assert r.status == 401
-        assert len(history.list_chats()) == 16
+        assert len(history.list_chats()) == 4
     finally:
         await server.stop()
 
@@ -532,10 +528,7 @@ async def test_a_new_chat_is_where_its_messages_go(tmp_path: Path) -> None:
             assert [m["content"] for m in history.load_messages(new)] == [
                 "plan my trip", "you said: plan my trip", "to Lisbon", "you said: to Lisbon"]
             assert history.get_chat(new).title == "plan my trip"  # from its first message
-            async with s.post(f"{base}/history/new", params=q, json={"title": "Mine"}) as r:
-                named = (await r.json())["chat_id"]
-            await say("hello", named)
-            assert history.get_chat(named).title == "Mine" and history.load_messages(companion) == []
+            assert history.load_messages(companion) == []
             assert history.last_chat_id() == open_in_terminal  # the terminal opens its own chat again
             await say("lost", "2020-01-01-0000")
             assert len(history.load_messages(companion)) == 2

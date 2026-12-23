@@ -212,7 +212,7 @@ DETAILS: dict[str, Details] = {
         label="Follow me into calls", restart=BOT, help="Neuro joins, changes and leaves voice channels with you."),
     "discord.active_chat_id": Details(
         label="Main chat", required=True, restart=LIVE_BOT,
-        help="The title or id of the chat for messages that name none, such as what Neuro says by herself."),
+        help="The chat for messages that name none, such as what Neuro says by herself. If channels are set, one of their chats."),
     "discord.owner_name": Details(
         label="Your name", required=True, restart=LIVE_BOT, help="What Neuro calls you when you write from this PC."),
     "discord.owner_user_id": Details(
@@ -294,7 +294,7 @@ DETAILS: dict[str, Details] = {
     "doc_rag.max_file_mb": Details(
         label="Largest file", min=0.1, max=11, restart=LIVE_BOT, help="In MB, for /doc add."),
     # Its routes are made when the service starts.
-    "brain_ui.enabled": Details(label="Brain page", restart=SERVICE, help="Off: the picture of Neuro's memory is not available."),
+    "brain_ui.enabled": Details(label="Brain page", restart=SERVICE, help="Off: the picture of Neuro's memory is not available. The Python tray has to be started again too."),
     "brain_ui.actions_enabled": Details(
         label="Allow changes", restart=LIVE, help="Pin, boost and forget memories. Off: they can only be looked at."),
     "brain_ui.bloom_default": Details(label="Glow", restart=LIVE, help="Whether the glow is on when the page opens."),
@@ -511,6 +511,10 @@ def validate(patch: Any, current: Mapping[str, Value]) -> dict[str, Value]:
     for low, high in _NOT_ABOVE:
         if (low in found or high in found) and merged[low] > merged[high]:
             raise InvalidSettings(f"{low} ({_number(merged[low])}) must not be more than {high} ({_number(merged[high])})")
+    chats = merged["discord.channels"]
+    if chats and "discord.active_chat_id" in found and found["discord.active_chat_id"] not in chats.values():
+        # What she says by herself would be posted in the main channel, but kept in a chat that this channel does not show her.
+        raise InvalidSettings(f"discord.active_chat_id must be one of the chats in discord.channels: {', '.join(sorted(set(chats.values())))}")
     if "brief.time_local" in found and parse_time(str(found["brief.time_local"])) is None:
         raise InvalidSettings("brief.time_local must be a time like 09:00")
     return found
@@ -520,19 +524,27 @@ def validate(patch: Any, current: Mapping[str, Value]) -> dict[str, Value]:
 
 
 def read_file(path: Path) -> tuple[dict[str, Any], AppConfig]:
-    """config.toml as it is, and as the service would load it. A missing file is an empty one."""
+    """config.toml as it is, and as the service would load it.
+
+    Without a file, or with an empty one, the service would start with its defaults. Here that is an error: somebody may be writing
+    the file right now, and saving a change to nothing would lose everything else in it, the Discord ids included.
+    """
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
         config = _parse(raw)
-        values(config, raw)
+        for name, value in values(config, raw).items():
+            if type(value) is float and not math.isfinite(value):  # valid TOML, but not JSON
+                raise ValueError(f"{name} = {value}")
     except FileNotFoundError:
-        return {}, AppConfig()
+        raise ConfigFileError("config_unreadable", f"{path.name} is missing.") from None
     except OSError as exc:
         raise ConfigFileError("config_unreadable", f"{path.name} cannot be read ({exc.strerror or type(exc).__name__}).") from exc
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ConfigFileError("config_unreadable", f"{path.name} has a mistake in it: {exc}") from exc
     except (ValueError, TypeError, AttributeError, OverflowError) as exc:  # e.g. a text where a number belongs
         raise ConfigFileError("config_unreadable", f"{path.name} has a value of the wrong kind in it ({exc}).") from exc
+    if not raw:
+        raise ConfigFileError("config_unreadable", f"{path.name} is empty.")
     return raw, config
 
 
