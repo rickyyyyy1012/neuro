@@ -22,6 +22,7 @@ from typing import Any, Protocol
 from core.config import AppConfig
 from core.emoji import is_emoji
 from core.features.cast import parse_cast, split_speaker
+from core.features.persona_notes import notes_block
 from core.history import ChatHistory, parse_ts
 from core.learned import Learned
 from core.memory import OWNER
@@ -409,6 +410,7 @@ class CompanionBrain:
             notes=learned.notes() if learned else "",
             relationship=learned.relationship(memory_of) if learned else "",
             curiosity=learned.next_question(memory_of) if learned and spoken_to else "",
+            owner_notes=notes_block(learned.dir) if learned and memory_of == OWNER else "",
         )
         cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
         if scenario is not None:

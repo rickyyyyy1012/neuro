@@ -5,6 +5,9 @@ and some older ones. It says which say the same or are out of date, how importan
 relate. It also rewrites the notes that ``core/learned.py`` keeps. No row is ever deleted: a fact that another one
 replaces gets ``superseded_by``, and is not found in a search any more.
 
+A fact that the owner pinned on the brain page has the topic ``PINNED``. It keeps that topic and the highest importance, and
+is never replaced; another fact may be merged into it.
+
 The model can be wrong, and facts are partly the words of Discord guests. So nothing it says is used unchecked: only
 ids that were sent, and never across two speakers.
 
@@ -15,7 +18,7 @@ one JSON line per pass, with counts only.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
@@ -43,6 +46,9 @@ LABEL_MAX_CHARS = 40  # of a topic, a category or a relation
 MAX_NEW_QUESTIONS = 2  # per speaker and pass
 COPY_MIN_CHARS = 12  # a shorter fact is too likely to be part of a sentence by chance
 _ID_RE = re.compile(r"[0-9]{5,}")
+
+PINNED = "pinned"  # only the owner gives this topic (core/features/brain_ui.py), never the model
+MAX_IMPORTANCE = 5.0
 
 CURRENT = "kind = 'fact' AND superseded_by IS NULL"
 
@@ -203,6 +209,19 @@ def _label(value: Any) -> str:
     return _text(value, LABEL_MAX_CHARS).lower()
 
 
+def read_topics(raw: Any) -> list[Any]:
+    """What is in the ``topics`` column. NULL or anything damaged is an empty list."""
+    try:
+        found = json.loads(raw) if isinstance(raw, str) else None
+    except (ValueError, RecursionError):
+        return []
+    return found if isinstance(found, list) else []
+
+
+def is_pinned(raw: Any) -> bool:
+    return PINNED in read_topics(raw)
+
+
 def _known(value: Any, speakers: Mapping[int, str]) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value in speakers
 
@@ -218,17 +237,22 @@ def _final(entry_id: int, replaced: Mapping[int, int]) -> int:
     return entry_id
 
 
-def plan_replacements(raw: Mapping[str, Any], speakers: Mapping[int, str], tally: Tally) -> dict[int, int]:
+def plan_replacements(
+    raw: Mapping[str, Any], speakers: Mapping[int, str], tally: Tally, pinned: Set[int] = frozenset()
+) -> dict[int, int]:
     """``{replaced id: id of the fact that stands for it}``.
 
     A fact is replaced once at most, and a pair that would close a circle is ignored. So of all facts that are
-    linked with each other, exactly one stays, and every other one points at it.
+    linked with each other, exactly one stays, and every other one points at it. A pinned fact is never replaced.
     """
     replaced: dict[int, int] = {}
     for kind, old_key, new_key in (("merges", "drop", "keep"), ("supersedes", "old", "new")):
         for item in _items(raw, kind, tally):
             old, new = item.get(old_key), item.get(new_key)
-            ok = _pair(old, new, speakers) and old not in replaced and _final(new, replaced) != old
+            ok = (
+                _pair(old, new, speakers) and old not in pinned and old not in replaced
+                and _final(new, replaced) != old
+            )
             if tally.note(kind, ok):
                 replaced[old] = new
     return {old: _final(old, replaced) for old in replaced}
@@ -244,21 +268,23 @@ def apply_to_database(conn: sqlite3.Connection, raw: Mapping[str, Any], sent: Se
         conn.execute("BEGIN IMMEDIATE")
         # Again, and not from ``sent``: the brain went on using the memory while the model was thinking.
         rows = conn.execute(
-            f"SELECT id, speaker_id, importance, retrieve_count FROM memory_entries WHERE {CURRENT} "
+            f"SELECT id, speaker_id, importance, retrieve_count, topics FROM memory_entries WHERE {CURRENT} "
             "AND id IN (SELECT value FROM json_each(?))",
             (json.dumps([fact.id for fact in sent]),),
         ).fetchall()
         speakers = {int(row[0]): str(row[1]) for row in rows}
         importance = {int(row[0]): DEFAULT_IMPORTANCE if row[2] is None else float(row[2]) for row in rows}
         uses = {int(row[0]): int(row[3] or 0) for row in rows}
+        pinned = {int(row[0]) for row in rows if is_pinned(row[4])}
+        importance.update(dict.fromkeys(pinned, MAX_IMPORTANCE))
 
         for item in _items(raw, "importance", tally):
             entry_id, value = item.get("id"), item.get("value")
             is_number = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value  # not NaN
-            if tally.note("importance", is_number and _known(entry_id, speakers)):
-                importance[entry_id] = float(min(5, max(1, value)))
+            if tally.note("importance", is_number and _known(entry_id, speakers) and entry_id not in pinned):
+                importance[entry_id] = float(min(MAX_IMPORTANCE, max(1, value)))
 
-        replaced = plan_replacements(raw, speakers, tally)
+        replaced = plan_replacements(raw, speakers, tally, pinned)
         for old, new in replaced.items():
             importance[new] = max(importance[new], importance[old])
             uses[new] += uses[old]
@@ -272,8 +298,11 @@ def apply_to_database(conn: sqlite3.Connection, raw: Mapping[str, Any], sent: Se
 
         for item in _items(raw, "topics", tally):
             entry_id, names = item.get("id"), item.get("topics")
-            topics = list(dict.fromkeys(filter(None, map(_label, names))))[:MAX_TOPICS] if isinstance(names, list) else []
+            labels = dict.fromkeys(map(_label, names)) if isinstance(names, list) else {}
+            topics = [label for label in labels if label and label != PINNED][:MAX_TOPICS]
             if tally.note("topics", bool(topics) and _known(entry_id, speakers)):
+                if entry_id in pinned:
+                    topics.append(PINNED)
                 conn.execute(
                     "UPDATE memory_entries SET topics = ?, category = COALESCE(?, category) WHERE id = ?",
                     (json.dumps(topics, ensure_ascii=False), _label(item.get("category")) or None, entry_id),

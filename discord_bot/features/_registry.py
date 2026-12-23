@@ -38,7 +38,7 @@ from core.config import AppConfig
 
 log = logging.getLogger("discord_bot.features")
 
-FEATURE_MODULES: list[str] = ["reminders", "diary", "web_search", "doc_rag"]
+FEATURE_MODULES: list[str] = ["reminders", "diary", "web_search", "doc_rag", "tts_attach", "voice_notes", "misc_cmds"]
 
 
 def setup_features(bot: Any, get_config: Callable[[], AppConfig], names: Sequence[str] | None = None) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timedelta, timezone
 import json
@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -37,7 +38,7 @@ STATS = {
     "requests_today", "requests_limit", "consolidation_last", "diary_entries", "chats", "people", "topics", "relations",
 }
 KEYS = {
-    "version", "generated_at", "stats", "people", "nodes", "edges", "mood", "recent_events", "notes_to_self", "relationships",
+    "version", "generated_at", "settings", "stats", "people", "nodes", "edges", "mood", "recent_events", "notes_to_self", "relationships",
     "curiosity", "consolidation_history", "diary_entries",
 }
 BASE = "id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, role TEXT NOT NULL, kind TEXT, content TEXT NOT NULL"
@@ -78,12 +79,12 @@ def learned(folder: Path) -> Path:
         ("1", "1", "self")])
 
 
-def feature(tmp_path: Path, **kw: Any) -> BrainUI:
+def feature(tmp_path: Path, memory: Any = None, **kw: Any) -> BrainUI:
     config = AppConfig(**kw)
     config.discord.owner_name = "Sam"
     config.paths.requests_log = str(tmp_path / "logs" / "requests.jsonl")
     return setup(FeatureContext(config, model=None, history=ChatHistory(tmp_path / "history", clock=lambda: NOW),
-                                memory_dir=tmp_path / "memory", logs_dir=tmp_path / "logs", clock=lambda: NOW))
+                                memory=memory, memory_dir=tmp_path / "memory", logs_dir=tmp_path / "logs", clock=lambda: NOW))
 
 
 @asynccontextmanager
@@ -413,6 +414,143 @@ async def test_tick_fills_the_mood_history(tmp_path: Path) -> None:
     assert len(history) == 2 and history[0] == {"ts": NOW.isoformat(), "energy": 0.5, "mischief": 0.5}
 
 
+# ---------------------------------------------------------------- actions
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[MemoryStore]:
+    """Four facts and a turn, all of them made up; fact 3 was replaced by fact 1 in a nightly pass."""
+    pytest.importorskip("sqlite_vec")
+    made = MemoryStore(AppConfig(), embedder=lambda _text: [1.0, 0.0], embedding_dim=2, base_dir=tmp_path)
+    for text in ("Likes tea", "Has a cat", "Likes strong tea"):
+        made.add_fact(text)
+    made.add_turn("user", "hello")
+    made.add_fact("Rows a boat", "42")
+    made.connection.execute("UPDATE memory_entries SET superseded_by = '1' WHERE id = 3")
+    made.connection.commit()
+    yield made
+    made.close()
+
+
+def rows(store: MemoryStore) -> dict[int, dict[str, Any]]:
+    cursor = store.connection.execute("SELECT * FROM memory_entries")
+    names = [column[0] for column in cursor.description]
+    return {row[0]: dict(zip(names, row)) for row in cursor}
+
+
+async def act(session: aiohttp.ClientSession, action: Any, node_id: Any) -> tuple[int, dict[str, Any]]:
+    async with session.post("/brain/action", json={"action": action, "node_id": node_id}) as r:
+        return r.status, await r.json()
+
+
+async def shown(session: aiohttp.ClientSession) -> dict[str, dict[str, Any]]:
+    async with session.get("/brain/data") as r:
+        return {node["id"]: node for node in (await r.json())["nodes"]}
+
+
+async def test_actions_change_one_fact_and_the_page_shows_it(tmp_path: Path, store: MemoryStore) -> None:
+    before = rows(store)
+    vectors = store.vector_count()
+    async with serving(feature(tmp_path, store)) as (session, *_):
+        assert set(await shown(session)) == {"mem:1", "mem:2", "mem:5"}
+        for _ in range(2):  # the second time changes nothing more
+            assert await act(session, "pin", "mem:1") == (200, {"ok": True})
+        assert await act(session, "boost", "mem:2") == (200, {"ok": True})
+        nodes = await shown(session)
+        assert (nodes["mem:1"]["importance"], nodes["mem:1"]["topics"]) == (5.0, ["pinned"])
+        assert nodes["mem:2"]["importance"] == 2.0
+        assert await act(session, "forget", "mem:2") == (200, {"ok": True})
+        async with session.get("/brain/data") as r:
+            assert "Has a cat" not in await r.text()  # nor in the recent events
+        assert "Has a cat" not in {item["content"] for item in store.retrieve("cat", 10)}
+        expected = {**before, 1: {**before[1], "importance": 5.0, "topics": '["pinned"]'},
+                    2: {**before[2], "importance": 2.0, "superseded_by": "manual"}}
+        now = rows(store)
+        for row in (*now.values(), *expected.values()):  # the search above counts as a use
+            del row["last_retrieved"], row["retrieve_count"]
+        assert now == expected
+        assert await act(session, "restore", "mem:2") == (200, {"ok": True})
+        assert set(await shown(session)) == {"mem:1", "mem:2", "mem:5"}
+    assert rows(store)[2]["superseded_by"] is None and rows(store)[2]["importance"] == 2.0
+    assert len(rows(store)) == len(before) and store.vector_count() == vectors
+
+
+async def test_only_what_the_page_shows_can_be_changed(tmp_path: Path, store: MemoryStore) -> None:
+    before = rows(store)
+    async with serving(feature(tmp_path, store)) as (session, *_):
+        for action in ("pin", "boost", "forget"):
+            for node_id in ("mem:3", "mem:4", "mem:99", "mem:999999999999999999"):  # replaced, a turn, unknown
+                assert await act(session, action, node_id) == (404, {"error": "not_found"})
+        for node_id in ("mem:1", "mem:3", "mem:4", "mem:99"):  # what the nightly pass replaced stays replaced
+            assert await act(session, "restore", node_id) == (404, {"error": "not_found"})
+    assert rows(store) == before
+
+
+@pytest.mark.parametrize("importance, topics, pinned, boosted", [
+    (None, None, ["pinned"], 2.0), (4.8, '["Tea", "pinned"]', ["Tea", "pinned"], 5.0), (5.0, "[broken", ["pinned"], 5.0),
+    (1.0, '{"a": 1}', ["pinned"], 1.5), (1.0, '["\\ud800"]', ["\ud800", "pinned"], 1.5),
+])
+def test_missing_and_damaged_values(
+    store: MemoryStore, importance: float | None, topics: str | None, pinned: list[str], boosted: float
+) -> None:
+    conn = store.connection
+    conn.execute("UPDATE memory_entries SET importance = ?, topics = ? WHERE id = 1", (importance, topics))  # and no commit
+    brain_ui.apply_action(conn, "boost", 1)
+    assert rows(store)[1]["importance"] == boosted and rows(store)[1]["topics"] == topics
+    brain_ui.apply_action(conn, "pin", 1)
+    assert rows(store)[1]["importance"] == 5.0 and json.loads(rows(store)[1]["topics"]) == pinned
+    assert not conn.in_transaction
+
+
+async def test_bad_requests(tmp_path: Path, store: MemoryStore) -> None:
+    before = rows(store)
+    good = {"action": "forget", "node_id": "mem:1"}
+    async with serving(feature(tmp_path, store)) as (session, token, base):
+        for action in ("delete", "", None, 7, [], {}):
+            assert await act(session, action, "mem:1") == (400, {"error": "unknown_action"})
+        for node_id in ("1", "mem:", "mem:-1", "mem:1 ", "mem:1 OR 1=1", "mem:\u0661", "mem:" + "9" * 30, None, 1, ["mem:1"]):
+            assert await act(session, "forget", node_id) == (400, {"error": "bad_node_id"})
+        for body in ("", "{", "[]", "7", "null", "[" * 100_000):
+            async with session.post("/brain/action", data=body, headers={"Content-Type": "application/json"}) as r:
+                assert (r.status, await r.json()) == (400, {"error": "bad_body"})
+        for kind in ("text/plain", "application/x-www-form-urlencoded"):  # what a form of another site can send
+            async with session.post("/brain/action", data=json.dumps(good), headers={"Content-Type": kind}) as r:
+                assert (r.status, await r.json()) == (400, {"error": "json_required"})
+        async with session.get("/brain/action") as r:
+            assert r.status == 405
+        async with aiohttp.ClientSession(base) as anyone:
+            async with anyone.post("/brain/action", json=good) as r:
+                assert r.status == 401
+            async with anyone.post(f"/brain/action?token={token}", json=good) as r:
+                assert (r.status, await r.json()) == (400, {"error": "token_in_address"})
+    assert rows(store) == before
+
+
+async def test_actions_can_be_turned_off(tmp_path: Path, store: MemoryStore) -> None:
+    before = rows(store)
+    ui = feature(tmp_path, store, brain_ui=BrainUISection(actions_enabled=False, bloom_default=True))
+    async with serving(ui) as (session, *_):
+        assert await act(session, "forget", "mem:1") == (403, {"error": "actions_disabled"})
+        assert len(await shown(session)) == 3
+    assert ui.snapshot()["settings"] == {"actions_enabled": False, "bloom_default": True}
+    assert rows(store) == before
+    assert feature(tmp_path, store).snapshot()["settings"] == {"actions_enabled": True, "bloom_default": False}
+
+
+async def test_actions_without_a_usable_memory(tmp_path: Path) -> None:
+    ui = feature(tmp_path)
+    assert ui.snapshot()["settings"]["actions_enabled"] is False
+    async with serving(ui) as (session, *_):
+        assert await act(session, "pin", "mem:1") == (503, {"error": "memory_unavailable"})
+    with closing(sqlite3.connect(database(tmp_path / "memory", BASE + SPEAKER, [{"content": "old"}]))) as conn:
+        ui.ctx.memory = SimpleNamespace(enabled=True, connection=conn)
+        async with serving(ui) as (session, *_):
+            for action in brain_ui.ACTIONS:
+                assert await act(session, action, "mem:1") == (409, {"error": "database_too_old"})
+    async with serving(ui) as (session, *_):  # closed meanwhile
+        assert await act(session, "pin", "mem:1") == (503, {"error": "database_unwritable"})
+
+
 # ---------------------------------------------------------------- the page's files
 
 
@@ -433,6 +571,17 @@ def test_every_id_in_the_script_is_on_the_page() -> None:
     page = set(re.findall(r'\sid="([\w-]+)"', (ASSETS_DIR / "index.html").read_text(encoding="utf-8")))
     script = (ASSETS_DIR / "app.js").read_text(encoding="utf-8")
     assert set(re.findall(r'(?:\$|setText|draw|perPerson)\("([\w-]+)"', script)) <= page
+    assert {"action-pin", "action-boost", "action-forget", "confirm-yes", "confirm-no"} <= page  # some are put together
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+@pytest.mark.parametrize("name", ["app.js", "cloud.js", "logic.mjs"])
+def test_the_modules_can_be_parsed(name: str) -> None:
+    done = subprocess.run(
+        [str(shutil.which("node")), "--input-type=module", "--check"], input=(ASSETS_DIR / name).read_bytes(),
+        capture_output=True, timeout=60,
+    )
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
 
 
 def test_the_vendored_file_is_the_pinned_version_and_complete() -> None:

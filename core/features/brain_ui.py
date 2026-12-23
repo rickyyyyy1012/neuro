@@ -3,9 +3,10 @@
 - ``GET /brain``                 the page, and ``GET /brain/assets/<name>`` its files. No token: they hold no data.
 - ``GET /brain/data``            what it shows (token needed), see ``BrainUI.snapshot``.
   ``200 {"error": "database_unreadable"}`` if ``vectors.db`` is locked or damaged.
+- ``POST /brain/action``         what the owner does to one fact (token needed, in the header), see ``BrainUI.action``.
 
-The page is opened as ``/brain?token=...`` and sends the token as a header. It only reads: ``vectors.db`` is opened
-read-only for every request, so the memory's own connection is never shared.
+The page is opened as ``/brain?token=...`` and sends the token as a header. What it shows is read through a read-only
+connection of its own. Only an action uses the memory's connection, on the event loop like everything else that writes.
 
 ``recent_events`` are worked out from what is there anyway (facts, ``logs/consolidation.log``, diary files); nothing
 is logged for the page.
@@ -33,9 +34,10 @@ import numpy as np
 from core import mood, telemetry
 from core.features import brain_layout
 from core.features._registry import FeatureContext, Route
+from core.features.consolidation import MAX_IMPORTANCE, PINNED, read_topics
 from core.history import one_line, parse_ts
 from core.learned import Learned
-from core.memory import OWNER
+from core.memory import DEFAULT_IMPORTANCE, OWNER
 
 ASSETS_DIR = Path(__file__).resolve().parent / "brain_ui_assets"
 ASSETS = {  # everything that is served; a name from a request is only ever looked up here
@@ -63,7 +65,9 @@ OWNER_COLOR = "#7FD4FF"
 GUEST_COLORS = ("#B7A8FF", "#8FE3C0", "#FFD08A", "#FF9D8A")
 MAX_FACT_NODES = 600
 RETRIEVED_DAYS = 30
-DEFAULT_IMPORTANCE = 1.5
+BOOST = 0.5
+FORGOTTEN = "manual"  # in superseded_by: forgotten on the page, not replaced by another fact
+ACTIONS = ("pin", "boost", "forget", "restore")
 LABEL_CHARS = 40
 DETAIL_CHARS = 120
 PREVIEW_CHARS = 120
@@ -79,6 +83,7 @@ PASS_KINDS = {  # what the nightly pass counts -> how the page says it, for one 
     "relations": ("link", "links"), "notes_to_self": ("note to self", "notes to self"),
     "relationship_notes": ("relationship note", "relationship notes"), "curiosity": ("question", "questions"),
 }
+_NODE_ID = re.compile(r"mem:([0-9]{1,18})")
 _DIARY_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.md")
 _FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
 
@@ -208,6 +213,48 @@ def read_memory(path: Path) -> Memory:
             speakers = conn.execute("SELECT speaker_id FROM memory_entries GROUP BY speaker_id ORDER BY MIN(id)")
             guests = [str(speaker) for (speaker,) in speakers if speaker and speaker != OWNER]
         return Memory(facts, relations, _read_embeddings(conn, [fact.id for fact in facts]), guests)
+
+
+# ---------------------------------------------------------------- changing one fact
+
+
+class ActionError(Exception):
+    """An action that was not done. The code is for the page, the status for HTTP."""
+
+    def __init__(self, code: str, status: int) -> None:
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def apply_action(conn: sqlite3.Connection, action: str, entry_id: int) -> None:
+    """Pin, boost, forget or restore one fact, in a transaction. No row is ever deleted.
+
+    Only a fact that still counts can be changed, and only one that was forgotten here can be restored: what the nightly
+    pass replaced stays replaced.
+    """
+    if not {"importance", "topics", "superseded_by"} <= _columns(conn, "memory_entries"):
+        raise ActionError("database_too_old", 409)
+    if conn.in_transaction:  # left open by a write that failed, see consolidation.apply_to_database
+        conn.commit()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state, value = ("superseded_by = ?", (FORGOTTEN,)) if action == "restore" else ("superseded_by IS NULL", ())
+        row = conn.execute(
+            f"SELECT importance, topics FROM memory_entries WHERE id = ? AND kind = 'fact' AND {state}", (entry_id, *value)
+        ).fetchone()
+        if row is None:
+            raise ActionError("not_found", 404)
+        if action == "pin":
+            topics = read_topics(row[1])
+            if PINNED not in topics:
+                topics.append(PINNED)
+            changes: dict[str, Any] = {"importance": MAX_IMPORTANCE, "topics": json.dumps(topics)}
+        elif action == "boost":
+            changes = {"importance": min(MAX_IMPORTANCE, _number(row[0], DEFAULT_IMPORTANCE) + BOOST)}
+        else:
+            changes = {"superseded_by": FORGOTTEN if action == "forget" else None}
+        names = ", ".join(f"{name} = ?" for name in changes)
+        conn.execute(f"UPDATE memory_entries SET {names} WHERE id = ?", (*changes.values(), entry_id))
 
 
 # ---------------------------------------------------------------- the graph
@@ -414,6 +461,7 @@ class BrainUI:
             Route("GET", "/brain", self.page, public=True),
             Route("GET", "/brain/assets/{name}", self.asset, public=True),
             Route("GET", "/brain/data", self.data),
+            Route("POST", "/brain/action", self.action),
         ]
 
     async def page(self, _request: web.Request) -> web.Response:
@@ -435,6 +483,52 @@ class BrainUI:
             answer = {"error": "database_unreadable"}
         return web.json_response(answer, headers=COMMON_HEADERS)
 
+    async def action(self, request: web.Request) -> web.Response:
+        """``{"action": "pin" | "boost" | "forget" | "restore", "node_id": "mem:<id>"}`` -> ``{"ok": true}``.
+
+        Otherwise ``{"error": "<code>"}`` with a status that fits. The page asks for the data again after it, and nothing
+        has to be dropped for that: only the layout is kept, and it notices when a fact comes or goes.
+        """
+        try:
+            action, entry_id = await self._read_action(request)
+            conn = self._connection()
+            if conn is None:
+                raise ActionError("memory_unavailable", 503)
+            apply_action(conn, action, entry_id)
+        except ActionError as exc:
+            return web.json_response({"error": exc.code}, status=exc.status, headers=COMMON_HEADERS)
+        except sqlite3.Error as exc:
+            print(f"brain dashboard: action not done ({type(exc).__name__})", file=sys.stderr)
+            return web.json_response({"error": "database_unwritable"}, status=503, headers=COMMON_HEADERS)
+        return web.json_response({"ok": True}, headers=COMMON_HEADERS)
+
+    async def _read_action(self, request: web.Request) -> tuple[str, int]:
+        if not self.ctx.config.brain_ui.actions_enabled:
+            raise ActionError("actions_disabled", 403)
+        # The service takes the token from the address too, which any other site could link or post a form to. Without it
+        # there, it was the header that the service has checked. Another site can send neither that nor JSON.
+        if "token" in request.query:
+            raise ActionError("token_in_address", 400)
+        if request.content_type != "application/json":
+            raise ActionError("json_required", 400)
+        try:
+            body = await request.json()
+        except (ValueError, LookupError, RecursionError):  # LookupError: an unknown charset
+            raise ActionError("bad_body", 400) from None
+        if not isinstance(body, dict):
+            raise ActionError("bad_body", 400)
+        action, node_id = body.get("action"), body.get("node_id")
+        if action not in ACTIONS:
+            raise ActionError("unknown_action", 400)
+        found = _NODE_ID.fullmatch(node_id) if isinstance(node_id, str) else None
+        if found is None:
+            raise ActionError("bad_node_id", 400)
+        return action, int(found[1])
+
+    def _connection(self) -> sqlite3.Connection | None:
+        memory = self.ctx.memory
+        return memory.connection if memory is not None and memory.enabled else None
+
     def snapshot(self) -> dict[str, Any]:
         now = self.ctx.clock()
         owner_name = self.ctx.config.discord.owner_name
@@ -451,6 +545,10 @@ class BrainUI:
         return {
             "version": DATA_VERSION,
             "generated_at": now.isoformat(),
+            "settings": {
+                "actions_enabled": self.ctx.config.brain_ui.actions_enabled and self._connection() is not None,
+                "bloom_default": self.ctx.config.brain_ui.bloom_default,
+            },
             "stats": {
                 **self._fact_stats(memory.facts, now), **self._activity_stats(now), "people": len(people),
                 "topics": len({topic.casefold() for node in nodes for topic in node["topics"]}),  # "Tea" and "tea" are one

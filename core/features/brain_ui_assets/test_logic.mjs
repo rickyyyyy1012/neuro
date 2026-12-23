@@ -91,3 +91,49 @@ test("Enter opens the best match", () => {
   assert.equal(logic.bestMatch(nodes, "coffee"), null);
   assert.equal(logic.bestMatch(nodes, "  "), null);
 });
+
+test("the timeline goes from the oldest to the newest memory", () => {
+  const at = (day) => `2026-12-${day}T00:00:00Z`;
+  const nodes = [node("b", { created: at(11) }), node("a", { created: at("01") }), node("c", { created: at(21) }), node("?", { created: null }), node("x", { created: "nonsense" })];
+  const range = logic.timeRange(nodes);
+  assert.deepEqual(range, { from: Date.parse(at("01")), to: Date.parse(at(21)) });
+  const shown = (value) => nodes.filter((n) => logic.isBefore(n, logic.cutoffAt(range, value))).map((n) => n.id).join("");
+  assert.deepEqual([0, 49, 50, 99, 100].map(shown), ["a?x", "a?x", "ba?x", "ba?x", "bac?x"]);
+  assert.equal(shown(-5), "a?x");
+  assert.ok(logic.isBefore(node("later", { created: "2027-01-01T00:00:00Z" }), logic.cutoffAt(range, 100))); // one that comes in later
+});
+
+test("a timeline with one memory, equal dates or no dates hides nothing", () => {
+  const one = node("a", { created: "2026-12-01T00:00:00Z" });
+  for (const nodes of [[one], [one, { ...one, id: "b" }], [node("a"), node("b", { created: "" })], []]) {
+    const range = logic.timeRange(nodes);
+    for (const value of [0, 50, 100]) assert.ok(nodes.every((n) => logic.isBefore(n, logic.cutoffAt(range, value))));
+  }
+  assert.equal(logic.timeRange([node("a")]), null);
+});
+
+test("the strongest reason to be dim wins", () => {
+  const why = { later: false, others: false, unmatched: false };
+  assert.equal(logic.shadeOf(why), 1);
+  assert.equal(logic.shadeOf(why, 0.7), 0.7);
+  assert.equal(logic.shadeOf({ ...why, unmatched: true }, 0.7), 0.15);
+  assert.equal(logic.shadeOf({ ...why, unmatched: true, others: true }), 0.08);
+  assert.equal(logic.shadeOf({ later: true, others: true, unmatched: true }), 0.06);
+});
+
+test("a lobe is seen as a whole", () => {
+  assert.deepEqual(logic.lobeView([[1, 2, 3]]), { x: 1, y: 2, z: 3, distance: 0.85 });
+  const { x, y, z, distance } = logic.lobeView([[-0.3, 0, 0], [0.3, 0, 0], [0, 0, 0]]);
+  assert.deepEqual([x, y, z], [0, 0, 0]);
+  assert.ok(distance > 1 && distance < 1.7);
+});
+
+test("one Esc undoes one layer", () => {
+  const open = { confirming: true, zoomed: true, drawer: true, focus: true, person: "42", query: "tea", timeline: true };
+  const order = [];
+  for (let layer = logic.topLayer(open); layer; layer = logic.topLayer(open)) {
+    order.push(layer);
+    open[layer] = false;
+  }
+  assert.deepEqual(order, ["confirming", "zoomed", "drawer", "focus", "person", "query", "timeline"]);
+});

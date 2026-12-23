@@ -7,7 +7,7 @@ Reminder text is private: it must never be logged.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -48,8 +48,10 @@ class Reminder:
     id: int
     user_id: int
     channel_id: int
-    due: datetime  # UTC
+    due: datetime  # UTC. For a private one whose direct message was refused: when to try again
     text: str
+    private: bool = False  # a direct message; whoever shows it elsewhere must leave the text out
+    dm_refusals: int = 0  # how often Discord refused that direct message
 
 
 def _utc_now() -> datetime:
@@ -64,7 +66,10 @@ def _decode(raw: bytes) -> tuple[int, dict[int, Reminder]]:
         due = datetime.fromisoformat(item["due"])
         if due.tzinfo is None:
             raise ValueError("due time without a time zone")
-        reminder = Reminder(int(item["id"]), int(item["user_id"]), int(item["channel_id"]), due, str(item["text"]))
+        reminder = Reminder(
+            int(item["id"]), int(item["user_id"]), int(item["channel_id"]), due, str(item["text"]),
+            private=bool(item.get("private", False)), dm_refusals=int(item.get("dm_refusals", 0)),  # not in older files
+        )
         found[reminder.id] = reminder
     return max(int(data["next_id"]), max(found, default=0) + 1), found
 
@@ -124,7 +129,9 @@ class ReminderStore:
         self._retry(lambda: os.replace(tmp, self.path))
         self._unsaved = False
 
-    def add(self, user_id: int, channel_id: int, delay: timedelta, text: str) -> Reminder:
+    def add(
+        self, user_id: int, channel_id: int, delay: timedelta, text: str, *, private: bool = False
+    ) -> Reminder:
         """Raises ReminderError if refused, and OSError if it could not be saved (it is not pending then)."""
         text = text.strip()
         if not text:
@@ -133,7 +140,8 @@ class ReminderStore:
             raise ReminderError(f"That text is too long: {TEXT_MAX_CHARS} characters at most.")
         if len(self.for_user(user_id)) >= self.max_per_user:
             raise ReminderError(f"You already have {self.max_per_user} reminders, the most I keep for one person.")
-        reminder = Reminder(self._next_id, user_id, channel_id, self._clock().astimezone(timezone.utc) + delay, text)
+        due = self._clock().astimezone(timezone.utc) + delay
+        reminder = Reminder(self._next_id, user_id, channel_id, due, text, private)
         self._pending[reminder.id] = reminder
         self._next_id += 1
         try:
@@ -165,8 +173,21 @@ class ReminderStore:
         self.flush()
         return True
 
+    def refused(self, reminder_id: int, delay: timedelta) -> None:
+        """Its direct message was refused: count that, and make it due again after ``delay``.
+
+        Like ``remove`` it holds in memory even if the file cannot be written. Does nothing if it was cancelled meanwhile.
+        """
+        reminder = self._pending.get(reminder_id)
+        if reminder is None:
+            return
+        due = self._clock().astimezone(timezone.utc) + delay
+        self._pending[reminder_id] = replace(reminder, due=due, dm_refusals=reminder.dm_refusals + 1)
+        self._unsaved = True
+        self.flush()
+
     def flush(self) -> None:
-        """Write what an earlier ``remove`` could not."""
+        """Write what an earlier ``remove`` or ``refused`` could not."""
         if not self._unsaved:
             return
         try:

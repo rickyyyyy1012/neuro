@@ -288,6 +288,126 @@ async def test_the_loop_checks_at_once_and_then_every_20_seconds(path: Path, clo
     assert slept == [(20.0, 0), (20.0, 0), (20.0, 1)]
 
 
+# ------------------------------------------------------------------ private ones
+
+
+def _private(store: ReminderStore, user: Any, channel: Any) -> Any:
+    """Reminders whose bot knows one user (or fails to fetch them, if ``user`` is an error) and one channel."""
+    async def fetch_user(_user_id: int) -> Any:
+        if isinstance(user, Exception):
+            raise user
+        return user
+
+    return feature.Reminders(
+        types.SimpleNamespace(get_channel=lambda _id: channel, get_user=lambda _id: None, fetch_user=fetch_user), store)
+
+
+async def test_a_private_reminder_is_a_direct_message(path: Path, clock: Clock) -> None:
+    user, channel = Channel(), Channel()
+    _store(path, clock).add(ALICE, CHANNEL_ID, MINUTE, "secret tea", private=True)
+    clock.now += MINUTE
+    store = _store(path, clock)  # it is still private after a restart
+    await _private(store, user, channel).check()
+    assert [text for text, _ in user.sent] == ["⏰ Reminder: secret tea"] and channel.sent == []
+    assert _store(path, clock).for_user(ALICE) == []
+
+
+@pytest.mark.parametrize("error", [_http_error(404, discord.NotFound), _http_error(403, discord.Forbidden)])
+async def test_a_refused_direct_message_is_said_once_and_tried_again(
+    path: Path, clock: Clock, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    user, channel = Channel(error, error), Channel()
+    _store(path, clock).add(ALICE, CHANNEL_ID, MINUTE, "secret tea", private=True)
+    clock.now += MINUTE
+    for delay in feature.DM_RETRY_DELAYS[:2]:
+        reminders = _private(_store(path, clock), user, channel)  # restarts do not make it say so again
+        await reminders.check()
+        await reminders.check()
+        kept, = _store(path, clock).for_user(ALICE)
+        assert kept.due == clock.now + delay and kept.text == "secret tea" and user.sent == []
+        clock.now += delay
+    (text, mentions), = channel.sent
+    assert text == f"⏰ <@{ALICE}> {feature.DM_REFUSED}"
+    assert _bot().allowed_mentions.merge(mentions).to_dict() == {"parse": [], "users": [ALICE]}
+    await _private(_store(path, clock), user, channel).check()
+    assert len(user.sent) == 1 and len(channel.sent) == 1 and _store(path, clock).for_user(ALICE) == []
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("channel_error", [None, _http_error(403, discord.Forbidden)])
+async def test_a_direct_message_that_is_always_refused_is_dropped_after_a_day(
+    path: Path, clock: Clock, channel_error: Exception | None
+) -> None:
+    store, channel = _store(path, clock), Channel(*[channel_error] if channel_error else [])
+    reminders = _private(store, _http_error(404, discord.NotFound), channel)
+    store.add(ALICE, CHANNEL_ID, MINUTE, "tea", private=True)
+    clock.now += MINUTE
+    checks = 0
+    while store.for_user(ALICE):
+        await reminders.check()
+        checks += 1
+        clock.now += max(feature.DM_RETRY_DELAYS)
+    assert checks == len(feature.DM_RETRY_DELAYS) + 1 and len(channel.sent) == (0 if channel_error else 1)
+    assert timedelta(hours=23) < sum(feature.DM_RETRY_DELAYS, timedelta()) < timedelta(hours=25)
+
+
+async def test_temporary_errors_do_not_count_as_refused(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    down, refused = _http_error(503, discord.DiscordServerError), _http_error(403, discord.Forbidden)
+    user, channel = Channel(down, refused, refused), Channel(down)
+    reminders = _private(store, user, channel)
+    reminder = store.add(ALICE, CHANNEL_ID, MINUTE, "tea", private=True)
+    clock.now += MINUTE
+    await reminders.check()  # the direct message fails for a moment
+    await reminders.check()  # it is refused, and the channel fails for a moment: nobody was told yet
+    assert store.for_user(ALICE) == [reminder] and channel.sent == []
+    await reminders.check()
+    assert len(channel.sent) == 1 and store.for_user(ALICE)[0].dm_refusals == 1
+
+
+async def test_one_cancelled_while_it_is_refused_stays_cancelled(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    reminder = store.add(ALICE, CHANNEL_ID, MINUTE, "tea", private=True)
+    assert store.remove(reminder.id, ALICE)
+    store.refused(reminder.id, MINUTE)
+    assert store.for_user(ALICE) == []
+
+
+def test_the_list_hides_private_text(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    store.add(ALICE, CHANNEL_ID, MINUTE, "secret tea", private=True)
+    store.add(ALICE, CHANNEL_ID, 2 * MINUTE, "bus")
+    first, second = feature.list_text(store.for_user(ALICE)).splitlines()
+    assert first.startswith("`1` <t:") and first.endswith(": (private)") and second.endswith(": bus")
+
+
+def test_a_file_from_before_private_reminders_loads(path: Path, clock: Clock) -> None:
+    path.parent.mkdir()
+    old = {"id": 1, "user_id": ALICE, "channel_id": CHANNEL_ID, "due": "2026-01-02T03:05:05+00:00", "text": "tea"}
+    path.write_text(json.dumps({"next_id": 2, "reminders": [old]}), encoding="utf-8")
+    reminder, = _store(path, clock).for_user(ALICE)
+    assert (reminder.text, reminder.private, reminder.dm_refusals) == ("tea", False, 0)
+    assert core_reminders.read_pending(path) == [reminder]
+
+
+@pytest.mark.parametrize("dm_option", [True, False])
+async def test_the_private_option(tmp_path: Path, dm_option: bool) -> None:
+    bot = _bot()
+    config = AppConfig(paths=PathsSection(memory_dir=str(tmp_path)), reminders=RemindersSection(dm_option=dm_option))
+    feature.setup(bot, lambda: config)
+    remind: Any = bot.tree.get_command("remind").get_command("in")  # type: ignore[union-attr]
+    options = {p.name: p for p in remind.parameters}
+    assert list(options) == ["duration", "text"] + ["private"] * dm_option
+    if dm_option:
+        assert not options["private"].required and options["private"].description == "Send it as a direct message"
+        interaction = Interaction()
+        await remind.callback(interaction, "10m", "secret tea", True)
+        answer, = interaction.answers
+        assert "direct message" in answer and "secret" not in answer
+        saved, = core_reminders.read_pending(tmp_path / feature.STORE_NAME)
+        assert saved.private and saved.text == "secret tea"
+
+
 # ------------------------------------------------------------------ commands
 
 

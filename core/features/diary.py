@@ -95,6 +95,40 @@ def newest_that_fit(messages: list[Message], limit: int = TRANSCRIPT_MAX_CHARS) 
     return kept[::-1]
 
 
+def messages_of(history: Any, moment: datetime) -> list[Message]:
+    """Everything said on the local day of ``moment`` outside roleplays, oldest first.
+
+    Read inline, not in a thread: see ``CompanionService.history_list``.
+    """
+    day = moment.date()
+    found: list[Message] = []
+    for chat in history.list_chats():
+        if chat.updated_at.astimezone(moment.tzinfo).date() < day:
+            break  # most recently updated first: the rest is older still
+        if history.roleplay_scenario(chat.id) is not None:
+            continue
+        for entry in history.load_entries(chat.id):
+            at = parse_ts(entry["ts"])
+            text = " ".join(strip_cues(entry["content"]).split())
+            if at is None or not text:
+                continue
+            at = at.astimezone(moment.tzinfo)
+            if at.date() == day:
+                who = "Neuro" if entry["role"] == "assistant" else "User"
+                found.append(Message(at, chat.id, f"{at:%H:%M} [{chat.title}] {who}: {text}"))
+    found.sort(key=lambda message: message.at)  # stable: equal times keep the order of their chat
+    return found
+
+
+def read_entry(folder: Path, day: str) -> str | None:
+    """The text of a day's entry without its front matter; None if there is none."""
+    try:
+        raw = (folder / f"{day}.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    return _FRONT_MATTER.sub("", raw, count=1).strip()
+
+
 class Diary:
     def __init__(self, ctx: FeatureContext) -> None:
         self.ctx = ctx
@@ -128,11 +162,7 @@ class Diary:
     # ------------------------------------------------------------- entries
 
     def _read(self, day: str) -> str | None:
-        try:
-            raw = (self.dir / f"{day}.md").read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
-        return _FRONT_MATTER.sub("", raw, count=1).strip()
+        return read_entry(self.dir, day)
 
     async def _write_today(self) -> dict[str, Any]:
         now = self.ctx.clock()
@@ -140,7 +170,7 @@ class Diary:
         existing = self._read(day)
         if existing is not None:
             return {"day": day, "text": existing}
-        messages = newest_that_fit(self._messages_of(now))
+        messages = newest_that_fit(messages_of(self.ctx.history, now))
         if not messages:
             return {"error": "nothing_today"}
         transcript = "\n".join(message.line for message in messages)
@@ -157,30 +187,6 @@ class Diary:
             print(f"diary: no entry written ({type(exc).__name__})", file=sys.stderr)
             return {"error": type(exc).__name__}
         return {"day": day, "text": text}
-
-    def _messages_of(self, now: datetime) -> list[Message]:
-        """Everything said on the local day of ``now`` outside roleplays, oldest first.
-
-        Read inline, not in a thread: see ``CompanionService.history_list``.
-        """
-        history, today = self.ctx.history, now.date()
-        found: list[Message] = []
-        for chat in history.list_chats():
-            if chat.updated_at.astimezone(now.tzinfo).date() < today:
-                break  # most recently updated first: the rest is older still
-            if history.roleplay_scenario(chat.id) is not None:
-                continue
-            for entry in history.load_entries(chat.id):
-                at = parse_ts(entry["ts"])
-                text = " ".join(strip_cues(entry["content"]).split())
-                if at is None or not text:
-                    continue
-                at = at.astimezone(now.tzinfo)
-                if at.date() == today:
-                    who = "Neuro" if entry["role"] == "assistant" else "User"
-                    found.append(Message(at, chat.id, f"{at:%H:%M} [{chat.title}] {who}: {text}"))
-        found.sort(key=lambda message: message.at)  # stable: equal times keep the order of their chat
-        return found
 
     def _save(self, day: str, chat_ids: list[str], text: str) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)

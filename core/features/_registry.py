@@ -34,7 +34,7 @@ from aiohttp import web
 
 from core.config import AppConfig
 
-FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "consolidation", "guest_summary"]
+FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "consolidation", "guest_summary", "tts_say", "daily_brief"]
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 

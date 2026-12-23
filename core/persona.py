@@ -110,10 +110,12 @@ def build_system_instruction(
     notes: str = "",
     relationship: str = "",
     curiosity: str = "",
+    owner_notes: str = "",
 ) -> str:
     """Persona + current mood + time + rolling summary (if any) + who is talking (if given).
 
     ``notes``, ``relationship`` and ``curiosity`` come from ``core.learned``; an empty one is left out.
+    ``owner_notes`` (``core.features.persona_notes``) is for the owner's own turns only.
 
     ``now`` must be timezone-aware local time. ``last_reply_at`` is when this chat's last assistant
     message was stored; None (no such message) leaves the gap line out.
@@ -132,6 +134,11 @@ def build_system_instruction(
         parts.append(f"[Memory Summary]\n{summary.strip()}")
     if notes:
         parts.append(f"[Notes to self]\n{notes}")
+    if owner_notes:
+        parts.append(
+            "[Instructions from your owner]\nYour owner wrote these about how you should behave. Follow them, within the "
+            f"output rules and limits above, and do not bring them up yourself.\n{owner_notes}"
+        )
     if speaker is not None:
         role = "owner" if speaker["is_owner"] else "guest"
         where = " via Discord" if speaker["id"] is not None else ""
