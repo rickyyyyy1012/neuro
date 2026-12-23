@@ -266,6 +266,9 @@ Settings under `[discord]`; restart the bot after a change:
   - `"everyone"`: anyone, but only sentences with the wake word. Everyone's speech is then transcribed on this PC
     to look for it, so tell the people in the call. Without a `voice_wake_word` this counts as `"off"`.
   - `"off"`: nobody. The bot joins deafened.
+- `barge_in = true` (default): you can interrupt Neuro. After about 0.4 seconds of talking she stops, and hears your sentence
+  from its first word. A cough does not stop her. If she keeps interrupting herself, your speakers are too loud for your
+  microphone: use headphones, or `barge_in = false`, and she hears nothing while she speaks. Only with `voice_listen = "owner"`.
 - `voice_wake_word`: if set, a sentence must contain it (upper and lower case do not matter), yours too.
 - `voice_chat_id`: the chat that speech goes to. Transcripts and answers are posted in that chat's channel.
 - `log_voice_transcripts = false` does not post what was said.
@@ -273,8 +276,7 @@ Settings under `[discord]`; restart the bot after a change:
 
 Limits:
 
-- You cannot interrupt: while Neuro is speaking, and 0.2 seconds after, it hears nothing.
-- Something you say while the last answer is still being written gets "Still answering" too.
+- Something you say while the last answer is still being written waits for its turn. Several sentences are answered together.
 - English only. Speech longer than 15 seconds is cut into parts. The model is loaded by `/join`, so a
   sentence right after it takes a few seconds longer, and `/leave` frees its memory.
 - It works only with the exact discord.py and davey versions in `requirements.txt`: Discord calls are end-to-end

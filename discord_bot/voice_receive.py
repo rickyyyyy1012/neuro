@@ -36,7 +36,9 @@ PREROLL_FRAMES = 10  # 0.2 s kept from before the first loud frame: words start 
 SILENCE_S = 0.6  # this much quiet ends a sentence
 MIN_SPEECH_S = 0.3
 MAX_SPEECH_S = 15.0
-ECHO_TAIL_S = 0.2  # still deaf for this long after the bot stopped speaking
+ECHO_TAIL_S = 0.2  # what is heard this long after the bot stopped speaking may still be her
+BARGE_RMS = 300  # while the bot speaks a frame must be louder than SPEECH_RMS to count: it may be her echo
+BARGE_IN_S = 0.4  # this much of it interrupts her; less is a cough, and is dropped
 TICK_S = 0.1
 MAX_WAITING = 4  # sentences waiting for Whisper
 MAX_FILE_S = 300  # only the start of a longer file is transcribed: 10 MB of Opus can be hours
@@ -220,7 +222,8 @@ class VoiceReceiver:
     """Listens in the bot's call and reports what people say who may talk to Neuro.
 
     The Whisper model is in memory only while the bot is in a call and listening.
-    Half duplex: while the bot is speaking, and ``ECHO_TAIL_S`` after, everything it hears is dropped.
+    What someone says while the bot is speaking, or ``ECHO_TAIL_S`` after, interrupts her once there are ``BARGE_IN_S`` of loud
+    speech, and is then heard from its first word. Less than that is dropped, and so is everything without ``can_interrupt``.
     """
 
     def __init__(
@@ -239,6 +242,7 @@ class VoiceReceiver:
         self._client: Any | None = None
         self._people: dict[int, tuple[str, Segmenter]] = {}
         self._last_frame: dict[int, float] = {}
+        self._over_bot: dict[int, float] = {}  # who began to talk while the bot spoke -> seconds of loud speech so far
         self._deaf_until = 0.0
         self._sentences: asyncio.Queue[tuple[int, str, bytes]] = asyncio.Queue(MAX_WAITING)
         self._tasks: list[asyncio.Task[None]] = []
@@ -293,6 +297,7 @@ class VoiceReceiver:
         client, self._client, self._tasks = self._client, None, []
         self._people.clear()
         self._last_frame.clear()
+        self._over_bot.clear()
         self._sentences = asyncio.Queue(MAX_WAITING)
         if client is not None and client.is_listening():
             client.stop_listening()
@@ -309,12 +314,29 @@ class VoiceReceiver:
 
     def hear(self, user_id: int, name: str, pcm: bytes, gap_s: float = 0.0) -> None:
         """One 20 ms frame from the call."""
-        if self._client is None or self._bot_is_speaking():
+        if self._client is None:
+            return
+        speaking = self._bot_is_speaking()
+        if speaking and not self.config.can_interrupt:
             return
         _, segmenter = self._people.get(user_id) or (name, Segmenter())
         self._people[user_id] = (name, segmenter)
         self._last_frame[user_id] = self.clock()
-        self._queue(user_id, segmenter.feed(pcm, gap_s))
+        was_active = segmenter.active
+        sentence = segmenter.feed(pcm, gap_s)
+        if was_active and (sentence is not None or not segmenter.active or gap_s >= SILENCE_S):
+            self._ended(user_id, sentence)
+        if speaking and segmenter.active:
+            self._over_bot.setdefault(user_id, 0.0)
+        if user_id in self._over_bot and audioop.rms(pcm, 2) > BARGE_RMS:
+            self._over_bot[user_id] += len(pcm) / BYTES_PER_S
+            if speaking and self._over_bot[user_id] >= BARGE_IN_S:
+                self._interrupt()
+
+    def _interrupt(self) -> None:
+        log.info("interrupted while speaking")
+        self._client.stop_playing()  # not stop(): that would end the listening too
+        self._deaf_until = 0.0
 
     def tick(self) -> None:
         """Discord sends nothing while someone is silent, so a sentence can also end without another frame."""
@@ -322,10 +344,12 @@ class VoiceReceiver:
         now = self.clock()
         for user_id, (_, segmenter) in self._people.items():
             if segmenter.active and now - self._last_frame[user_id] >= SILENCE_S:
-                self._queue(user_id, segmenter.finish())
+                self._ended(user_id, segmenter.finish())
 
-    def _queue(self, user_id: int, sentence: bytes | None) -> None:
-        if sentence is None:
+    def _ended(self, user_id: int, sentence: bytes | None) -> None:
+        """Someone stopped talking. ``sentence`` is None if it was only a click."""
+        loud_s = self._over_bot.pop(user_id, BARGE_IN_S)
+        if sentence is None or loud_s < BARGE_IN_S:
             return
         try:
             self._sentences.put_nowait((user_id, self._people[user_id][0], sentence))

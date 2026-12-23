@@ -42,6 +42,7 @@ class DiscordConfig:
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
     voice_listen: str = "owner"  # one of LISTEN_MODES; see ``listen_mode`` for what it comes down to
     voice_wake_word: str = ""  # speech must contain this; required for "everyone"
+    barge_in: bool = True  # see ``can_interrupt``
     voice_chat_id: str = ""  # "" = active_chat_id
     log_voice_transcripts: bool = True
     whisper_model: str = "base.en"  # one of WHISPER_MODELS
@@ -82,6 +83,11 @@ class DiscordConfig:
     def hears(self, user_id: int) -> bool:
         """Whether this person's audio is looked at at all."""
         return self.listen_mode == "everyone" or (self.listen_mode == "owner" and user_id == self.owner_user_id)
+
+    @property
+    def can_interrupt(self) -> bool:
+        """Whether talking stops Neuro. Not with "everyone": people who talk to each other would cut her off all the time."""
+        return self.barge_in and self.listen_mode == "owner"
 
     def accepts_speech(self, user_id: int, text: str) -> bool:
         """Whether something said in the call is meant for Neuro."""
@@ -126,6 +132,7 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
         screen_trigger_phrases=shared.screen_trigger_phrases,
         voice_listen=shared.voice_listen,
         voice_wake_word=shared.voice_wake_word,
+        barge_in=shared.barge_in,
         voice_chat_id=shared.voice_chat_id,
         log_voice_transcripts=shared.log_voice_transcripts,
         whisper_model=shared.whisper_model,

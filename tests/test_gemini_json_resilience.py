@@ -1,5 +1,5 @@
 """generate_json resilience (mocked SDK, no network): lenient parsing, one retry on invalid
-JSON and on 5xx (same model), never on 429, and a response snippet in the final error."""
+JSON and on 5xx (the fallback, then the default), never on 429, and a response snippet in the final error."""
 
 from __future__ import annotations
 
@@ -127,18 +127,36 @@ async def test_429_never_retried(tmp_path: Path) -> None:
     assert client.models.generate_content.call_count == 1
 
 
-async def test_5xx_retries_once_same_model(tmp_path: Path) -> None:
+DEFAULT, FALLBACK = "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"
+
+
+async def test_5xx_goes_to_the_fallback_at_once(tmp_path: Path) -> None:
     provider, client, log = _provider(tmp_path, [_ServerError("503 UNAVAILABLE"), _text(json.dumps(GOOD))])
     assert await provider.generate_json("S", CONTENTS, None) == GOOD
-    assert _models(client) == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
-    assert [e["ok"] for e in _log(log)] == [False, True]
+    assert _models(client) == [DEFAULT, FALLBACK]
+    assert [(e["ok"], e["model"]) for e in _log(log)] == [(False, DEFAULT), (True, FALLBACK)]
 
 
-async def test_5xx_twice_raises(tmp_path: Path) -> None:
-    provider, client, _ = _provider(tmp_path, [_ServerError("503"), _ServerError("503")])
+async def test_5xx_from_both_models_tries_the_default_once_more(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr("providers.gemini.SERVER_ERROR_PAUSE_S", 0)
+    provider, client, _ = _provider(tmp_path, [_ServerError("503"), _ServerError("503"), _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == [DEFAULT, FALLBACK, DEFAULT]
+
+
+async def test_5xx_three_times_raises(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr("providers.gemini.SERVER_ERROR_PAUSE_S", 0)
+    provider, client, _ = _provider(tmp_path, [_ServerError("503")] * 3)
     with pytest.raises(GeminiError, match="request failed"):
         await provider.generate_json("S", CONTENTS, None)
-    assert client.models.generate_content.call_count == 2
+    assert client.models.generate_content.call_count == 3
+
+
+async def test_5xx_without_a_fallback_stays_on_the_default(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, [_ServerError("503"), _text(json.dumps(GOOD))])
+    provider._config.model.fallback = ""  # noqa: SLF001
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == [DEFAULT, DEFAULT]
 
 
 async def test_service_error_carries_snippet_detail() -> None:

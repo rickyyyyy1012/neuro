@@ -127,6 +127,7 @@ class DiscordSection:
     screen_trigger_phrases: list[str] = field(default_factory=lambda: list(DEFAULT_SCREEN_TRIGGER_PHRASES))
     voice_listen: str = "owner"  # whom the bot listens to in a call: owner | everyone | off
     voice_wake_word: str = ""  # speech must contain this; required for "everyone"
+    barge_in: bool = True  # the owner can interrupt Neuro in a call by talking
     voice_chat_id: str = ""  # chat for speech from a call; "" = active_chat_id
     log_voice_transcripts: bool = True  # post what was said in the call to the text channel
     whisper_model: str = "base.en"  # or "tiny.en", which needs less RAM and mishears more
@@ -507,6 +508,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             ],
             voice_listen=str(discord_raw.get("voice_listen", "owner")).strip().lower(),
             voice_wake_word=str(discord_raw.get("voice_wake_word", "")).strip(),
+            barge_in=bool(discord_raw.get("barge_in", True)),
             voice_chat_id=str(discord_raw.get("voice_chat_id", "")).strip(),
             log_voice_transcripts=bool(discord_raw.get("log_voice_transcripts", True)),
             whisper_model=str(discord_raw.get("whisper_model", "base.en")).strip().lower(),

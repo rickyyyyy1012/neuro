@@ -263,7 +263,7 @@ def test_voice_settings_are_loaded(tmp_path: Path) -> None:
 
     config = load("")
     assert (config.voice_listen, config.voice_wake_word, config.voice_chat_id) == ("owner", "", "Companion")
-    assert config.log_voice_transcripts
+    assert config.log_voice_transcripts and config.barge_in and not load("barge_in = false").barge_in
     config = load('voice_listen = "Everyone"\nvoice_wake_word = " neuro "\nvoice_chat_id = "Calls"\n'
                   "log_voice_transcripts = false")
     config.validate()
@@ -299,10 +299,10 @@ class Rig:
     async def _on_speech(self, *said: Any) -> None:
         self.speech.append(said)
 
-    def hear(self, seconds: float, user_id: int = OWNER_ID, name: str = "ricky") -> None:
+    def hear(self, seconds: float, user_id: int = OWNER_ID, name: str = "ricky", pcm: bytes = LOUD) -> None:
         for _ in range(round(seconds / FRAME_S)):
             self.now += FRAME_S
-            self.receiver.hear(user_id, name, LOUD)
+            self.receiver.hear(user_id, name, pcm)
 
     async def pause(self, seconds: float = 0.7) -> None:
         self.now += seconds
@@ -353,8 +353,58 @@ async def test_people_do_not_mix_and_the_wake_word_decides(rig: Any) -> None:
     assert r.speech == [(GUEST_ID, "Alice", "Neuro, are you there?")]
 
 
-async def test_what_it_hears_while_speaking_is_dropped(rig: Any) -> None:
+async def test_talking_interrupts_and_is_heard_from_the_first_word(rig: Any) -> None:
     r = rig()
+    r.client.playing = True
+    r.hear(0.3)
+    assert r.client.playing
+    r.hear(0.2)
+    assert not r.client.playing and r.client.listening
+    r.hear(1)
+    await r.pause()
+    assert len(r.transcribed) == 1 and _seconds(r.transcribed[0]) == pytest.approx(1.5, abs=0.05)
+    assert r.speech == [(OWNER_ID, "ricky", "hello there")]
+    r.client.playing = True  # the next answer can be interrupted too
+    r.hear(0.5)
+    assert not r.client.playing
+
+
+async def test_coughs_and_a_soft_echo_do_not_interrupt(rig: Any) -> None:
+    r = rig()
+    r.client.playing = True
+    for _ in range(4):  # together more than BARGE_IN_S
+        r.hear(0.3)
+        await r.pause()
+    r.hear(2, pcm=_tone(FRAME_S, 350))  # louder than SPEECH_RMS, softer than BARGE_RMS
+    await r.pause()
+    assert r.client.playing and r.transcribed == []
+    r.client.playing = False
+    await r.pause()
+    r.hear(0.5)
+    await r.pause()
+    assert len(r.transcribed) == 1  # nothing is left over
+
+
+async def test_a_sentence_that_goes_on_after_the_bot_is_heard_whole(rig: Any) -> None:
+    r = rig()
+    r.client.playing = True
+    r.hear(0.3)
+    r.client.playing = False  # finished by itself
+    r.hear(0.7)
+    await r.pause()
+    assert len(r.transcribed) == 1 and _seconds(r.transcribed[0]) == pytest.approx(1, abs=0.05)
+
+
+async def test_with_everyone_nobody_interrupts(rig: Any) -> None:
+    r = rig(voice_listen="everyone", voice_wake_word="neuro")
+    r.client.playing = True
+    r.hear(2)
+    await r.pause()
+    assert r.client.playing and r.transcribed == []
+
+
+async def test_without_barge_in_what_it_hears_while_speaking_is_dropped(rig: Any) -> None:
+    r = rig(barge_in=False)
     r.client.playing = True
     r.hear(2)
     r.client.playing = False

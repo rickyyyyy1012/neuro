@@ -14,6 +14,7 @@ from typing import Any
 import aiohttp
 import pytest
 
+from core import companion_service as service_module
 from core.companion_service import INPUT_SOURCES, CompanionService, client_kind, ready_line, routing
 from core.config import AppConfig, CompanionSection, PathsSection, ServiceSection, load_config, save_config
 from core.history import ChatHistory
@@ -101,8 +102,8 @@ async def test_chat_round_trip_and_tts() -> None:
         await server.stop()
 
 
-async def test_a_second_concurrent_chat_is_busy_for_its_sender_only() -> None:
-    server, base = await _start(brain=FakeBrain(delay_s=0.3))
+async def test_a_chat_from_another_client_waits_for_its_turn() -> None:
+    server, base = await _start(brain=FakeBrain(delay_s=0.1))
     q = {"token": server.token}
     try:
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as one, \
@@ -110,9 +111,89 @@ async def test_a_second_concurrent_chat_is_busy_for_its_sender_only() -> None:
             await one.send_json({"type": "chat", "text": "first"})
             await _until(lambda: server._busy.locked())  # noqa: SLF001
             await two.send_json({"type": "chat", "text": "second", "request_id": "r2"})
-            assert await two.receive_json(timeout=5) == {"type": "error", "error": "busy", "request_id": "r2"}
             for ws in (one, two):
                 assert (await ws.receive_json(timeout=5))["reply"] == "you said: first"
+                second = await ws.receive_json(timeout=5)
+                assert (second["reply"], second["request_id"]) == ("you said: second", "r2") and "merged" not in second
+    finally:
+        await server.stop()
+
+
+ALICE = {"id": "42", "name": "Alice", "is_owner": False}
+
+
+async def _while_busy(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], FakeBrain]:
+    """What the bot gets, apart from ``user_message``, if it sends these while a first message is answered."""
+    gate, brain = asyncio.Event(), FakeBrain()
+    answer = brain.companion_turn
+
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        await gate.wait()
+        return await answer(*args, **kwargs)
+
+    brain.companion_turn = held  # type: ignore[method-assign]
+    server, base = await _start(brain=brain)
+    try:
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "discord"}) as ws:
+            common = {"type": "chat", "chat_id": "c", "speaker": ALICE, "channel_id": 7}
+            for number, message in enumerate([{"text": "first"}, *messages]):
+                await ws.send_json({**common, "request_id": f"r{number}", **message})
+            await ws.send_json({"type": "nonsense"})  # answered at once, so everything before it has arrived
+            events: list[dict[str, Any]] = []
+            while not events or events[-1].get("error") != "unknown_type":
+                events.append(await ws.receive_json(timeout=5))
+            gate.set()
+            done = {"r0"}
+            while len(done) <= len(messages):
+                events.append(event := await ws.receive_json(timeout=5))
+                if event["type"] != "user_message":
+                    done |= {event["request_id"], *event.get("merged", ())}
+                done |= {e["request_id"] for e in events if e.get("error") == "busy"}
+        assert not server._waiting and not server._busy.locked()  # noqa: SLF001
+    finally:
+        await server.stop()
+    return [e for e in events if e["type"] != "user_message" and e.get("error") != "unknown_type"], brain
+
+
+async def test_messages_sent_meanwhile_become_one_turn() -> None:
+    events, brain = await _while_busy([{"text": "wait"}, {"text": "I mean"}, {"text": "tea"}])
+    assert [(e["reply"], e["request_id"], e.get("merged")) for e in events] == [
+        ("you said: first", "r0", None), ("you said: wait\nI mean\ntea", "r3", ["r1", "r2"])]
+    assert brain.speakers[-1] == ALICE and brain.channel_ids[-1] == 7
+
+
+@pytest.mark.parametrize("other", [
+    {"chat_id": "d"}, {"speaker": {**ALICE, "id": "43"}}, {"source": "discord-reaction"}, {"source": "discord-voice"},
+    {"reply_to": {"message_id": "1", "content": "x"}}, {"image_b64": "aGk="},
+])
+async def test_what_does_not_belong_together_gets_turns_of_its_own_in_order(other: dict[str, Any]) -> None:
+    events, _ = await _while_busy([{"text": "a"}, {"text": "b", **other}, {"text": "c"}])
+    assert [e["reply"].removeprefix("you said: ") for e in events] == ["first", "a", "b", "c"]
+
+
+async def test_too_many_waiting_and_a_watch_are_busy() -> None:
+    texts = [{"text": str(n), "chat_id": f"c{n}"} for n in range(service_module.MAX_WAITING_CHATS + 1)]
+    events, _ = await _while_busy([{"text": "look", "source": "watch"}, *texts])
+    assert [e["request_id"] for e in events if e.get("error") == "busy"] == ["r1", "r7"]
+    assert len([e for e in events if e["type"] == "reply"]) == service_module.MAX_WAITING_CHATS + 1
+
+
+async def test_an_error_names_all_the_messages_it_is_about() -> None:
+    async def fails(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError
+
+    brain = FakeBrain(delay_s=0.1)
+    server, base = await _start(brain=brain)
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            for number in range(3):
+                await ws.send_json({"type": "chat", "text": "x", "request_id": f"r{number}"})
+            await _until(lambda: len(server._waiting) == 2)  # noqa: SLF001
+            brain.companion_turn = fails  # type: ignore[method-assign]
+            assert (await ws.receive_json(timeout=5))["type"] == "reply"
+            error = await ws.receive_json(timeout=5)
+            assert (error["error"], error["request_id"], error["merged"]) == ("RuntimeError", "r2", ["r1"])
     finally:
         await server.stop()
 

@@ -19,7 +19,9 @@ use this to orient, then read only files relevant to the next phase.
 - Phase 22b (polish of that page) is on master, see "Phases".
 - Phase 23 (batch 6: voice notes, `/say`, daily brief, `/mood`, `/note`, private reminders, brain page v2, tools) is on master, see
   "Phases". **Restart the service and the bot together.** Not tried in Discord yet.
-- Tests: 1091 Python and 15 Node (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
+- Phase 24 (Gemini fallback on 5xx, waiting messages, interrupting her in a call) is on master,
+  see "Phases". Restart the service and the bot together. The user is the only one who talks to Neuro now (2026-12-23).
+- Tests: 1107 Python and 15 Node (2026-12-23); one needs fastembed, so it is skipped on Python 3.15. One of them runs the page's `test_logic.mjs`, if Node is installed. `git status` always shows ` M config.toml` and
   `?? .agents/`: both are expected, see "Working rules".
 
 - Phase 21 (slash commands in the history) is on master, see "Phases". Restart the service and the bot together.
@@ -36,7 +38,8 @@ Discord bot   (discord_bot/)     --client=discord---+      brain -> Gemini, hist
 ```
 - The service is the only writer of history and memory while the terminal is attached. Without it, the terminal
   runs by itself. The terminal looks for the service once, at startup: if the service starts later (or restarts), restart the terminal.
-- One turn at a time for everyone (`CompanionService._busy`); a second one gets the error `busy`.
+- One turn at a time for everyone (`CompanionService._busy`). Up to 5 messages wait; those of one person and chat are merged into one
+  turn. Beyond that, and for `watch`, the error is `busy`.
 - Voice exists in Discord calls only: the bot listens (faster-whisper in its own venv) and plays Fish TTS.
 
 | `input_source` | Comes from | `display` | Spoken in the call (`speak`) |
@@ -92,9 +95,8 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 ### Known issues
 - **Gemini 5xx errors** (`ServerError` in `logs/requests.jsonl`): 30 of 147 calls on 2026-12-22. After 25 of the 30
   the next call worked (usually the built-in retry), but it costs time: half of the successful calls took over 2.3 s,
-  a tenth over 8.7 s. The retry in `generate_json` uses the same model; `[model] fallback` is only used after a
-  network error.
-- Something said in the call while an answer is still being made also gets `busy` ("Still answering").
+  a tenth over 8.7 s. Since Phase 24 a 5xx goes to `[model] fallback` at once, then back to the default once more. Not in
+  `stream_chat` (the terminal without a service).
 - `logs/discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening went
   on; the cause was not looked into.
 - History does not store who spoke (only `as` for a roleplay character), and a channel's last 12 messages go into the prompt whoever is talking. So a guest
@@ -104,8 +106,6 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
 - If `neuro_tray.pyw` is killed (Task Manager), its service and bot keep running, and the next tray does not stop them.
 
 ### Candidates for a next phase (ideas only, nothing decided)
-- Interrupting Neuro in a call (barge-in), and queueing speech instead of answering `busy`.
-- Using the fallback model when Gemini returns 5xx.
 - Posting terminal messages through a webhook, so that they look like the user's own (see the TODO in PLAN.md).
 - Letting the terminal join a service that starts after it.
 - A screenshot for the proactive screen check-in, taken by the bot (`[idle] screen_checkin` asks in text only now).
@@ -352,6 +352,13 @@ Tests run in 3.15 and must fake whatever only a venv has (voice_recv, davey, mss
     the code would post the text in the channel.
   - **/note** is public in its channel and in the chat history. There is no `/note remove`: edit `memory/persona_notes.md`.
   - **Brain page:** forgetting hides the fact only. The messages it came from can still be recalled. Undo lasts 12 seconds; no unpin.
+- Phase 24 — RELIABILITY + BARGE-IN — DONE (tests; not tried in a real call):
+  - **5xx:** default -> `[model] fallback` -> 1 s -> default. Thought signatures of one model are accepted by the other, so this also
+    works between tool rounds (checked live, both ways).
+  - **Waiting messages:** `_handle_chat` / `_take`. A merged turn has the `request_id` of the last message, and `merged` with the others,
+    so that the bot can end their typing.
+  - **Barge-in** (`[discord] barge_in`): `VoiceReceiver.hear`. `BARGE_IN_S` = 0.4 s of frames above `BARGE_RMS` stop the playback. These numbers
+    are guesses until someone tried them in a call. The history keeps the whole answer, also if she was cut off.
 - ONE-CLICK LAUNCHER — DONE (merged): `neuro.cmd` -> `launcher.py` = terminal chat + service + bot.
   - The two background processes share the launcher's console and are stopped with Ctrl+Break, which
     `core/process_control.py` turns into a clean Ctrl+C. Closing the window reaches them the same way.
@@ -406,7 +413,7 @@ HIGH), or leave thinking at MINIMAL.
 - Phase 9: the upgrade of the real `vectors.db` (checked on a copy: 78 entries, 12 of them facts, all kept), `/watch`, and the
   tray with the real service and bot (checked with stand-ins).
 - The voice screenshot trigger (8b), `/vmute`, `/vcstatus`, `/leave`, `/import`.
-- A new reply cutting off the last one in a call.
+- A new reply cutting off the last one in a call, and Phase 24's interrupting.
 - Emoji being left out of speech (by ear).
 
 Confirmed since they were first listed: the real Fish voice and proactive messages (both in the logs), and Phase 8a

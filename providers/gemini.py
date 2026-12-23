@@ -21,7 +21,8 @@ KEYRING_USERNAME = "api_key"
 ENV_API_KEY = "GEMINI_API_KEY"
 MAX_NETWORK_RETRIES = 1
 MAX_INVALID_JSON_RETRIES = 1  # same request, same model
-MAX_SERVER_ERROR_RETRIES = 1  # 5xx, same model; 429 is never retried
+MAX_SERVER_ERROR_RETRIES = 2  # 5xx: first on [model] fallback, then once more on the default; 429 is never retried
+SERVER_ERROR_PAUSE_S = 1.0  # before the second of them
 SNIPPET_CHARS = 120
 
 _STREAM_END = object()
@@ -378,8 +379,9 @@ class GeminiProvider(LLMProvider):
 
         ``contents`` is Gemini-format (``{"role": "user"|"model", "parts": [...]}``).
         429 is never retried; a transient network error is retried once, on
-        ``[model] fallback`` when configured. A 5xx and an unparseable response (truncated
-        JSON, plain text) are each retried once with the same request and model. The text is
+        ``[model] fallback`` when configured. A 5xx means that a model is overloaded, so it goes to the fallback
+        at once, and if that fails too, back to the default after a second. An unparseable response (truncated
+        JSON, plain text) is retried once with the same request and model. The text is
         parsed leniently (```json fences, prose around the object). The final invalid-JSON error
         carries a short snippet of the response. Every attempt outcome is logged with ``source``.
         ``max_output_tokens`` replaces ``[companion] max_output_tokens``, which is meant for a chat reply.
@@ -521,6 +523,11 @@ class GeminiProvider(LLMProvider):
                 if _is_server_error(exc) and server_retries < MAX_SERVER_ERROR_RETRIES:
                     server_retries += 1
                     _log(False, f"{_short_error(exc)} (retrying)")
+                    if server_retries == 1:
+                        model = self._config.model.fallback or model
+                    else:
+                        model = self._config.model.default
+                        await asyncio.sleep(SERVER_ERROR_PAUSE_S)
                     continue
                 _log(False, _short_error(exc))
                 raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc
