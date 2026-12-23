@@ -177,6 +177,9 @@ class Tray:
 
     def open_brain(self) -> None:
         """The memory dashboard, in the browser. Its token changes with every start of the service."""
+        if not self.config.brain_ui.enabled:
+            self.problem("The dashboard is off: set enabled = true under [brain_ui] in config.toml.")
+            return
         info = read_service_file(service_file(self.config), self.config.service.host) if self.service_is_up() else None
         if info is None:
             self.problem("The companion service is not running.")

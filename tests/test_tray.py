@@ -217,6 +217,9 @@ def test_open_brain(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     world.answers = {HEALTH: {"ok": True}}
     tray.open_brain()
     assert opened == ["http://127.0.0.1:8765/brain?token=secret"] and len(icon.notes) == 1
+    tray.config.brain_ui.enabled = False
+    tray.open_brain()
+    assert len(opened) == 1 and "[brain_ui]" in icon.notes[1]
 
 
 def test_status(world: World, tmp_path: Path) -> None:
