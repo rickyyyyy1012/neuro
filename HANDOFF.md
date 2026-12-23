@@ -72,7 +72,11 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - The history does not show tool calls, so the model once set a reminder twice. `ToolBox.already_done` now lists the last calls in the prompt.
 - `persona.with_tools` swaps the "Reply with JSON only" line: with the original, the model said "Got it" without calling the tool. Check
   live again after changing `TOOLS_PROMPT`.
-- **Errors:** 429 is never retried. A 5xx goes to `[model] fallback` at once, then after 1 s back to the default. Invalid JSON is tried once more.
+- **Errors:** 429 is never retried. A 5xx goes to the other model at once, then after 1 s back to the first. Invalid JSON is tried once more.
+- **Daily limit:** Google gives each model its own 500 a day, and also counts requests that end in a 5xx, but not a 429 (compared with AI Studio
+  on 2026-12-23: 427 and 33 here, 424 and 34 there). `DailyUsage` counts the same way from `requests.jsonl`. At `[quota] switch_model_at` (450)
+  requests of the default, `model_now` in `core/quota.py` picks the fallback until midnight in Los Angeles; the last 50 are left for its
+  5xx. If both are past it, the one used less answers. `reserve_for_user` is of both limits together, so unprompted turns stop at 900.
 - **`thinking_level`:** thinking tokens count against `[companion] max_output_tokens` (now 1024, with `MINIMAL`). Raise both together, or the
   JSON is cut off and about half of the turns fail with `invalid_json`.
 - Fish Audio: the model (`s3-pro-free`) is an HTTP header, not a body field. A 429 is retried once after 1.5 s. The audio is passed on while it

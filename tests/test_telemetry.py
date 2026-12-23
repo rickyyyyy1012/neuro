@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from core.telemetry import log_request, today_ok_count
+from core.telemetry import log_request, requests_today
 
 
 def test_log_request_writes_valid_jsonl_and_creates_dir(tmp_path: Path) -> None:
@@ -50,7 +50,7 @@ def test_log_request_writes_valid_jsonl_and_creates_dir(tmp_path: Path) -> None:
     assert entry["error"] is None
 
 
-def test_today_ok_count_filters_failed_and_prior_days(tmp_path: Path) -> None:
+def test_requests_today_filters_refused_and_prior_days(tmp_path: Path) -> None:
     log_path = tmp_path / "requests.jsonl"
     now = datetime(2026, 12, 19, 15, 0, 0, tzinfo=timezone.utc)
     yesterday = now - timedelta(days=1)
@@ -97,7 +97,7 @@ def test_today_ok_count_filters_failed_and_prior_days(tmp_path: Path) -> None:
         ts=now + timedelta(hours=1),
     )
 
-    assert today_ok_count(path=log_path, today_utc=now) == 2
+    assert requests_today(path=log_path, now=now) == 2
 
 
 def test_log_request_never_raises_on_io_error(tmp_path: Path, capsys) -> None:
@@ -116,7 +116,7 @@ def test_log_request_never_raises_on_io_error(tmp_path: Path, capsys) -> None:
     assert "telemetry warning" in captured.err
 
 
-def test_today_ok_count_resets_at_pacific_midnight_not_utc(tmp_path: Path) -> None:
+def test_requests_today_resets_at_pacific_midnight_not_utc(tmp_path: Path) -> None:
     from zoneinfo import ZoneInfo
 
     pt = ZoneInfo("America/Los_Angeles")
@@ -132,15 +132,15 @@ def test_today_ok_count_resets_at_pacific_midnight_not_utc(tmp_path: Path) -> No
     ok_at(datetime(2026, 12, 20, 0, 1, tzinfo=pt))    # today PT (08:01 UTC)               -> included
     ok_at(datetime(2026, 12, 20, 9, 30, tzinfo=pt))   # today PT                           -> included
 
-    assert today_ok_count(path=log_path, now=now) == 2
+    assert requests_today(path=log_path, now=now) == 2
 
     # Late evening PT: UTC has already rolled over to Dec 21, but the quota day has not.
     late = datetime(2026, 12, 20, 23, 0, tzinfo=pt)  # = Dec 21 07:00 UTC
     assert late.astimezone(timezone.utc).date().day == 21
-    assert today_ok_count(path=log_path, now=late) == 2
+    assert requests_today(path=log_path, now=late) == 2
 
     # Just after PT midnight everything from Dec 20 PT is excluded.
-    assert today_ok_count(path=log_path, now=datetime(2026, 12, 21, 0, 0, 30, tzinfo=pt)) == 0
+    assert requests_today(path=log_path, now=datetime(2026, 12, 21, 0, 0, 30, tzinfo=pt)) == 0
 
 
 def test_searches_do_not_use_up_the_gemini_quota(tmp_path: Path) -> None:
@@ -149,4 +149,4 @@ def test_searches_do_not_use_up_the_gemini_quota(tmp_path: Path) -> None:
     path = tmp_path / "requests.jsonl"
     for provider in ("langsearch", "gemini", "langsearch"):
         log_request(provider=provider, model="m", est_input_tokens=1, latency_ms=1, ok=True, path=path, source="search")
-    assert today_ok_count(path) == 1 and count_by_source(path=path) == {"search": 1}
+    assert requests_today(path) == 1 and count_by_source(path=path) == {"search": 1}

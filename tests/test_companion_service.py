@@ -263,9 +263,17 @@ async def test_default_status_reads_telemetry_and_mood(tmp_path: Path) -> None:
         json.dumps({"energy": 0.9, "mischief": 0.1, "updated_at": "2026-12-20T00:00:00+00:00"})
     )
     cfg = AppConfig(paths=PathsSection(memory_dir=str(tmp_path), requests_log=str(log)))
+    cfg.model.default = "m"
     status = CompanionService(cfg, FakeBrain(), FakeTTS())._default_status()  # noqa: SLF001
     assert (status["ok_count"], status["daily_limit"], status["remaining"]) == (1, 500, 499)
     assert status["mood"]["energy"] == 0.9
+
+    cfg.model.fallback = "f"
+    with log.open("a", encoding="utf-8") as f:
+        f.write(log.read_text(encoding="utf-8") * 449)
+    status = CompanionService(cfg, FakeBrain(), FakeTTS())._default_status()  # noqa: SLF001
+    assert (status["requests"], status["model_limit"], status["model"]) == ({"m": 450, "f": 0}, 500, "f")
+    assert (status["ok_count"], status["daily_limit"], status["remaining"]) == (450, 1000, 550)
 
 
 # ------------------------------------------------------------------ history

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, timezone
 import json
+import os
 from pathlib import Path
 import sys
+import threading
 from zoneinfo import ZoneInfo
 
 DEFAULT_REQUESTS_LOG = Path("logs/requests.jsonl")
@@ -58,14 +61,18 @@ OTHER_PROVIDERS = frozenset({"langsearch"})  # in the same log, but they do not 
 
 
 def _counts(entry: dict) -> bool:
-    """Whether an entry is a request that Gemini counts."""
-    return entry.get("ok") is True and entry.get("provider") not in OTHER_PROVIDERS
+    """Whether an entry uses up Gemini's daily limit, by the numbers of AI Studio on 2026-12-23.
+
+    A request that failed with a 5xx does, one that was refused with a 429 does not.
+    """
+    refused = str(entry.get("error") or "").startswith("rate_limited")
+    return not refused and entry.get("provider") not in OTHER_PROVIDERS
 
 
 # Gemini free-tier daily quotas reset at midnight Pacific Time, not UTC.
 # Notes: Google exposes no public endpoint for querying remaining quota, so this
 # local count is an estimate; an HTTP 429 (RESOURCE_EXHAUSTED) is the only
-# authoritative signal. Quota is tracked per Google Cloud project, not per API
+# authoritative signal. Quota is tracked per model and per Google Cloud project, not per API
 # key, so other keys/apps in the same project consume the same budget.
 # On Windows, ZoneInfo needs the `tzdata` package (IANA data is not bundled).
 QUOTA_TIMEZONE = ZoneInfo("America/Los_Angeles")
@@ -108,7 +115,7 @@ def count_by_source(
     path: Path | str = DEFAULT_REQUESTS_LOG,
     now: datetime | None = None,
 ) -> dict[str, int]:
-    """Count ok=True Gemini entries per ``source`` for one quota day (Pacific calendar date).
+    """Count Gemini's entries per ``source`` for one quota day (Pacific calendar date).
 
     ``day`` defaults to the current quota day (from ``now`` or the wall clock).
     Entries written before ``source`` existed count as ``"chat"``.
@@ -130,46 +137,50 @@ def count_by_source(
     return counts
 
 
-def today_ok_count(
-    path: Path | str = DEFAULT_REQUESTS_LOG,
-    today_utc: datetime | None = None,
-    *,
-    now: datetime | None = None,
-) -> int:
-    """Return the count of ok=True Gemini entries since the most recent midnight Pacific Time.
+class DailyUsage:
+    """How many requests each Gemini model had today (since midnight Pacific Time), as Google counts them.
 
-    ``now`` (or the legacy alias ``today_utc``) pins the current instant for tests.
+    It goes on reading the log where it stopped, so it can be asked before every request. Safe to use from several threads.
     """
-    log_path = Path(path)
-    if not log_path.exists():
-        return 0
 
-    current = now or today_utc or datetime.now(timezone.utc)
-    target_day = quota_day(current)
-    count = 0
-    try:
-        with log_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not _counts(entry):
-                    continue
-                raw_ts = entry.get("ts")
-                if not isinstance(raw_ts, str):
-                    continue
-                try:
-                    entry_dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
-                except ValueError:
-                    continue
-                if quota_day(entry_dt) == target_day:
-                    count += 1
-    except Exception as exc:  # noqa: BLE001
-        print(f"telemetry warning: failed to read request log: {exc}", file=sys.stderr)
-        return 0
+    def __init__(self, path: Path | str = DEFAULT_REQUESTS_LOG) -> None:
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        self._forget()
 
-    return count
+    def _forget(self) -> None:
+        self._read = 0  # bytes
+        self._counts: Counter[tuple[date, str]] = Counter()
+
+    def today(self, now: datetime | None = None) -> Counter[str]:
+        """Model -> requests. A log that cannot be read now is no error: then it is what was known before."""
+        day = quota_day(now or datetime.now(timezone.utc))
+        with self._lock:
+            try:
+                self._read_on()
+            except FileNotFoundError:
+                self._forget()
+            except OSError as exc:
+                print(f"telemetry warning: failed to read request log: {exc}", file=sys.stderr)
+            return Counter({model: count for (on, model), count in self._counts.items() if on == day})
+
+    def _read_on(self) -> None:
+        with self.path.open("rb") as f:
+            if f.seek(0, os.SEEK_END) < self._read:  # another file
+                self._forget()
+            f.seek(self._read)
+            new = f.read()
+        new = new[: new.rfind(b"\n") + 1]  # the last line may still be being written
+        self._read += len(new)
+        for line in new.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and _counts(entry) and (day := _entry_day(entry)) is not None:
+                self._counts[day, str(entry.get("model") or "")] += 1
+
+
+def requests_today(path: Path | str = DEFAULT_REQUESTS_LOG, *, now: datetime | None = None) -> int:
+    """All of today's Gemini requests, whatever the model."""
+    return DailyUsage(path).today(now).total()

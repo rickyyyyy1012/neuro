@@ -348,7 +348,9 @@ Neuro remembers them: a command and its answer are written into the channel's ch
 - `/say <text>` posts the text in Neuro's voice as an MP3 file (owner only), up to `[tts_say] max_chars` characters (800).
   Emoji are left out of the speech. It uses Fish Audio, not Gemini, and works without a voice call.
 - `/screenshot [text]` shows Neuro your screen (owner only, see Screenshots).
-- `/status` shows requests today, the model and the mood.
+- `/status` shows today's requests of each model, the model that answers now, and the mood. Google allows 500 a day for each model
+  (`[quota] daily_limit`), so after 450 requests (`switch_model_at`) the fallback model answers until the limits start again at midnight
+  in Los Angeles. `switch_model_at = 0` turns that off. Restart the service after a change.
 - `/watch on` (owner only) shows Neuro your screen every 600 seconds, at most 6 times an hour, and it comments in that
   channel. The first capture comes after one interval. `/watch off` stops it and `/watch status` says whether it runs.
   It is off after a restart of the bot. Change `interval_s` and `max_per_hour` under `[watch]` in `config.toml`.

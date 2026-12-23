@@ -66,7 +66,7 @@ class Rig:
 @pytest.fixture
 async def rig(tmp_path: Path):  # type: ignore[no-untyped-def]
     rig = Rig(tmp_path)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         yield rig
     await rig.server.stop()
 

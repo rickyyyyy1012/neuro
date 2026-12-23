@@ -3,6 +3,7 @@ JSON and on 5xx (the fallback, then the default), never on 429, and a response s
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -157,6 +158,50 @@ async def test_5xx_without_a_fallback_stays_on_the_default(tmp_path: Path) -> No
     provider._config.model.fallback = ""  # noqa: SLF001
     assert await provider.generate_json("S", CONTENTS, None) == GOOD
     assert _models(client) == [DEFAULT, DEFAULT]
+
+
+# ------------------------------------------------------------ near the daily limit
+
+
+def _use(log: Path, model: str, times: int) -> None:
+    entry = {"ts": datetime.now(timezone.utc).isoformat(), "provider": "gemini", "model": model, "ok": True}
+    with log.open("a", encoding="utf-8") as f:
+        f.write((json.dumps(entry) + "\n") * times)
+
+
+async def test_the_fallback_answers_once_the_default_is_near_its_limit(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, lambda **_kw: _text(json.dumps(GOOD)))
+    _use(log, DEFAULT, 448)
+    for _ in range(4):  # its own requests count too
+        assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == [DEFAULT, DEFAULT, FALLBACK, FALLBACK]
+    await provider.generate_text("S", CONTENTS, source="diary")
+    assert _models(client)[-1] == FALLBACK
+
+
+async def test_after_the_switch_a_5xx_goes_to_the_default(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr("providers.gemini.SERVER_ERROR_PAUSE_S", 0)
+    provider, client, log = _provider(tmp_path, [_ServerError("503"), _ServerError("503"), _text(json.dumps(GOOD))])
+    _use(log, DEFAULT, 450)
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == [FALLBACK, DEFAULT, FALLBACK]
+
+
+async def test_no_switch_if_it_is_turned_off(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, [_text(json.dumps(GOOD))])
+    provider._config.quota.switch_model_at = 0  # noqa: SLF001
+    _use(log, DEFAULT, 499)
+    await provider.generate_json("S", CONTENTS, None)
+    assert _models(client) == [DEFAULT]
+
+
+async def test_the_streamed_reply_switches_too(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, [])
+    client.models.generate_content_stream.return_value = [SimpleNamespace(text="hi")]
+    _use(log, DEFAULT, 450)
+    assert [chunk async for chunk in provider.stream_chat([{"role": "user", "content": "hey"}], "S")] == ["hi"]
+    assert client.models.generate_content_stream.call_args.kwargs["model"] == FALLBACK
+    assert _log(log)[-1]["model"] == FALLBACK
 
 
 async def test_service_error_carries_snippet_detail() -> None:

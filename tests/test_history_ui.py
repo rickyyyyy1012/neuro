@@ -60,7 +60,7 @@ def test_human_time_formats() -> None:
 async def test_startup_resumes_latest_chat_and_records_turns(tmp_path: Path) -> None:
     history, old, new = _seed_history(tmp_path / "history")
     app = _app(history)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             assert app.chat_id == new
@@ -80,7 +80,7 @@ async def test_startup_resumes_latest_chat_and_records_turns(tmp_path: Path) -> 
 async def test_startup_creates_chat_when_history_empty(tmp_path: Path) -> None:
     history = ChatHistory(tmp_path / "history")
     app = _app(history)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             assert app.chat_id is not None
@@ -96,7 +96,7 @@ async def test_startup_creates_chat_when_history_empty(tmp_path: Path) -> None:
 async def test_f4_lists_newest_first_enter_opens_and_esc_cancels(tmp_path: Path) -> None:
     history, old, new = _seed_history(tmp_path / "history")
     app = _app(history)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press("f4")
             await pilot.pause()
@@ -127,7 +127,7 @@ async def test_f4_lists_newest_first_enter_opens_and_esc_cancels(tmp_path: Path)
 async def test_enter_refused_while_streaming(tmp_path: Path) -> None:
     history, old, new = _seed_history(tmp_path / "history")
     app = _app(history, delay=0.5)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press(*"slow one", "enter")
             await pilot.pause(0.05)
@@ -148,7 +148,7 @@ async def test_enter_refused_while_streaming(tmp_path: Path) -> None:
 async def test_ctrl_n_and_popup_n_create_new_chat(tmp_path: Path) -> None:
     history, old, new = _seed_history(tmp_path / "history")
     app = _app(history)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             await pilot.press("ctrl+n")
@@ -176,7 +176,7 @@ async def test_ctrl_n_and_popup_n_create_new_chat(tmp_path: Path) -> None:
 async def test_rename_and_delete_inline(tmp_path: Path) -> None:
     history, old, new = _seed_history(tmp_path / "history")
     app = _app(history)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press("f4")
             await pilot.pause()
@@ -240,7 +240,7 @@ async def test_switching_chats_scopes_memory_recent_buffer(tmp_path: Path) -> No
         ]
 
     try:
-        with patch("ui.chat.today_ok_count", return_value=0):
+        with patch("ui.chat.requests_today", return_value=0):
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
                 assert recent_contents() == ["Newer question about python", "Newer answer"]
@@ -277,7 +277,7 @@ async def test_legacy_recent_buffer_migrated_on_first_start(tmp_path: Path) -> N
     history = ChatHistory(tmp_path / "history")
     app = _app(history, memory=store)
     try:
-        with patch("ui.chat.today_ok_count", return_value=0):
+        with patch("ui.chat.requests_today", return_value=0):
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
                 chats = history.list_chats()
@@ -292,7 +292,7 @@ async def test_selected_row_highlight_is_visible(tmp_path: Path) -> None:
     """Regression: modal fade-in must not leave the highlighted row blended to invisibility."""
     history, old, new = _seed_history(tmp_path / "history")
     app = _app(history)
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press("f4")
             await pilot.pause(0.4)
@@ -344,7 +344,7 @@ async def test_ctrl_l_starts_a_new_chat_like_ctrl_n(tmp_path: Path) -> None:
     store = _store(tmp_path)
     app = _app(history, memory=store)
     try:
-        with patch("ui.chat.today_ok_count", return_value=0):
+        with patch("ui.chat.requests_today", return_value=0):
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
                 assert app.chat_id == new
@@ -378,7 +378,7 @@ async def test_failed_reply_leaves_history_live_list_and_memory_consistent(tmp_p
     before_history = history.load_messages(new)
     app = ChatApp(provider=RaisingProvider(), system_prompt="Be brief.", memory=store, history=history)
     try:
-        with patch("ui.chat.today_ok_count", return_value=0):
+        with patch("ui.chat.requests_today", return_value=0):
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
                 before_live = list(app.messages)
@@ -408,7 +408,7 @@ async def test_continuing_old_chat_sends_that_chats_recent_turns(tmp_path: Path)
     provider = RecordingProvider(chunks=["ok"], chunk_delay_seconds=0.0)
     app = ChatApp(provider=provider, system_prompt="Be brief.", memory=store, history=history)
     try:
-        with patch("ui.chat.today_ok_count", return_value=0):
+        with patch("ui.chat.requests_today", return_value=0):
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
                 await pilot.press("f4")
@@ -452,7 +452,7 @@ async def test_restart_resumes_saved_chat_and_rebuilds_recent_buffer(tmp_path: P
         provider=provider, system_prompt="Be brief.", memory=store, history=ChatHistory(tmp_path / "history")
     )
     try:
-        with patch("ui.chat.today_ok_count", return_value=0):
+        with patch("ui.chat.requests_today", return_value=0):
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
                 assert app.chat_id == old

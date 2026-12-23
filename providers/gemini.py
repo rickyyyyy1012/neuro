@@ -13,7 +13,8 @@ from typing import Any, NamedTuple
 
 from core.config import AppConfig
 from core.keys import stored_secret
-from core.telemetry import DEFAULT_REQUESTS_LOG, log_request
+from core.quota import model_now
+from core.telemetry import DEFAULT_REQUESTS_LOG, DailyUsage, log_request
 from providers.base import LLMProvider, Message
 
 KEYRING_SERVICE = "neuro-chat"
@@ -21,7 +22,7 @@ KEYRING_USERNAME = "api_key"
 ENV_API_KEY = "GEMINI_API_KEY"
 MAX_NETWORK_RETRIES = 1
 MAX_INVALID_JSON_RETRIES = 1  # same request, same model
-MAX_SERVER_ERROR_RETRIES = 2  # 5xx: first on [model] fallback, then once more on the default; 429 is never retried
+MAX_SERVER_ERROR_RETRIES = 2  # 5xx: first on the other model, then once more on the first one; 429 is never retried
 SERVER_ERROR_PAUSE_S = 1.0  # before the second of them
 SNIPPET_CHARS = 120
 
@@ -232,6 +233,13 @@ class GeminiProvider(LLMProvider):
             config.paths.requests_log or DEFAULT_REQUESTS_LOG
         )
         self._client = client
+        self._usage = DailyUsage(self._log_path)
+
+    async def _models(self) -> tuple[str, str]:
+        """The model for the next request, and the one to try when that fails. They swap near the daily limit of the default."""
+        default, fallback = self._config.model.default, self._config.model.fallback or self._config.model.default
+        model = model_now(self._config, await asyncio.to_thread(self._usage.today))
+        return model, default if model != default else fallback
 
     def update_config(self, config: AppConfig) -> None:
         """Hot-reload runtime configuration (model, fallback, thinking_level, budget)."""
@@ -271,7 +279,7 @@ class GeminiProvider(LLMProvider):
 
         client = self._get_client()
         gen_config = self._build_generate_config(system)
-        model = self._config.model.default
+        model, _ = await self._models()
         start = time.perf_counter()
         attempt = 0
 
@@ -378,9 +386,10 @@ class GeminiProvider(LLMProvider):
         """One non-streaming structured-output call; returns the parsed JSON object.
 
         ``contents`` is Gemini-format (``{"role": "user"|"model", "parts": [...]}``).
-        429 is never retried; a transient network error is retried once, on
-        ``[model] fallback`` when configured. A 5xx means that a model is overloaded, so it goes to the fallback
-        at once, and if that fails too, back to the default after a second. An unparseable response (truncated
+        The model is ``[model] default``, or near its daily limit the fallback (``core.quota.model_now``).
+        429 is never retried; a transient network error is retried once, on the other of the two
+        models. A 5xx means that a model is overloaded, so it goes to the other one
+        at once, and if that fails too, back to the first after a second. An unparseable response (truncated
         JSON, plain text) is retried once with the same request and model. The text is
         parsed leniently (```json fences, prose around the object). The final invalid-JSON error
         carries a short snippet of the response. Every attempt outcome is logged with ``source``.
@@ -485,7 +494,8 @@ class GeminiProvider(LLMProvider):
 
         client = self._get_client()
         gen_config = build_config()
-        model = self._config.model.default
+        first, other = await self._models()
+        model = first
         start = time.perf_counter()
         attempt = 0
         server_retries = 0
@@ -518,15 +528,15 @@ class GeminiProvider(LLMProvider):
                     raise GeminiRateLimitError("Gemini API rate limit exceeded (429).") from exc
                 if _is_transient_network_error(exc) and attempt < MAX_NETWORK_RETRIES:
                     attempt += 1
-                    model = self._config.model.fallback or model
+                    model = other
                     continue
                 if _is_server_error(exc) and server_retries < MAX_SERVER_ERROR_RETRIES:
                     server_retries += 1
                     _log(False, f"{_short_error(exc)} (retrying)")
                     if server_retries == 1:
-                        model = self._config.model.fallback or model
+                        model = other
                     else:
-                        model = self._config.model.default
+                        model = first
                         await asyncio.sleep(SERVER_ERROR_PAUSE_S)
                     continue
                 _log(False, _short_error(exc))

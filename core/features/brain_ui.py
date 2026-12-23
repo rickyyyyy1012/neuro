@@ -31,7 +31,7 @@ from urllib.parse import quote
 from aiohttp import web
 import numpy as np
 
-from core import mood, telemetry
+from core import mood, quota, telemetry
 from core.features import brain_layout
 from core.features._registry import FeatureContext, Route
 from core.features.consolidation import MAX_IMPORTANCE, PINNED, read_topics
@@ -631,7 +631,7 @@ class BrainUI:
             "turns_total": days.total(),
             "turns_today": days[now.date()],
             "requests_today": self._requests_today(now),
-            "requests_limit": self.ctx.config.quota.daily_limit,
+            "requests_limit": quota.daily_limit(self.ctx.config),
             "consolidation_last": self._last_consolidation(),
             "diary_entries": len(self._diary),
             "chats": len(self._chats),
@@ -662,7 +662,7 @@ class BrainUI:
         path = Path(self.ctx.config.paths.requests_log)
         key = (_stamp(path), telemetry.quota_day(now))
         if self._requests is None or self._requests[0] != key:
-            self._requests = (key, telemetry.today_ok_count(path, now=now))
+            self._requests = (key, telemetry.requests_today(path, now=now))
         return self._requests[1]
 
     def _last_consolidation(self) -> str | None:

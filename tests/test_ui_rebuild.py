@@ -53,7 +53,7 @@ async def test_theme_loaded_from_config_and_f3_cycles_and_persists(tmp_path: Pat
     _seed(cfg_path, theme="amber")
     app = _app(cfg_path)
 
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             assert app.theme == "amber"
@@ -78,7 +78,7 @@ async def test_settings_theme_select_previews_saves_and_escape_reverts(tmp_path:
     app = _app(cfg_path)
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
     ):
         async with app.run_test(size=(100, 40)) as pilot:
@@ -117,7 +117,7 @@ async def test_settings_fully_keyboard_drivable(tmp_path: Path) -> None:
     app = _app(cfg_path)
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
     ):
         async with app.run_test(size=(100, 40)) as pilot:
@@ -217,7 +217,7 @@ async def test_hot_reload_applies_without_restart(tmp_path: Path) -> None:
     app = _app(cfg_path)
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("keyring.get_password", return_value=None),
     ):
         async with app.run_test(size=(100, 40)) as pilot:
@@ -241,7 +241,7 @@ async def test_ctrl_c_copies_input_selection_and_ctrl_v_pastes(tmp_path: Path) -
     app = _app(cfg_path)
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("ui.chat.set_clipboard", return_value=True) as mock_set,
         patch("ui.chat.get_clipboard", return_value="from clipboard") as mock_get,
     ):
@@ -276,7 +276,7 @@ async def test_right_click_on_output_copies_selection(tmp_path: Path) -> None:
     app = _app(cfg_path)
 
     with (
-        patch("ui.chat.today_ok_count", return_value=0),
+        patch("ui.chat.requests_today", return_value=0),
         patch("ui.chat.set_clipboard", return_value=True) as mock_set,
     ):
         async with app.run_test(size=(100, 30)) as pilot:
@@ -298,7 +298,7 @@ async def test_ctrl_l_clears_chat(tmp_path: Path) -> None:
     _seed(cfg_path)
     app = _app(cfg_path, chunks=["Reply"], chunk_delay_seconds=0.0)
 
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press(*"hi", "enter")
             await app.workers.wait_for_complete()
@@ -343,7 +343,7 @@ async def test_spinner_then_cursor_then_both_stop(tmp_path: Path) -> None:
     provider = GatedProvider(["slow ", "reply"])
     app = ChatApp(provider=provider, config=load_config(cfg_path), config_path=cfg_path)
 
-    with patch("ui.chat.today_ok_count", return_value=0):
+    with patch("ui.chat.requests_today", return_value=0):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press(*"hi", "enter")
             await asyncio.wait_for(provider.started.wait(), 5)

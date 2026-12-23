@@ -26,7 +26,7 @@ from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.features import web_search as bot_side  # noqa: E402
 from discord_bot.features.web_search import format_answer, safe_title, safe_url, source_links  # noqa: E402
 from discord_bot.service_client import ServiceUnavailable  # noqa: E402
-from core.telemetry import today_ok_count  # noqa: E402
+from core.telemetry import requests_today  # noqa: E402
 from providers.gemini import GeminiRateLimitError, TextAnswer  # noqa: E402
 
 CHANNEL_ID, OWNER_ID, GUEST_ID = 42, 7, 8
@@ -132,7 +132,7 @@ async def test_one_search_and_one_model_call(ctx: FeatureContext) -> None:
 
     [entry] = _log(ctx)  # the model's own call is logged by the provider
     assert (entry["provider"], entry["ok"], entry["source"], entry["est_input_tokens"]) == ("langsearch", True, "search", 12)
-    assert today_ok_count(ctx.config.paths.requests_log) == 0
+    assert requests_today(ctx.config.paths.requests_log) == 0
 
 
 async def test_no_results_need_no_model(ctx: FeatureContext) -> None:

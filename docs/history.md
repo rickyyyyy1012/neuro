@@ -40,6 +40,7 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
 - **26:** the brain page redesigned: groups instead of glowing points, names on the map, turning, moving and pulling, a sidebar. The focus on
   one person and the decorative points went away.
 - **27:** `/personality`: the persona became the `default` personality, and others can be added.
+- **28:** near the daily limit of the default model the fallback answers; requests are counted per model, as Google does.
 
 There were no phases 12b, 18 and 19 in the documents.
 

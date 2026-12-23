@@ -41,8 +41,13 @@ class HistoryViews:
     async def status_text(self) -> str:
         status = await self.service.get_json("/status") or {}
         mood = status.get("mood") or {}
+        requests = status.get("requests") or {}
+        if len(requests) > 1:  # each model has a limit of its own
+            today = "".join(f"\n- {model}: {count} / {status.get('model_limit', '?')}" for model, count in requests.items())
+        else:
+            today = f" {status.get('ok_count', '?')} / {status.get('daily_limit', '?')}"
         return (
-            f"Requests today: {status.get('ok_count', '?')} / {status.get('daily_limit', '?')}\n"
+            f"Requests today:{today}\n"
             f"Model: {status.get('model') or 'unknown'}\n"
             f"Mood: energy {float(mood.get('energy', 0)):.2f}, mischief {float(mood.get('mischief', 0)):.2f}"
         )

@@ -514,6 +514,8 @@ async def test_chats_and_status_text() -> None:
         "`2026-12-20-1210` Companion (2 messages)", "`2026-12-20-1209` Old (0 messages)",
     ]
     assert await bridge.status_text() == "Requests today: 7 / 500\nModel: some-model\nMood: energy 0.50, mischief 0.25"
+    bridge.service = FakeService({"/status": {**RESPONSES["/status"], "requests": {"a": 450, "b": 34}, "model_limit": 500}})
+    assert (await bridge.status_text()).startswith("Requests today:\n- a: 450 / 500\n- b: 34 / 500\nModel: some-model\n")
 
 
 class FakeInteraction:

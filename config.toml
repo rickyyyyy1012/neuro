@@ -85,6 +85,7 @@ timeout_s = 20.0
 [quota]
 daily_limit = 500
 reserve_for_user = 100
+switch_model_at = 450
 
 [idle]
 sleepy_after_s = 300.0
