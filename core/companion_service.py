@@ -66,12 +66,13 @@ Proactive turns go to ``[discord] active_chat_id``; none are made while that is 
 
 Reply routing (every reply/proactive payload): ``input_source`` is ``terminal`` (typed in the
 terminal), ``screenshot``, ``proactive``, ``discord``, ``discord-reaction``, ``discord-voice`` (said in a
-Discord call) or ``watch`` (the bot's periodic screenshot, always the owner's); ``display`` is ``terminal``
+Discord call), ``watch`` (the bot's periodic screenshot, always the owner's) or ``brief`` (the daily brief, a
+``reply`` that answers nothing: no ``request_id``, an empty ``user_text``); ``display`` is ``terminal``
 for terminal-typed turns and ``all`` (terminal + Discord) otherwise. The Discord bot also mirrors
 terminal-typed turns unless ``[discord] mirror_terminal = false``.
 ``speak`` is whether the Discord bot says the reply in its voice call, the only place where Neuro is heard:
-true while the bot is in a call and not muted, except for terminal-typed turns, ``discord-reaction``
-and emoji-only replies.
+true while the bot is in a call and not muted, except for terminal-typed turns, ``discord-reaction``,
+``brief`` and emoji-only replies.
 
 Lifetime: the service runs until SIGINT. With ``[service] shutdown_on_last_client = true`` or
 ``persistent = false`` it sets ``orphaned`` and exits once no client has been connected for
@@ -140,8 +141,8 @@ WATCHDOG_POLL_S = 1.0
 BACKUP_RETRY_S = 3600.0  # after a failed backup; retrying on every tick would flood the log
 DISCORD_SOURCES = ("discord", "discord-reaction", "discord-voice")  # typed, an emoji, said in a call
 BOT_SOURCES = (*DISCORD_SOURCES, "watch")  # what the bot may send; "watch" is its periodic capture of the owner's screen
-INPUT_SOURCES = ("terminal", "screenshot", "proactive", *BOT_SOURCES)
-UNSPOKEN_SOURCES = ("terminal", "discord-reaction")  # answered in text only, also during a call
+INPUT_SOURCES = ("terminal", "screenshot", "proactive", "brief", *BOT_SOURCES)
+UNSPOKEN_SOURCES = ("terminal", "discord-reaction", "brief")  # text only, also during a call
 CLIENT_KINDS = ("terminal", "discord", "other")
 SELF_DECLARED_SOURCES = ("terminal", "screenshot", *BOT_SOURCES)
 MAX_SPEAKER_NAME_CHARS = 64
@@ -422,6 +423,35 @@ class CompanionService:
                     await ws.send_json(event)
                 except (ConnectionError, RuntimeError):
                     pass  # a socket closing mid-broadcast must not stop the others
+
+    def discord_connected(self) -> bool:
+        return "discord" in self._kinds.values()
+
+    async def announce(self, text: str, input_source: str, chat_id: str) -> bool:
+        """Post a message that no turn made, such as the daily brief, and add it to its chat's history.
+
+        ``chat_id`` may be a title; the bot posts it in the channel of that chat, else in the main one. No chat is
+        created for it, and a roleplay does not get it in its history. False (nothing sent) without the bot.
+        """
+        if not self.discord_connected():
+            return False
+        known = self.history.find_chat(chat_id)
+        if known is not None and self.history.roleplay_scenario(known) is None:
+            self.history.append(known, "assistant", text)
+        await self._broadcast({
+            "type": "reply",
+            "id": self._remember(text),
+            "reply": text,
+            "mood": {},
+            "source": input_source,
+            **routing(input_source),
+            "speak": False,
+            "request_id": None,
+            "chat_id": chat_id or None,
+            "user_text": "",
+            "has_image": False,
+        })
+        return True
 
     # ------------------------------------------------------------ handlers
 
@@ -873,6 +903,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
     closers: list[Callable[[], Any]] = []
     quota = QuotaGuard(config)
     features: list[Any] = []
+    context: FeatureContext | None = None
     if args.fake:
         from core.fakes import FakeBrain, FakeTTS
 
@@ -889,11 +920,12 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         memory = MemoryStore(config)
         model, history = GeminiProvider(config), ChatHistory()
         brain = CompanionBrain(config, model, history, memory)
-        features = load_features(FeatureContext(
-            config, model, history, memory, embed=memory.embed, memory_dir=memory_dir,
-            logs_dir=Path(config.paths.logs_dir), quota=quota,
-        ))
         tts = FishTTS(config)
+        context = FeatureContext(
+            config, model, history, memory, embed=memory.embed, memory_dir=memory_dir,
+            logs_dir=Path(config.paths.logs_dir), quota=quota, tts=tts,
+        )
+        features = load_features(context)
         idle = IdleController(config, state_path=memory_dir / "idle_state.json", start=time.time())
         closers += [tts.close, memory.close]
 
@@ -906,6 +938,8 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         config, brain, tts, seed_source=seed, idle=idle, quota=quota,
         shutdown_on_last_client=transient, backup_root=None if args.fake else REPO_ROOT, features=features,
     )
+    if context is not None:
+        context.listening, context.announce = server.discord_connected, server.announce
     info_path = Path(args.service_file) if args.service_file else None if args.fake else service_file(config)
     try:
         try:

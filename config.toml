@@ -108,6 +108,7 @@ voice_listen = "off" # used instead of [discord] voice_listen when hosted; Whisp
 
 [reminders] # Discord /remind
 max_per_user = 50
+dm_option = true # offer "private": the reminder comes as a direct message
 
 [diary] # Discord /diary
 enabled = true
@@ -120,8 +121,26 @@ max_file_mb = 5
 
 [brain_ui] # the memory dashboard at /brain
 enabled = true
+actions_enabled = true # pin, boost and forget a memory from the page
+bloom_default = false # whether the glow is on when the page opens
 
 [consolidation] # nightly tidying of the facts in memory
 enabled = true
 hour_local = 3
 min_new_facts = 10
+
+[voice_notes] # audio files in a Discord channel, transcribed on this PC
+enabled = true
+max_mb = 10
+
+[tts_say] # Discord /say
+max_chars = 800
+
+[brief] # a daily message: yesterday, today's reminders, something remembered
+enabled = false
+time_local = "09:00"
+chat_id = "" # chat id or title; empty = [discord] active_chat_id
+
+[tools] # what Neuro may do by herself during a turn (memory, reminders, search, dice)
+enabled = true
+max_rounds = 3 # each round is one more Gemini request

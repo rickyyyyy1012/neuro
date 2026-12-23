@@ -65,6 +65,12 @@ class FeatureContext:
     logs_dir: Path = field(default_factory=lambda: Path("logs"))
     quota: Any = None  # core.quota.QuotaGuard: can_proactive() before a model call that nobody asked for
     clock: Callable[[], datetime] = _local_now  # timezone-aware local time
+    tts: Any = None  # core.tts.FishTTS: await synthesize(text) -> MP3 bytes; raises TTSError and its subclasses
+    # Both are set once the service exists, after ``setup``: read them when they are needed, not before.
+    # ``listening()``: is the Discord bot connected? ``await announce(text, input_source, chat_id)`` posts a message that no
+    # turn made, and adds it to the history of that chat (id or title); False if nobody was there to get it.
+    listening: Callable[[], bool] = lambda: False
+    announce: Callable[[str, str, str], Awaitable[bool]] | None = None
 
 
 def load_features(ctx: FeatureContext, names: Sequence[str] | None = None) -> list[Any]:

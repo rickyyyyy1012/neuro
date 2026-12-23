@@ -290,13 +290,7 @@ class CompanionBrain:
     def _chat_titled(self, title: str) -> str:
         """Most recent chat with this title, created on first use. Never a roleplay: those go by id only,
         so one that happens to be called like a channel's chat cannot take the channel over."""
-        return self._find_titled(title) or self.history.create_chat(title=title)
-
-    def _find_titled(self, title: str) -> str | None:
-        for info in self.history.list_chats():
-            if info.title == title and self.history.roleplay_scenario(info.id) is None:
-                return info.id
-        return None
+        return self.history.find_titled(title) or self.history.create_chat(title=title)
 
     async def record_turns(self, chat: str, turns: Sequence[dict[str, str]], speaker: dict[str, Any]) -> int | None:
         """Append turns that the model has no part in, such as a slash command and its answer.
@@ -304,7 +298,7 @@ class CompanionBrain:
         ``chat`` is an id or a title; None if there is no such chat. The history is what the next prompt shows. The
         turns also go to the speaker's long-term memory, except in a roleplay, as nothing in one does.
         """
-        chat_id = chat if self.history.exists(chat) else self._find_titled(chat)
+        chat_id = self.history.find_chat(chat)
         if chat_id is None:
             return None
         for turn in turns:

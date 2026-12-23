@@ -69,6 +69,15 @@ def _decode(raw: bytes) -> tuple[int, dict[int, Reminder]]:
     return max(int(data["next_id"]), max(found, default=0) + 1), found
 
 
+def read_pending(path: Path) -> list[Reminder]:
+    """What is pending, the next one first, for anyone but the bot. Changes nothing; empty if the file cannot be read."""
+    try:
+        _, found = _decode(path.read_bytes())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        return []
+    return sorted(found.values(), key=lambda r: (r.due, r.id))
+
+
 class ReminderStore:
     def __init__(
         self,

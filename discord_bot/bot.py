@@ -245,7 +245,17 @@ class Bridge:
         for request_id in list(self._typing_tasks):
             self._stop_typing(request_id)
 
-    async def on_message(self, message: Any) -> None:
+    def listens_to(self, message: Any) -> bool:
+        """Whether this is a person's message in a mapped channel or a roleplay thread."""
+        if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
+            return False
+        return self.roleplays.get(message.channel.id) is not None or self.config.chat_for(message.channel.id) is not None
+
+    async def on_message(self, message: Any, *, said: str = "", attachments: list[Any] | None = None) -> None:
+        """A message in Discord -> a chat turn.
+
+        For features: ``said`` is added to what was typed, and ``attachments`` replaces those of the message.
+        """
         if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
             return
         roleplay = self.roleplays.get(message.channel.id)
@@ -257,7 +267,7 @@ class Bridge:
             return
         if roleplay is not None:
             await self._unarchive(message.channel)
-        image, notes = await read_attachments(message.attachments)
+        image, notes = await read_attachments(message.attachments if attachments is None else attachments)
         typed = message.clean_content.strip()
         # A turn carries one image, and one the user attached is the one they mean. It is the owner's
         # screen, so a guest's phrase is just text.
@@ -265,7 +275,7 @@ class Bridge:
             image = await take_screenshot()
             if image is None:
                 notes.append(SCREENSHOT_FAILED_NOTE)
-        text = "\n".join(part for part in (typed, *notes) if part)
+        text = "\n".join(part for part in (typed, said, *notes) if part)
         if not text and image is None:
             return  # a sticker, an embed, ...
         reply_to = await self._reply_to(message)
@@ -715,6 +725,7 @@ class NeuroBot(discord.Client):
         self._sync_task: asyncio.Task[None] | None = None
         self._loops: list[Callable[[], Awaitable[None]]] = []  # of the features
         self._loop_tasks: list[asyncio.Task[None]] = []
+        self._message_listeners: list[Callable[[Any], Awaitable[Any]]] = []  # of the features
         self.tree = app_commands.CommandTree(self)
         self.tree.error(self._on_command_error)
         self._add_commands()
@@ -722,6 +733,15 @@ class NeuroBot(discord.Client):
     def add_loop(self, run: Callable[[], Awaitable[None]]) -> None:
         """Run this while the bot is connected (for ``discord_bot/features``). Call it before the bot starts."""
         self._loops.append(run)
+
+    def add_listener(self, listener: Callable[[Any], Awaitable[Any]], name: str = "on_message") -> None:
+        """Let a feature see every message before the bridge does. One that returns True has dealt with the message.
+
+        ``discord.Client`` has no ``add_listener``; this one is ours, and only knows ``on_message``.
+        """
+        if name != "on_message":
+            raise ValueError(f"no listeners for {name}")
+        self._message_listeners.append(listener)
 
     @staticmethod
     async def _run_loop(run: Callable[[], Awaitable[None]]) -> None:
@@ -863,8 +883,8 @@ class NeuroBot(discord.Client):
             return
         await interaction.response.defer(thinking=True)
 
-        async def respond(text: str) -> None:
-            await interaction.followup.send(text[:MESSAGE_LIMIT])
+        async def respond(text: str, **extra: Any) -> None:  # ``file=discord.File(...)``
+            await interaction.followup.send(text[:MESSAGE_LIMIT], **extra)
             interaction.extras[REPLY_KEY] = text  # for the command log
 
         try:
@@ -949,8 +969,15 @@ class NeuroBot(discord.Client):
         return found
 
     async def on_message(self, message: discord.Message) -> None:
-        if self.bridge.channel is not None:
-            await self.bridge.on_message(message)
+        if self.bridge.channel is None:
+            return
+        for listener in self._message_listeners:
+            try:
+                if await listener(message):
+                    return
+            except Exception as exc:  # noqa: BLE001 - a feature must not cost the user the answer
+                log.error("a message listener failed (%s)", type(exc).__name__)
+        await self.bridge.on_message(message)
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         if self.bridge.channel is not None:

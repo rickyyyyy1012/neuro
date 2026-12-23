@@ -184,6 +184,7 @@ class RemindersSection:
     """Discord ``/remind``. Edited by hand only, so ``to_dict`` leaves it out."""
 
     max_per_user: int = 50
+    dm_option: bool = True  # /remind offers ``private``: the reminder comes as a direct message
 
 
 @dataclass(slots=True)
@@ -212,6 +213,40 @@ class BrainUISection:
     """The memory dashboard at ``/brain``. Edited by hand only, so ``to_dict`` leaves it out."""
 
     enabled: bool = True
+    actions_enabled: bool = True  # pin, boost and forget a memory from the page; false = view only
+    bloom_default: bool = False  # whether the glow is on when the page opens
+
+
+@dataclass(slots=True)
+class VoiceNotesSection:
+    """Audio files in a Discord channel, transcribed locally. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+    max_mb: float = 10.0
+
+
+@dataclass(slots=True)
+class TTSSaySection:
+    """Discord ``/say``. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    max_chars: int = 800
+
+
+@dataclass(slots=True)
+class BriefSection:
+    """The daily brief. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = False
+    time_local: str = "09:00"  # HH:MM; sent once a day, at or after this time
+    chat_id: str = ""  # chat id or title; "" = [discord] active_chat_id
+
+
+@dataclass(slots=True)
+class ToolsSection:
+    """What the brain may do by itself during a turn (``core/tools.py``). Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+    max_rounds: int = 3  # model calls that may ask for tools, per turn; each one is a request
 
 
 @dataclass(slots=True)
@@ -263,6 +298,10 @@ class AppConfig:
     doc_rag: DocRagSection = field(default_factory=DocRagSection)
     brain_ui: BrainUISection = field(default_factory=BrainUISection)
     consolidation: ConsolidationSection = field(default_factory=ConsolidationSection)
+    voice_notes: VoiceNotesSection = field(default_factory=VoiceNotesSection)
+    tts_say: TTSSaySection = field(default_factory=TTSSaySection)
+    brief: BriefSection = field(default_factory=BriefSection)
+    tools: ToolsSection = field(default_factory=ToolsSection)
     deployment: DeploymentSection = field(default_factory=DeploymentSection)
 
     def to_dict(self) -> dict[str, dict[str, object]]:
@@ -393,6 +432,11 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
     backup_raw = raw.get("backup", {})
     summaries_raw = memory_raw.get("summaries", {})
     consolidation_raw = raw.get("consolidation", {})
+    reminders_raw = raw.get("reminders", {})
+    brain_ui_raw = raw.get("brain_ui", {})
+    voice_notes_raw = raw.get("voice_notes", {})
+    brief_raw = raw.get("brief", {})
+    tools_raw = raw.get("tools", {})
 
     return AppConfig(
         app=AppSection(
@@ -500,11 +544,32 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             path=str(backup_raw.get("path", "")).strip() or "backups",
             include_config=bool(backup_raw.get("include_config", False)),
         ),
-        reminders=RemindersSection(max_per_user=int(raw.get("reminders", {}).get("max_per_user", 50))),
+        reminders=RemindersSection(
+            max_per_user=int(reminders_raw.get("max_per_user", 50)),
+            dm_option=bool(reminders_raw.get("dm_option", True)),
+        ),
         diary=DiarySection(enabled=bool(raw.get("diary", {}).get("enabled", True))),
         search=SearchSection(owner_only=bool(raw.get("search", {}).get("owner_only", True))),
         doc_rag=DocRagSection(max_file_mb=float(raw.get("doc_rag", {}).get("max_file_mb", 5))),
-        brain_ui=BrainUISection(enabled=bool(raw.get("brain_ui", {}).get("enabled", True))),
+        brain_ui=BrainUISection(
+            enabled=bool(brain_ui_raw.get("enabled", True)),
+            actions_enabled=bool(brain_ui_raw.get("actions_enabled", True)),
+            bloom_default=bool(brain_ui_raw.get("bloom_default", False)),
+        ),
+        voice_notes=VoiceNotesSection(
+            enabled=bool(voice_notes_raw.get("enabled", True)),
+            max_mb=float(voice_notes_raw.get("max_mb", 10)),
+        ),
+        tts_say=TTSSaySection(max_chars=int(raw.get("tts_say", {}).get("max_chars", 800))),
+        brief=BriefSection(
+            enabled=bool(brief_raw.get("enabled", False)),
+            time_local=str(brief_raw.get("time_local", "09:00")).strip(),
+            chat_id=str(brief_raw.get("chat_id", "")).strip(),
+        ),
+        tools=ToolsSection(
+            enabled=bool(tools_raw.get("enabled", True)),
+            max_rounds=int(tools_raw.get("max_rounds", 3)),
+        ),
         consolidation=ConsolidationSection(
             enabled=bool(consolidation_raw.get("enabled", True)),
             hour_local=int(consolidation_raw.get("hour_local", 3)),
