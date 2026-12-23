@@ -71,7 +71,7 @@ NO_THREAD = "I couldn't create a thread here. Check my Create Public Threads per
 IMPORT_FOOTER = "imported from terminal history"
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
 ERROR_TEXT = {
-    "busy": "Still answering the last message. Try again in a moment.",
+    "busy": "Still answering the last messages. Try again in a moment.",
     "GeminiRateLimitError": "Rate limited by Gemini. Try again in a bit.",
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
@@ -446,6 +446,9 @@ class Bridge:
         kind = event.get("type")
         if kind in ("reply", "error"):
             self._stop_typing(str(event.get("request_id")))  # before posting: Discord shows a late one for 10 s
+            for request_id in event.get("merged") or ():  # earlier messages that are answered by this one
+                self._stop_typing(str(request_id))
+                self._pending.pop(str(request_id), None)
         if kind in ("reply", "proactive"):
             target = self._target(event, event.get("input_source"))
             self._pending.pop(str(event.get("request_id")), None)

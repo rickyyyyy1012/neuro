@@ -69,6 +69,17 @@ async def test_turns_have_their_own_typing() -> None:
     await _idle(bridge, channel)
 
 
+async def test_one_answer_to_several_messages_ends_the_typing_of_all() -> None:
+    bridge, channel, service = _bridge()
+    for text in ("one", "two"):
+        await bridge.on_message(_message(text, channel=channel))
+    await _until(lambda: channel.typing_now == 2)
+    first, second = (turn["request_id"] for turn in service.sent)
+    await bridge.on_event({**_reply(second, react=None), "merged": [first]})
+    await _idle(bridge, channel)
+    assert not bridge._pending and len(channel.sent) == 1  # noqa: SLF001
+
+
 async def test_an_error_ends_it() -> None:
     bridge, channel, service = _bridge()
     await bridge.on_message(_message("hi", channel=channel))

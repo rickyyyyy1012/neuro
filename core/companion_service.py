@@ -52,7 +52,10 @@ WS messages, server -> client:
   before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only.
   ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages, and
   ``discord-voice`` for something said in a Discord call
-- ``{"type": "error", "error", "detail"?, "request_id"?}`` (to the sender only). ``detail`` is our own
+  A chat message that comes while another one is answered waits for its turn. Plain messages that one person sent to one
+  chat meanwhile become one turn, with their texts on lines of their own: it has the ``request_id`` of the last, and
+  ``merged`` (also in an error) lists those of the others. ``watch`` never waits, because its picture would be old.
+- ``{"type": "error", "error", "detail"?, "request_id"?, "merged"?}`` (to the sender only). ``busy``: too many are waiting. ``detail`` is our own
   Gemini error text, e.g. the invalid-JSON snippet.
 
 Proactive scheduler: the activity signal is chat. The last message from any client (typed, said in a
@@ -133,6 +136,8 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 MAX_REPLIES = 64
 MAX_IMAGE_BYTES = 6 * 1024 * 1024
 MAX_BODY_BYTES = 16 * 1024 * 1024  # of a POST: a document for /doc add
+MAX_WAITING_CHATS = 5  # messages that wait while another one is answered; more get ``busy``
+MERGED_SOURCES = ("terminal", "discord", "discord-voice")  # what a person says in pieces
 ALLOWED_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp"}
 DISCONNECT_POLL_S = 0.05
 DEFAULT_PROACTIVE_SEED = "Say hi and check in briefly."
@@ -209,6 +214,8 @@ def _error_event(code: str, data: dict[str, Any], exc: BaseException | None = No
     request_id = data.get("request_id")
     if request_id:
         event["request_id"] = str(request_id)
+    if data.get("merged"):
+        event["merged"] = data["merged"]
     return event
 
 
@@ -281,7 +288,8 @@ class CompanionService:
         self.idle = idle  # core.idle.IdleController; None disables the proactive scheduler
         self.quota = quota  # core.quota.QuotaGuard
         self.clock = clock
-        self._busy = asyncio.Lock()
+        self._busy = asyncio.Lock()  # one turn at a time; it lets those who wait in one after the other
+        self._waiting: list[tuple[web.WebSocketResponse, dict[str, Any]]] = []  # chat messages without a turn yet
         self._replies: OrderedDict[str, str] = OrderedDict()
         self._voices: dict[str, str] = {}  # reply id -> the voice of a roleplay character, if one says it
         self._tts_locks: dict[str, asyncio.Lock] = {}  # replies being synthesized
@@ -607,12 +615,13 @@ class CompanionService:
                 if kind != "chat":
                     await ws.send_json({"type": "error", "error": "unknown_type"})
                     continue
-                if self._busy.locked():
+                is_watch = self._input_source(kind_tag, data) == "watch"
+                if self._busy.locked() and (is_watch or len(self._waiting) >= MAX_WAITING_CHATS):
                     await ws.send_json(_error_event("busy", data))
                     continue
                 now = self.clock()
                 self._last_chat_at = now
-                if self._input_source(kind_tag, data) != "watch":  # a timer, not a sign that the user is there
+                if not is_watch:  # a timer, not a sign that the user is there
                     self._last_user_message_at = now
                 task = asyncio.create_task(self._handle_chat(ws, data))
                 tasks.add(task)
@@ -628,43 +637,85 @@ class CompanionService:
         return ws
 
     async def _handle_chat(self, ws: web.WebSocketResponse, data: dict[str, Any]) -> None:
-        async with self._busy:
-            try:
-                image = self._decode_image(data)
-            except ValueError as exc:
-                await ws.send_json(_error_event(str(exc), data))
-                return
-            text = str(data.get("text") or "")
-            kind = self._kinds.get(ws, "other")
-            input_source = self._input_source(kind, data)
-            chat_id = data.get("chat_id")
-            reply_to = _reply_to(data)
-            speaker = self._speaker(input_source, data)
-            if data.get("channel_id"):
-                print(f"companion service: {input_source} turn, chat {chat_id!r}, channel {data['channel_id']!r}",
-                      file=sys.stderr)
-            await self._announce_user_message(
-                input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
+        entry = (ws, data)
+        self._waiting.append(entry)
+        try:
+            await self._busy.acquire()
+        except BaseException:
+            self._waiting = [other for other in self._waiting if other is not entry]
+            raise
+        try:
+            if any(other is entry for other in self._waiting):  # else it went along with an earlier one
+                await self._run_chat(ws, self._take(entry))
+        finally:
+            self._busy.release()
+
+    def _take(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> dict[str, Any]:
+        """The message whose turn it is, together with those right behind it that belong to the same thought."""
+        start = next(i for i, other in enumerate(self._waiting) if other is entry)
+        end = start + 1
+        while end < len(self._waiting) and self._belong_together(entry, self._waiting[end]):
+            end += 1
+        messages = [data for _, data in self._waiting[start:end]]
+        del self._waiting[start:end]
+        if len(messages) == 1:
+            return messages[0]
+        return {
+            **messages[-1],
+            "text": "\n".join(str(data.get("text") or "") for data in messages),
+            "merged": [str(data["request_id"]) for data in messages[:-1] if data.get("request_id")],
+        }
+
+    def _belong_together(
+        self, one: tuple[web.WebSocketResponse, dict[str, Any]], other: tuple[web.WebSocketResponse, dict[str, Any]]
+    ) -> bool:
+        def key(entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> tuple[Any, ...]:
+            ws, data = entry
+            source = self._input_source(self._kinds.get(ws, "other"), data)
+            return ws, source, data.get("chat_id"), data.get("channel_id"), (_discord_speaker(data) or {}).get("id")
+
+        plain = not any(data.get(name) for _, data in (one, other) for name in ("image_b64", "reply_to"))
+        return plain and key(one) == key(other) and key(one)[1] in MERGED_SOURCES
+
+    async def _run_chat(self, ws: web.WebSocketResponse, data: dict[str, Any]) -> None:
+        try:
+            image = self._decode_image(data)
+        except ValueError as exc:
+            await ws.send_json(_error_event(str(exc), data))
+            return
+        text = str(data.get("text") or "")
+        kind = self._kinds.get(ws, "other")
+        input_source = self._input_source(kind, data)
+        chat_id = data.get("chat_id")
+        reply_to = _reply_to(data)
+        speaker = self._speaker(input_source, data)
+        if data.get("channel_id"):
+            print(f"companion service: {input_source} turn, chat {chat_id!r}, channel {data['channel_id']!r}",
+                  file=sys.stderr)
+        await self._announce_user_message(
+            input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
+        )
+        try:
+            result = await self.brain.companion_turn(
+                text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
+                speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
             )
-            try:
-                result = await self.brain.companion_turn(
-                    text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
-                    speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
-                )
-            except Exception as exc:  # noqa: BLE001
-                if not ws.closed:
-                    await ws.send_json(_error_event(_short_error(exc), data, exc))
-                return
-            finally:
-                self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
-            event = self._event(result, input_source=input_source)
-            request_id = data.get("request_id")
-            event["request_id"] = str(request_id) if request_id else None
-            event["chat_id"] = str(chat_id) if chat_id else None
-            event["user_text"] = text
-            event["has_image"] = image is not None
-            # Every client gets every turn; ``display`` tells each one whether to show it.
-            await self._broadcast(event)
+        except Exception as exc:  # noqa: BLE001
+            if not ws.closed:
+                await ws.send_json(_error_event(_short_error(exc), data, exc))
+            return
+        finally:
+            self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
+        event = self._event(result, input_source=input_source)
+        request_id = data.get("request_id")
+        event["request_id"] = str(request_id) if request_id else None
+        event["chat_id"] = str(chat_id) if chat_id else None
+        event["user_text"] = text
+        event["has_image"] = image is not None
+        if data.get("merged"):
+            event["merged"] = data["merged"]
+        # Every client gets every turn; ``display`` tells each one whether to show it.
+        await self._broadcast(event)
 
     @staticmethod
     def _input_source(kind: str, data: dict[str, Any]) -> str:
