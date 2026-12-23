@@ -10,7 +10,7 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 - ``GET  /ws?token=...``              -> WebSocket (see "WS messages"). Bad token -> 401 before upgrade.
                                          ``&client=terminal|discord|other`` tags the client. No tag, or
                                          an unknown one, = ``other``, which behaves like a terminal.
-- ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id; 404 if unknown.
+- ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id, sent while it is made; 404 if unknown.
 - the endpoints of the plug-in features (``core/features/_registry.py``), with the same token.
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
 - ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model"}``.
@@ -101,7 +101,7 @@ import base64
 import binascii
 from collections import OrderedDict
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime, timezone
 import hmac
 import json
@@ -178,6 +178,43 @@ class Brain(Protocol):
 
 class TTS(Protocol):
     async def synthesize(self, text: str, voice_id: str | None = None) -> bytes: ...
+    def stream(self, text: str, voice_id: str | None = None) -> AsyncIterator[bytes]: ...
+
+
+class Speech:
+    """The audio of one reply: made once, in its own task, and read by any number of requests while it is made."""
+
+    def __init__(self, chunks: AsyncIterator[bytes]) -> None:
+        self.audio = bytearray()
+        self.error: Exception | None = None
+        self.listeners = 0
+        self._more = asyncio.Event()  # replaced each time it is set
+        self.task = asyncio.create_task(self._run(chunks))
+        self.task.add_done_callback(lambda _task: self._more.set())
+
+    async def _run(self, chunks: AsyncIterator[bytes]) -> None:
+        try:
+            async for chunk in chunks:
+                self.audio += chunk
+                self._more.set()
+                self._more = asyncio.Event()
+            if not self.audio:
+                raise RuntimeError("no_audio")
+        except Exception as exc:  # noqa: BLE001 - whoever asks for the audio is told
+            self.error = exc
+
+    @property
+    def complete(self) -> bool:
+        return self.task.done() and not self.task.cancelled() and self.error is None
+
+    async def wait(self, have: int, timeout: float) -> bool:
+        """Wait up to ``timeout`` for more than ``have`` bytes, or the end. False if there is neither."""
+        if len(self.audio) <= have and not self.task.done():
+            try:
+                await asyncio.wait_for(self._more.wait(), timeout)
+            except asyncio.TimeoutError:
+                return False
+        return True
 
 
 class Quota(Protocol):
@@ -292,8 +329,7 @@ class CompanionService:
         self._waiting: list[tuple[web.WebSocketResponse, dict[str, Any]]] = []  # chat messages without a turn yet
         self._replies: OrderedDict[str, str] = OrderedDict()
         self._voices: dict[str, str] = {}  # reply id -> the voice of a roleplay character, if one says it
-        self._tts_locks: dict[str, asyncio.Lock] = {}  # replies being synthesized
-        self._audio: OrderedDict[str, bytes] = OrderedDict()
+        self._speeches: dict[str, Speech] = {}  # reply id -> its audio, finished or being made
         self._sockets: set[web.WebSocketResponse] = set()
         self._kinds: dict[web.WebSocketResponse, str] = {}  # socket -> CLIENT_KINDS entry
         # Discord voice, as reported by the bot; belongs to the socket that reported it
@@ -368,6 +404,7 @@ class CompanionService:
 
     async def stop(self) -> None:
         tasks, self._tasks = self._tasks, []
+        tasks += [speech.task for speech in self._speeches.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -396,9 +433,8 @@ class CompanionService:
             self._voices[reply_id] = voice_id
         while len(self._replies) > MAX_REPLIES:
             old, _ = self._replies.popitem(last=False)
-            self._audio.pop(old, None)
+            self._speeches.pop(old, None)
             self._voices.pop(old, None)
-            self._tts_locks.pop(old, None)
         return reply_id
 
     def _event(self, result: Any, event_type: str = "reply", input_source: str = "terminal") -> dict[str, Any]:
@@ -431,6 +467,8 @@ class CompanionService:
 
     async def _broadcast(self, event: dict[str, Any], *, only: str | None = None) -> None:
         """Send to every client, or just to clients of kind ``only``."""
+        if event.get("speak"):
+            self._speech(event["id"])  # start now: the bot asks for it in a moment
         for ws in list(self._sockets):
             if not ws.closed and (only is None or self._kinds.get(ws) == only):
                 try:
@@ -782,39 +820,58 @@ class CompanionService:
         if not self._authorized(request):
             return web.json_response({"error": "unauthorized"}, status=401)
         reply_id = request.match_info["id"]
-        text = self._replies.get(reply_id)
-        if text is None:
+        if reply_id not in self._replies:
             return web.json_response({"error": "not_found"}, status=404)
-        # Two clients may ask for the same reply at once: synthesize it only once.
-        lock = self._tts_locks.setdefault(reply_id, asyncio.Lock())
+        speech = self._speech(reply_id)
+        speech.listeners += 1
         try:
-            async with lock:
-                return await self._synthesize_once(request, reply_id, text)
+            return await self._send_speech(request, speech)
         finally:
-            if reply_id in self._audio:
-                self._tts_locks.pop(reply_id, None)
+            speech.listeners -= 1
+            if not speech.listeners and not speech.complete:  # nobody listens any more, or it failed: the next one starts again
+                speech.task.cancel()
+                if self._speeches.get(reply_id) is speech:
+                    del self._speeches[reply_id]
 
-    async def _synthesize_once(self, request: web.Request, reply_id: str, text: str) -> web.StreamResponse:
-        audio = self._audio.get(reply_id)
-        if audio is None:
-            task = asyncio.create_task(self.tts.synthesize(text, self._voices.get(reply_id)))
-            try:
-                while not task.done():
-                    await asyncio.wait({task}, timeout=DISCONNECT_POLL_S)
-                    transport = request.transport
-                    if not task.done() and (transport is None or transport.is_closing()):
-                        task.cancel()  # client went away: stop the upstream request
-                        break
-                if task.cancelled():
-                    raise asyncio.CancelledError
-                audio = task.result()
-            except asyncio.CancelledError:
-                task.cancel()
-                raise
-            except Exception as exc:  # noqa: BLE001
-                return web.json_response({"error": _short_error(exc)}, status=502)
-            self._audio[reply_id] = audio
-        return web.Response(body=audio, content_type="audio/mpeg")
+    def _speech(self, reply_id: str) -> Speech:
+        """The audio of a reply. Two clients may ask for it at once: it is synthesized only once."""
+        speech = self._speeches.get(reply_id)
+        if speech is None:
+            speech = Speech(self.tts.stream(self._replies[reply_id], self._voices.get(reply_id)))
+            self._speeches[reply_id] = speech
+        return speech
+
+    async def _send_speech(self, request: web.Request, speech: Speech) -> web.StreamResponse:
+        """The audio, passed on while it is made. An error before the first byte is a 502; later the connection breaks off."""
+
+        async def more(have: int) -> None:
+            while not await speech.wait(have, DISCONNECT_POLL_S):
+                if request.transport is None or request.transport.is_closing():
+                    raise ConnectionResetError  # the client went away
+
+        await more(0)
+        if speech.complete:
+            return web.Response(body=bytes(speech.audio), content_type="audio/mpeg")
+        if not speech.audio:
+            return web.json_response({"error": _short_error(speech.error or RuntimeError("cancelled"))}, status=502)
+        response = web.StreamResponse()
+        response.content_type = "audio/mpeg"
+        await response.prepare(request)
+        sent = 0
+        while sent < len(speech.audio) or not speech.task.done():
+            chunk = bytes(speech.audio[sent:])
+            if chunk:
+                await response.write(chunk)
+                sent += len(chunk)
+            await more(sent)
+        if not speech.complete:
+            print(f"companion service: speech broke off ({_short_error(speech.error or RuntimeError('cancelled'))})",
+                  file=sys.stderr)
+            if request.transport is not None:
+                request.transport.close()  # without the end of the chunked body, so the client knows
+            return response
+        await response.write_eof()
+        return response
 
     async def proactive_test(self, request: web.Request) -> web.Response:
         if not self._authorized(request):

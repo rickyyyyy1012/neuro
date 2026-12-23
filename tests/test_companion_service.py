@@ -419,7 +419,7 @@ async def test_two_requests_for_one_reply_share_one_synthesis() -> None:
             await asyncio.sleep(0.1)
             gate.set()
             assert await asyncio.gather(*both) == [FakeTTS.AUDIO] * 2
-        assert tts.texts == ["hello"] and server._tts_locks == {}  # noqa: SLF001
+        assert tts.texts == ["hello"] and list(server._speeches) == [reply_id]  # noqa: SLF001
     finally:
         await server.stop()
 
@@ -714,3 +714,110 @@ def test_saving_the_config_keeps_the_discord_channels(tmp_path: Path) -> None:
     path.write_text('[discord]\nowner_user_id = 7\nchannels = { "44" = "New" }\n', encoding="utf-8")
     save_config(config, path)  # a terminal that started before the edit
     assert load_config(path).discord.channels == {"44": "New"} and load_config(path).discord.owner_user_id == 7
+
+
+# ------------------------------------------------------------ audio while it is made
+
+
+async def _tts_server(tts: FakeTTS) -> tuple[CompanionService, str, dict[str, str]]:
+    server, base = await _start(tts=tts)
+    reply_id = server._remember("hello")  # noqa: SLF001
+    return server, f"{base}/tts/{reply_id}", {"token": server.token}
+
+
+async def test_audio_is_passed_on_while_it_is_made() -> None:
+    gate = asyncio.Event()
+    tts = FakeTTS(gate, early=True)
+    server, url, params = await _tts_server(tts)
+    try:
+        async with aiohttp.ClientSession() as s, s.get(url, params=params) as first:
+            start = await asyncio.wait_for(first.content.readany(), 5)
+            assert start == FakeTTS.AUDIO[:3] and first.content_type == "audio/mpeg"
+            async with s.get(url, params=params) as second:  # a later one gets it from the start
+                gate.set()
+                assert start + await first.read() == await second.read() == FakeTTS.AUDIO
+            async with s.get(url, params=params) as cached:
+                assert await cached.read() == FakeTTS.AUDIO
+        assert tts.texts == ["hello"]
+    finally:
+        await server.stop()
+
+
+async def test_one_listener_leaving_does_not_end_it_for_the_other() -> None:
+    gate = asyncio.Event()
+    tts = FakeTTS(gate, early=True)
+    server, url, params = await _tts_server(tts)
+    try:
+        async with aiohttp.ClientSession() as s, s.get(url, params=params) as stays:
+            async with s.get(url, params=params) as leaves:
+                await leaves.content.readany()
+            speech, = server._speeches.values()  # noqa: SLF001
+            await _until(lambda: speech.listeners == 1)
+            gate.set()
+            assert await stays.read() == FakeTTS.AUDIO and not tts.cancelled
+    finally:
+        await server.stop()
+
+
+async def test_leaving_in_the_middle_of_the_audio_cancels_it() -> None:
+    tts = FakeTTS(asyncio.Event(), early=True)
+    server, url, params = await _tts_server(tts)
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(url, params=params) as r:
+                await r.content.readany()
+            await _until(lambda: tts.cancelled and not server._speeches)  # noqa: SLF001
+    finally:
+        await server.stop()
+
+
+async def test_a_failure_is_a_502_before_the_audio_and_a_broken_connection_in_it() -> None:
+    for early in (False, True):
+        gate = asyncio.Event()
+        tts = FakeTTS(gate, early=early, error=RuntimeError("secret"))
+        server, url, params = await _tts_server(tts)
+        try:
+            async with aiohttp.ClientSession() as s:
+                if early:
+                    async with s.get(url, params=params) as r:
+                        await r.content.readany()
+                        gate.set()
+                        with pytest.raises(aiohttp.ClientError):
+                            await asyncio.wait_for(r.read(), 5)
+                else:
+                    gate.set()
+                    async with s.get(url, params=params) as r:
+                        assert r.status == 502 and await r.json() == {"error": "RuntimeError"}
+                await _until(lambda: not server._speeches)  # noqa: SLF001
+                tts.error = None
+                async with s.get(url, params=params) as r:  # not remembered: the next one tries again
+                    assert await r.read() == FakeTTS.AUDIO
+        finally:
+            await server.stop()
+
+
+async def test_a_spoken_reply_is_synthesized_before_anyone_asks() -> None:
+    tts = FakeTTS()
+    server, base = await _start(tts=tts)
+    try:
+        server.bot_in_voice = True
+        result = FakeBrain()._result("hi there", "chat")  # noqa: SLF001
+        await server._broadcast(server._event(result, input_source="terminal"))  # noqa: SLF001 - not spoken
+        await server._broadcast(event := server._event(result, input_source="discord"))  # noqa: SLF001
+        await _until(lambda: tts.texts == ["hi there"])
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"{base}/tts/{event['id']}", params={"token": server.token}) as r:
+                assert await r.read() == FakeTTS.AUDIO
+        assert tts.texts == ["hi there"]
+    finally:
+        await server.stop()
+
+
+async def test_stopping_the_service_ends_a_synthesis() -> None:
+    tts = FakeTTS(asyncio.Event())
+    server, _ = await _start(tts=tts)
+    server.bot_in_voice = True
+    await server._broadcast(server._event(FakeBrain()._result("hi", "chat"), input_source="discord"))  # noqa: SLF001
+    await tts.started.wait()
+    await server.stop()
+    assert tts.cancelled

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import logging
 from typing import Any
 import uuid
@@ -176,6 +176,29 @@ class ServiceClient:
     async def get_audio(self, reply_id: str) -> bytes | None:
         """A reply's TTS audio (MP3); None if the service no longer knows the reply."""
         return await self._request("GET", f"/tts/{reply_id}", AUDIO_TIMEOUT_S, lambda response: response.read())
+
+    async def stream_audio(self, reply_id: str) -> AsyncIterator[bytes]:
+        """``get_audio`` while it is being made. Nothing if the service no longer knows the reply.
+
+        Raises ``ServiceUnavailable``, also in the middle. Close it (``aclose``) to give up: the service then stops too.
+        """
+        if self._http is None or self._info is None:
+            raise ServiceUnavailable("not connected")
+        timeout = aiohttp.ClientTimeout(total=AUDIO_TIMEOUT_S)  # the service makes it faster than it is played
+        try:
+            async with self._http.get(
+                f"{self._info.base_url}/tts/{reply_id}", headers=self._info.auth, timeout=timeout
+            ) as r:
+                if r.status == 404:
+                    return
+                if r.status != 200:
+                    raise ServiceUnavailable(f"HTTP {r.status}")
+                async for chunk in r.content.iter_any():
+                    yield chunk
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            if isinstance(exc, ServiceUnavailable):
+                raise
+            raise ServiceUnavailable(type(exc).__name__) from None
 
     async def post_for_audio(self, path: str, body: dict[str, Any]) -> tuple[bytes, str]:
         """POST to an endpoint that answers with audio: ``(audio, "")``, or ``(b"", message)`` if it was refused.

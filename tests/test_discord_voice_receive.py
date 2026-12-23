@@ -341,6 +341,20 @@ async def test_a_sentence_is_transcribed_once_when_the_packets_stop(rig: Any) ->
     assert r.speech == [(OWNER_ID, "ricky", "hello there")]
 
 
+async def test_the_times_of_a_turn_are_kept_until_its_answer(rig: Any) -> None:
+    r = rig()
+    before = receive_module.time.monotonic()
+    r.hear(1)
+    await r.pause()
+    turn = r.receiver.take_turn()
+    assert before <= turn.ended <= turn.heard <= receive_module.time.monotonic()
+    assert r.receiver.take_turn() is None
+    r.says = ""  # nothing understood: no turn
+    r.hear(1)
+    await r.pause()
+    assert len(r.transcribed) == 2 and r.receiver.take_turn() is None
+
+
 async def test_people_do_not_mix_and_the_wake_word_decides(rig: Any) -> None:
     r = rig(voice_listen="everyone", voice_wake_word="neuro")
     for _ in range(25):  # both talk at once
