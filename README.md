@@ -500,6 +500,5 @@ reminders, roleplays, the diary, documents, the daily brief and the desktop app.
 It is made for Windows. The Python parts might run on other systems if you start them by hand, but that is untested, and the desktop app
 does not build anywhere else.
 
-You are welcome to download Neuro, run your own copy and change it to your taste. There is no formal open-source licence yet, so please
-ask before you pass it on or build something public with it. [three.js](https://threejs.org), which draws the memory map, is under the
-MIT licence.
+Neuro is under the [MIT licence](LICENSE): you may use it, change it and pass it on, as long as the licence text stays with it. It comes
+without any warranty. [three.js](https://threejs.org), which draws the memory map, is under the MIT licence too.
