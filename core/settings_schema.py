@@ -168,7 +168,7 @@ DETAILS: dict[str, Details] = {
     "memory.summaries.guest_summary_every_turns": Details(
         label="Renew after", min=0, max=10_000, restart=LIVE, help="In messages with that person. 0 = never."),
     "ui.icon_set": Details(
-        label="Icons", options=ICON_SETS, restart=TERMINAL, help="\"nerd\" needs a Nerd Font in the terminal, \"ascii\" works everywhere."),
+        label="Icons", options=ICON_SETS, restart=TERMINAL, help="\"nerd\" is ordinary Unicode and needs no special font, \"ascii\" works everywhere."),
     "ui.theme": Details(label="Theme", options=THEME_NAMES, restart=TERMINAL, help="The colours of the terminal chat."),
     "paths.memory_dir": Details(
         label="Memory folder", read_only=True, help=f"With another folder Neuro would start without her memory. {_BY_HAND}"),

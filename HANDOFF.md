@@ -55,7 +55,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Service
 
-- Port and token are new at each start and are in `memory/service.json`; `core/service_link.py` finds the service with them.
+- The port is `[service] port`; only the token is new at each start. Both are in `memory/service.json`, where `core/service_link.py` finds them.
 - One turn at a time. Up to 5 messages wait, and those of one person in one chat become one turn (`merged` lists the other request
   ids, so that the bot can end their typing). Beyond that, and for `/watch`, the error is `busy`.
 - A new `input_source` needs an entry in `INPUT_SOURCES`, and a look at `_on_service_event` in `ui/chat.py` and `Bridge.on_event` in the
@@ -98,7 +98,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Memory and learning
 
-- `vectors.db` keeps turns and facts per speaker, across chats. A search ranks by similarity x importance x freshness (0.97 a day since
+- `vectors.db` keeps facts, and slash commands with their answers, per speaker and across chats. Ordinary turns through the service are only in
+  the chat history; a terminal without the service adds its turns too. A search ranks by similarity x importance x freshness (0.97 a day since
   last use). Old databases are upgraded when opened, after a copy (`vectors.db.bak`, `vectors.db.pre-consolidation.bak`).
 - `recent.jsonl` belongs to the chat that is open in the terminal. `summary.md` is the owner's, guests have
   `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
@@ -180,8 +181,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - A failed reply is not written to the history, and neither is the message that caused it.
 - F1 opens with what is in `config.toml` now and writes only what was changed in it (`save_config(..., base=...)`), so that it does not undo what the
   desktop app has saved. Whoever writes that file replaces it in one step (`write_toml`): the service may read it at any moment.
-- F1 settings, F2 copy reply, F3 theme, F4 history, Ctrl+N or Ctrl+L new chat. The default icons need a Nerd Font in Windows
-  Terminal, or `[ui] icon_set = "ascii"`.
+- F1 settings, F2 copy reply, F3 theme, F4 history, Ctrl+N or Ctrl+L new chat. The default icons (`"nerd"`) are ordinary Unicode and
+  need no Nerd Font; `[ui] icon_set = "ascii"` is for a font that lacks them.
 
 ## Backups, tray
 
