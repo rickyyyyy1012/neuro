@@ -17,8 +17,9 @@ from core.companion_service import CompanionService, routing  # noqa: E402
 from core.config import AppConfig, WatchSection, load_config, save_config  # noqa: E402
 from core.history import ChatHistory  # noqa: E402
 from core.fakes import FakeBrain, FakeTTS  # noqa: E402
-from discord_bot import bot as bot_module  # noqa: E402
-from discord_bot.bot import Bridge, NeuroBot  # noqa: E402
+from discord_bot import bridge_screen as screen_part  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig, load_discord_config  # noqa: E402
 from discord_bot.screen import ScreenCaptureError  # noqa: E402
 from discord_bot.watch import ScreenWatch  # noqa: E402
@@ -74,7 +75,7 @@ def shots(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
         taken.append(b"png%d" % len(taken))
         return taken[-1]
 
-    monkeypatch.setattr(bot_module, "capture_primary_png", capture)
+    monkeypatch.setattr(screen_part, "capture_primary_png", capture)
     return taken
 
 
@@ -155,13 +156,13 @@ async def test_status_and_off(shots: list[bytes], watching: Any) -> None:
 async def test_only_the_owner_can_turn_it_on_or_off(shots: list[bytes], watching: Any) -> None:
     bridge, channel, _service, clock, answers, respond = watching()
     await bridge.watch_on(GUEST, channel, respond)
-    assert answers == [bot_module.SCREENSHOT_OWNER_ONLY] and not bridge.watch.running
+    assert answers == [screen_part.SCREENSHOT_OWNER_ONLY] and not bridge.watch.running
     await bridge.watch_on(OWNER, channel, respond)
     await bridge.watch_off(GUEST, respond)
-    assert answers[-1] == bot_module.SCREENSHOT_OWNER_ONLY and bridge.watch.running
+    assert answers[-1] == screen_part.SCREENSHOT_OWNER_ONLY and bridge.watch.running
     bridge.config.owner_user_id = 0  # not set: nobody
     await bridge.watch_on(OWNER, channel, respond)
-    assert answers[-1] == bot_module.SCREENSHOT_NO_OWNER
+    assert answers[-1] == screen_part.SCREENSHOT_NO_OWNER
 
 
 async def test_a_failed_capture_is_not_counted_and_the_watch_goes_on(
@@ -175,7 +176,7 @@ async def test_a_failed_capture_is_not_counted_and_the_watch_goes_on(
             raise result
         return result
 
-    monkeypatch.setattr(bot_module, "capture_primary_png", capture)
+    monkeypatch.setattr(screen_part, "capture_primary_png", capture)
     bridge, channel, service, clock, _answers, respond = watching()
     await bridge.watch_on(OWNER, channel, respond)
     await clock.advance(600)

@@ -265,7 +265,7 @@ class FakeInteraction:
 def _bot(answers: dict[str, Any], owner_id: int = OWNER_ID) -> tuple[Callable[..., Any], FakeService]:
     """``await say(command, *args, user=...)`` -> what the bot answers."""
     pytest.importorskip("discord")
-    from discord_bot.bot import NeuroBot
+    from discord_bot.client import NeuroBot
     from discord_bot.config import DiscordConfig
     from discord_bot.features.diary import setup as setup_bot
 

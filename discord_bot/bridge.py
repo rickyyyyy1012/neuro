@@ -1,0 +1,384 @@
+"""``Bridge``: routes between the mapped Discord channels and the companion service.
+
+It never touches the gateway, so tests drive it with fakes. The turns with a screenshot, ``/rp`` and the history commands
+are base classes in ``bridge_screen``, ``bridge_roleplay`` and ``bridge_history``; the turns themselves, what the service
+sends back, and voice are here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+import logging
+from typing import Any
+import uuid
+
+import discord
+
+from discord_bot.bridge_history import HistoryViews
+from discord_bot.bridge_roleplay import RoleplayThreads
+from discord_bot.bridge_screen import SCREENSHOT_FAILED_NOTE, ScreenTurns, take_screenshot
+from discord_bot.config import DiscordConfig
+from discord_bot.messages import SERVICE_DOWN, posted_for, read_attachments, send, terminal_prefix, voice_prefix
+from discord_bot.rp import ThreadRegistry
+from discord_bot.service_client import ServiceUnavailable
+from discord_bot.voice import VoiceController, VoiceError
+from discord_bot.voice_follow import VoiceFollow
+from discord_bot.voice_receive import VoiceReceiver
+from discord_bot.watch import ScreenWatch
+
+log = logging.getLogger("discord_bot")
+
+REMEMBERED_REQUESTS = 200
+REMEMBERED_MESSAGES = 20  # user messages the bot can still react to
+REACTION_QUOTE_CHARS = 200  # how much of a reacted-to message is sent along
+REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
+TYPING_TIMEOUT_S = 60.0  # "typing…" ends by then, also if the answer never comes
+ERROR_TEXT = {
+    "busy": "Still answering the last messages. Try again in a moment.",
+    "GeminiRateLimitError": "Rate limited by Gemini. Try again in a bit.",
+    "MissingAPIKeyError": "No Gemini key is set up yet.",
+}
+
+
+class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
+    """Routes between the mapped Discord channels and the companion service."""
+
+    def __init__(self, config: DiscordConfig, service: Any, registry: ThreadRegistry | None = None) -> None:
+        self.config = config
+        self.service = service
+        self.roleplays = registry or ThreadRegistry()  # thread id -> roleplay chat
+        self.channel: Any | None = None  # the main channel (chat_channel_id); set once the bot is ready
+        self.channels: dict[int, Any] = {}  # the other mapped channels, by id
+        self.bot_user_id: int | None = None
+        self._pending: OrderedDict[str, Any] = OrderedDict()  # request id of our own turn -> its channel
+        self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
+        self._typing_tasks: dict[str, asyncio.Task[None]] = {}  # request id -> shows "typing…" in its channel
+        self._done_events: dict[str, asyncio.Event] = {}  # request id -> set once the turn is answered
+        self._logged_no_message = False
+        self.voice = VoiceController(VoiceReceiver(config, self.on_speech))
+        self.follow = VoiceFollow(config, self.voice, self.report_voice)
+        self._reported_voice: tuple[bool, bool, int | None] = (False, False, None)  # what the service knows
+        self._speech = 0  # counts spoken replies, so that a slow older one cannot cut off a newer one
+        self._speech_tasks: set[asyncio.Task[None]] = set()
+        self.watch = ScreenWatch(config.watch)
+        self._watch_request: str | None = None  # the last turn /watch sent
+
+    # ---------------------------------------------------- Discord -> service
+
+    def _channel(self, channel_id: int) -> Any:
+        return self.channels.get(channel_id, self.channel)
+
+    def _speaker(self, user: Any) -> dict[str, Any]:
+        return {"id": str(user.id), "name": user.display_name, "is_owner": user.id == self.config.owner_user_id}
+
+    async def _send_turn(
+        self, text: str, channel: Any, speaker: dict[str, Any], *, message: Any = None, chat_id: str | None = None,
+        request_id: str | None = None, **extra: Any,
+    ) -> bool:
+        """Send one chat turn, into the channel's chat unless ``chat_id`` is given. The answer comes back to ``channel`` through ``on_event``."""
+        # Remembered before sending: the service can broadcast the turn before send_chat returns.
+        request_id = request_id or uuid.uuid4().hex
+        self._pending[request_id] = channel
+        while len(self._pending) > REMEMBERED_REQUESTS:
+            self._pending.popitem(last=False)
+        if message is not None:
+            self._track(request_id, message)
+        self._start_typing(request_id, channel)
+        sent = await self.service.send_chat(
+            text, chat_id=chat_id or self.config.chat_for(channel.id), request_id=request_id, speaker=speaker,
+            channel_id=channel.id, **extra
+        )
+        if sent is None:
+            self._pending.pop(request_id, None)
+            self._stop_typing(request_id)
+        return sent is not None
+
+    def _start_typing(self, request_id: str, channel: Any) -> None:
+        self._done_events[request_id] = done = asyncio.Event()
+        self._typing_tasks[request_id] = asyncio.create_task(self._typing_for(request_id, channel, done))
+
+    async def _typing_for(self, request_id: str, channel: Any, done: asyncio.Event) -> None:
+        """Show "typing…" until ``done`` (discord.py repeats it every 5 s). Never worth more than a log line."""
+        try:
+            async with channel.typing():
+                try:
+                    await asyncio.wait_for(done.wait(), TYPING_TIMEOUT_S)
+                except asyncio.TimeoutError:  # the answer may still come, so nothing is said in the channel
+                    log.warning("typing timed out for request_id=%s", request_id)
+        except (discord.DiscordException, OSError, asyncio.TimeoutError) as exc:  # Forbidden: no Send Messages here
+            log.debug("could not show typing (%s)", type(exc).__name__)
+        finally:
+            self._typing_tasks.pop(request_id, None)
+            self._done_events.pop(request_id, None)
+
+    def _stop_typing(self, request_id: str) -> None:
+        done, task = self._done_events.pop(request_id, None), self._typing_tasks.pop(request_id, None)
+        if done is not None:
+            done.set()
+        if task is not None:
+            task.cancel()  # it may still be waiting for Discord to accept the first "typing…"
+
+    def stop_all_typing(self) -> None:
+        """The service is gone, and with it the answers to what was asked."""
+        for request_id in list(self._typing_tasks):
+            self._stop_typing(request_id)
+
+    def listens_to(self, message: Any) -> bool:
+        """Whether this is a person's message in a mapped channel or a roleplay thread."""
+        if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
+            return False
+        return self.roleplays.get(message.channel.id) is not None or self.config.chat_for(message.channel.id) is not None
+
+    async def on_message(self, message: Any, *, said: str = "", attachments: list[Any] | None = None) -> None:
+        """A message in Discord -> a chat turn.
+
+        For features: ``said`` is added to what was typed, and ``attachments`` replaces those of the message.
+        """
+        if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
+            return
+        roleplay = self.roleplays.get(message.channel.id)
+        if roleplay is None and self.config.chat_for(message.channel.id) is None:
+            log.debug("ignoring a message in channel %s: not in [discord] channels, and no roleplay thread",
+                      message.channel.id)
+            return
+        if message.is_system():
+            return
+        if roleplay is not None:
+            await self._unarchive(message.channel)
+        image, notes = await read_attachments(message.attachments if attachments is None else attachments)
+        typed = message.clean_content.strip()
+        # A turn carries one image, and one the user attached is the one they mean. It is the owner's
+        # screen, so a guest's phrase is just text.
+        if image is None and self._asks_for_screen(message.author.id, typed):
+            image = await take_screenshot()
+            if image is None:
+                notes.append(SCREENSHOT_FAILED_NOTE)
+        text = "\n".join(part for part in (typed, said, *notes) if part)
+        if not text and image is None:
+            return  # a sticker, an embed, ...
+        reply_to = await self._reply_to(message)
+        speaker = self._speaker(message.author)
+        chat_id = roleplay["chat_id"] if roleplay is not None else None  # None = the channel's own chat
+        if not await self._send_turn(text, message.channel, speaker, message=message, chat_id=chat_id, image=image,
+                                     reply_to=reply_to):
+            await send(message.channel, SERVICE_DOWN)
+
+    async def _unarchive(self, thread: Any) -> None:
+        """Discord archives a quiet thread; it must be open before we answer in it."""
+        if not getattr(thread, "archived", False):
+            return
+        try:
+            await thread.edit(archived=False)
+        except (discord.DiscordException, OSError, asyncio.TimeoutError) as exc:  # posting reopens it as well
+            log.warning("could not unarchive a roleplay thread (%s)", type(exc).__name__)
+
+    async def on_reaction(self, payload: Any) -> None:
+        """Someone put an emoji on a message: if it is one of Neuro's, that is a chat turn."""
+        if payload.user_id == self.bot_user_id or self.config.chat_for(payload.channel_id) is None:
+            return
+        if payload.member is not None and payload.member.bot:
+            return
+        channel = self._channel(payload.channel_id)
+        try:
+            message = await channel.fetch_message(payload.message_id)
+        except Exception as exc:  # noqa: BLE001 - a reaction is never worth an error in the channel
+            log.warning("could not fetch a message someone reacted to (%s)", type(exc).__name__)
+            return
+        if message.author.id != self.bot_user_id:
+            return
+        owner = self.config.owner_name
+        if posted_for(message.content):
+            return  # someone's own words, only posted by the bot
+        is_owner = payload.user_id == self.config.owner_user_id
+        name = owner if is_owner else payload.member.display_name if payload.member is not None else "someone"
+        text = f'[{name} reacted {payload.emoji} to your message: "{message.content[:REACTION_QUOTE_CHARS]}"]'
+        speaker = {"id": str(payload.user_id), "name": name, "is_owner": is_owner}
+        if not await self._send_turn(text, channel, speaker, source="discord-reaction"):
+            await send(channel, SERVICE_DOWN)
+
+    def _track(self, request_id: str, message: Any) -> None:
+        self._messages[request_id] = message
+        while len(self._messages) > REMEMBERED_MESSAGES:
+            self._messages.popitem(last=False)
+
+    async def _react(self, event: dict[str, Any]) -> None:
+        """Put the emoji Neuro picked on the user's message."""
+        emoji = event.get("react")
+        if not emoji:
+            return
+        message = self._messages.get(str(event.get("request_id")))
+        if message is None:
+            if not self._logged_no_message:
+                self._logged_no_message = True
+                log.info("no Discord message to react to for this turn (logged once)")
+            return
+        try:
+            await message.add_reaction(emoji)
+        except discord.HTTPException as exc:  # not an emoji Discord knows, or no permission
+            log.warning("could not add a reaction (HTTP %s)", exc.status)
+        except (OSError, asyncio.TimeoutError) as exc:
+            log.warning("could not add a reaction (%s)", type(exc).__name__)
+
+    async def _reply_to(self, message: Any) -> dict[str, Any] | None:
+        """The message this one answers with Discord's Reply feature, or None if it is not a reply."""
+        reference = message.reference
+        if reference is None or reference.message_id is None:
+            return None
+        referenced = reference.resolved
+        if referenced is None:
+            try:
+                referenced = await message.channel.fetch_message(reference.message_id)
+            except Exception as exc:  # noqa: BLE001 - the message itself must still get through
+                log.warning("could not fetch a replied-to message (%s)", type(exc).__name__)
+        if referenced is None or isinstance(referenced, discord.DeletedReferencedMessage):
+            author_name, is_from_bot, content = "unknown", False, "(could not fetch)"
+        else:
+            author_name, content = referenced.author.display_name, referenced.content
+            is_from_bot = referenced.author.id == self.bot_user_id
+            if is_from_bot and (said := posted_for(content)):
+                is_from_bot, (author_name, content) = False, said
+        return {
+            "message_id": str(reference.message_id),
+            "author_name": author_name,
+            "is_from_bot": is_from_bot,
+            "content": content[:REPLY_QUOTE_CHARS],
+        }
+
+    # ---------------------------------------------------- service -> Discord
+
+    def _shows(self, event: dict[str, Any]) -> bool:
+        if event.get("display") == "all":
+            return True
+        return event.get("input_source") == "terminal" and self.config.mirror_terminal
+
+    def _target(self, event: dict[str, Any], source: Any) -> Any:
+        """Where an event is posted: the channel that asked, else the channel its chat is mapped to."""
+        origin = self._pending.get(str(event.get("request_id")))
+        if origin is not None:
+            return origin
+        if source == "terminal":  # the terminal mirror stays in the main channel, whatever chat is open there
+            return self.channel
+        return self._channel(self.config.channel_for(event.get("chat_id")))
+
+    async def on_event(self, event: dict[str, Any]) -> None:
+        if self.channel is None:
+            return
+        kind = event.get("type")
+        if kind in ("reply", "error"):
+            self._stop_typing(str(event.get("request_id")))  # before posting: Discord shows a late one for 10 s
+            for request_id in event.get("merged") or ():  # earlier messages that are answered by this one
+                self._stop_typing(str(request_id))
+                self._pending.pop(str(request_id), None)
+        if kind in ("reply", "proactive"):
+            target = self._target(event, event.get("input_source"))
+            self._pending.pop(str(event.get("request_id")), None)
+            reply = str(event.get("reply") or "")
+            if reply and self._shows(event):
+                await send(target, reply)
+                await self._react(event)
+            await self.report_voice(only_changes=True)
+            if event.get("speak") and self.voice.is_connected() and not self.voice.muted:
+                self._speech += 1
+                task = asyncio.create_task(self._speak_reply(str(event.get("id")), self._speech))
+                self._speech_tasks.add(task)
+                task.add_done_callback(self._speech_tasks.discard)
+        elif kind == "user_message":
+            source = str(event.get("source") or "other")
+            if source in ("discord", "discord-reaction", "discord-voice") or event.get("request_id") in self._pending:
+                return  # already in the channel
+            if source == "terminal" and not self.config.mirror_terminal:
+                return
+            prefix = terminal_prefix(self.config.owner_name) if source == "terminal" else f"[{source}] "
+            posted: list[Any] = []
+            await send(self._target(event, source), f"{prefix}{event.get('text') or ''}", posted)
+            if posted and event.get("request_id"):
+                self._track(str(event["request_id"]), posted[0])
+        elif kind == "error" and event.get("request_id") in self._pending:
+            code = str(event.get("error") or "error")
+            channel = self._pending.pop(event["request_id"])
+            if event["request_id"] == self._watch_request:  # nobody asked, so nobody waits for an answer
+                log.warning("a watch capture got no answer (%s)", code)
+                return
+            await send(channel, ERROR_TEXT.get(code, f"That didn't work ({code})."))
+
+    # ----------------------------------------------------------------- voice
+
+    async def on_speech(self, user_id: int, name: str, text: str) -> None:
+        """Someone who may talk to Neuro said something in the call: a chat turn, answered in the call."""
+        if self.channel is None:
+            return
+        chat_id = self.config.voice_chat_id
+        channel = self._channel(self.config.channel_for(chat_id))
+        speaker = {"id": str(user_id), "name": name, "is_owner": user_id == self.config.owner_user_id}
+        posted: list[Any] = []
+        if self.config.log_voice_transcripts:
+            await send(channel, voice_prefix(name) + text, posted)
+        image = None
+        if self._asks_for_screen(user_id, text):
+            image = await take_screenshot()
+            if image is None:
+                text = f"{text}\n{SCREENSHOT_FAILED_NOTE}"
+        if not await self._send_turn(text, channel, speaker, message=posted[0] if posted else None, chat_id=chat_id,
+                                     image=image, source="discord-voice"):
+            await send(channel, SERVICE_DOWN)
+
+    async def _speak_reply(self, reply_id: str, number: int) -> None:
+        try:
+            audio = await self.service.get_audio(reply_id)
+        except ServiceUnavailable as exc:
+            log.error("no audio for a reply (%s)", exc)
+            return
+        if audio and number == self._speech and not self.voice.muted:
+            await self.voice.play_bytes(audio)
+
+    async def report_voice(self, *, only_changes: bool = False) -> None:
+        """Tell the service whether we are in a call, so that it knows who should speak."""
+        channel = self.voice.channel
+        state = (channel is not None, self.voice.muted, channel.id if channel is not None else None)
+        if only_changes and state == self._reported_voice:
+            return
+        if await self.service.send_voice_state(*state):
+            self._reported_voice = state
+
+    async def join_voice(self, channel: Any) -> str:
+        if not self.config.voice_enabled:
+            return "voice disabled"
+        async with self.follow.lock:
+            try:
+                await self.voice.join(channel)
+            except VoiceError as exc:
+                return str(exc)
+            self.follow.joined_by_hand(channel)
+            await self.report_voice()
+        return f"joined {channel.name}"
+
+    async def leave_voice(self) -> str:
+        self.follow.left_by_hand()
+        async with self.follow.lock:
+            await self.voice.leave()
+            await self.report_voice()
+        return "left voice"
+
+    async def set_auto_voice(self, user: Any, on: bool, respond: Any) -> None:
+        """``/autovoice on|off``, until the bot restarts. Owner only."""
+        if user.id != self.config.owner_user_id:
+            await respond("Only my owner can change auto voice.")
+            return
+        if on and not self.config.voice_enabled:
+            await respond("voice disabled")
+            return
+        self.follow.enabled = on
+        await respond(self.follow.status_text())
+        await self.follow.reconcile()  # they may already be in a call
+
+    async def toggle_voice_mute(self) -> str:
+        muted = self.voice.toggle_mute()
+        await self.report_voice()
+        return "voice muted" if muted else "voice unmuted"
+
+    async def voice_status_text(self) -> str:
+        channel = self.voice.channel
+        where = f"in {channel.name}" if channel is not None else "not in a call"
+        where = f"{where} (muted)" if self.voice.muted else where
+        return f"{where}; {self.follow.status_text()}" if self.config.owner_user_id else where

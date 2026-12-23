@@ -14,8 +14,9 @@ from core.config import AppConfig  # noqa: E402
 from core.companion_service import CompanionService  # noqa: E402
 from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
-from discord_bot import bot as bot_module, voice as voice_module  # noqa: E402
-from discord_bot.bot import Bridge, NeuroBot  # noqa: E402
+from discord_bot import client as client_module, voice as voice_module  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
+from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.service_client import ServiceClient, ServiceUnavailable  # noqa: E402
 from discord_bot.voice import VoiceController  # noqa: E402
@@ -240,7 +241,7 @@ async def test_missing_ffmpeg_is_logged(error: Exception, monkeypatch: pytest.Mo
 
 
 async def test_being_thrown_out_of_the_call_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(bot_module, "VOICE_SETTLE_S", 0)
+    monkeypatch.setattr(client_module, "VOICE_SETTLE_S", 0)
     bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHAT_ID), service := FakeService())  # type: ignore[arg-type]
     bot.bridge.bot_user_id = BOT_ID
     await bot.bridge.join_voice(FakeVoiceChannel())

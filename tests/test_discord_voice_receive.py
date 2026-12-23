@@ -16,9 +16,10 @@ import pytest
 discord = pytest.importorskip("discord")
 pytest.importorskip("audioop")
 
-from discord_bot import bot as bot_module, voice_receive as receive_module  # noqa: E402
-from discord_bot.bot import Bridge, posted_for  # noqa: E402
+from discord_bot import bridge_screen as screen_part, voice_receive as receive_module  # noqa: E402
+from discord_bot.bridge import Bridge  # noqa: E402
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config  # noqa: E402
+from discord_bot.messages import posted_for  # noqa: E402
 from discord_bot.voice_receive import FrameDecoder, Segmenter, VoiceReceiver, decrypt, make_sink  # noqa: E402
 
 CHAT_ID, OWNER_ID, GUEST_ID = 42, 7, 8
@@ -542,7 +543,7 @@ async def test_the_transcript_can_be_left_out_and_the_chat_can_be_another_one() 
 
 async def test_only_the_owners_voice_can_trigger_a_screenshot(monkeypatch: pytest.MonkeyPatch) -> None:
     shots: list[int] = []
-    monkeypatch.setattr(bot_module, "capture_primary_png", lambda: shots.append(1) or b"\x89PNG")
+    monkeypatch.setattr(screen_part, "capture_primary_png", lambda: shots.append(1) or b"\x89PNG")
     bridge, _channel, service = _bridge(voice_listen="everyone", voice_wake_word="neuro")
     await bridge.on_speech(GUEST_ID, "Alice", "Neuro, look at my screen")
     await bridge.on_speech(OWNER_ID, "ricky", "Neuro, turn it off")
@@ -551,9 +552,9 @@ async def test_only_the_owners_voice_can_trigger_a_screenshot(monkeypatch: pytes
     assert shots == [1] and service.sent[-1]["image"] == (b"\x89PNG", "image/png")
 
     def broken() -> bytes:
-        raise bot_module.ScreenCaptureError("OSError")
+        raise screen_part.ScreenCaptureError("OSError")
 
-    monkeypatch.setattr(bot_module, "capture_primary_png", broken)
+    monkeypatch.setattr(screen_part, "capture_primary_png", broken)
     await bridge.on_speech(OWNER_ID, "ricky", "look at my screen")
     assert service.sent[-1]["image"] is None and "could not be taken" in service.sent[-1]["text"]
 
