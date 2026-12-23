@@ -293,7 +293,8 @@ They work in every mapped channel. All of `/rp` except `list` also works elsewhe
   thread are not sent to the companion.
 - `/remind in <10m> <text>` reminds you in the same channel (s, m, h or d, from 10 seconds to 30 days). `/reminders` lists
   yours and `/unremind <id>` cancels one.
-- `/search <query>` looks something up with Google and shows the sources (owner only while `[search] owner_only = true`).
+- `/search <query>` looks something up on the web and shows the sources (owner only while `[search] owner_only = true`). It needs a
+  LangSearch key: `python -c "import getpass, keyring; keyring.set_password('langsearch','api_key',getpass.getpass('Key: '))"`.
 - `/rp start <scenario> [title]` starts a roleplay in a new thread, `/rp list` lists the running ones. In the thread:
   `/rp status`, `/rp rename <new_title>` and `/rp end`. See Roleplay.
 - `/screenshot [text]` shows Neuro your screen (owner only, see Screenshots).

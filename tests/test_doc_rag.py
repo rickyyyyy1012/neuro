@@ -57,7 +57,7 @@ class FakeModel:
         self.calls.append((system, contents, kw))
         if isinstance(self.answer, Exception):
             raise self.answer
-        return TextAnswer(self.answer, [])
+        return TextAnswer(self.answer)
 
 
 def _rag(tmp_path: Path, max_file_mb: float = 5.0) -> tuple[DocRag, FakeModel, FakeEmbedder]:

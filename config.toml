@@ -79,8 +79,6 @@ voice_id = "841bfa596e554cffbfb850c94bd202b6"
 format = "mp3"
 timeout_s = 20.0
 
-[tts.voices] # tone -> Fish voice id: neutral, cheerful, angry, whisper, sleepy; one that is missing uses voice_id
-
 [quota]
 daily_limit = 500
 reserve_for_user = 100
@@ -112,7 +110,7 @@ max_per_user = 50
 [diary] # Discord /diary
 enabled = true
 
-[search] # Discord /search, with Google Search grounding
+[search] # Discord /search; needs a LangSearch key, see discord_bot/README.md
 owner_only = true
 
 [doc_rag] # Discord /doc

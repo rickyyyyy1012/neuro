@@ -146,8 +146,6 @@ class TTSSection:
     voice_id: str = ""  # Fish Audio reference_id; empty = default voice
     format: str = "mp3"
     timeout_s: float = 20.0
-    # Edited by hand only, so ``to_dict`` leaves it out.
-    voices: dict[str, str] = field(default_factory=dict)  # tone -> reference_id; a missing tone uses voice_id
 
 
 @dataclass(slots=True)
@@ -476,7 +474,6 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             voice_id=str(tts_raw.get("voice_id", "")),
             format=str(tts_raw.get("format", "mp3")),
             timeout_s=float(tts_raw.get("timeout_s", 20)),
-            voices={str(k).strip().lower(): str(v).strip() for k, v in tts_raw.get("voices", {}).items()},
         ),
         quota=QuotaSection(
             daily_limit=int(quota_raw.get("daily_limit", 500)),

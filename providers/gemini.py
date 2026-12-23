@@ -43,29 +43,8 @@ class MissingAPIKeyError(GeminiError):
     """Raised when neither GEMINI_API_KEY nor keyring entry is present."""
 
 
-class Source(NamedTuple):
-    """A web page that a grounded answer is based on."""
-
-    title: str
-    url: str
-
-
 class TextAnswer(NamedTuple):
     text: str
-    sources: list[Source]  # only with ``search=True``, and empty if the model did not search
-
-
-def _sources(response: Any) -> list[Source]:
-    """The web pages in the response's grounding metadata, without duplicates."""
-    found: dict[str, Source] = {}
-    for candidate in (getattr(response, "candidates", None) or [])[:1]:
-        metadata = getattr(candidate, "grounding_metadata", None)
-        for chunk in getattr(metadata, "grounding_chunks", None) or []:
-            page = getattr(chunk, "web", None)
-            url = getattr(page, "uri", None)
-            if url:
-                found.setdefault(url, Source(str(getattr(page, "title", None) or url), url))
-    return list(found.values())
 
 
 def resolve_api_key() -> str:
@@ -380,13 +359,9 @@ class GeminiProvider(LLMProvider):
         contents: list[dict[str, Any]],
         *,
         source: str,
-        search: bool = False,
         max_output_tokens: int | None = None,
     ) -> TextAnswer:
-        """One non-streaming plain-text call, with the errors and retries of ``generate_json``.
-
-        ``search`` lets the model use Google Search and returns the pages it used.
-        """
+        """One non-streaming plain-text call, with the errors and retries of ``generate_json``."""
 
         def config() -> Any:
             from google.genai import types
@@ -396,13 +371,12 @@ class GeminiProvider(LLMProvider):
                 system_instruction=system_instruction or None,
                 thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel[level_name]),
                 max_output_tokens=max_output_tokens or self._config.companion.max_output_tokens,
-                tools=[types.Tool(google_search=types.GoogleSearch())] if search else None,
             )
 
         def read(response: Any) -> TextAnswer | None:
             text = getattr(response, "text", None)
             text = text.strip() if isinstance(text, str) else ""
-            return TextAnswer(text, _sources(response)) if text else None
+            return TextAnswer(text) if text else None
 
         return await self._generate(
             system_instruction, contents, config, read, source=source, unusable="empty_response",

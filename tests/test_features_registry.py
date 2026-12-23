@@ -16,7 +16,7 @@ from core.companion_service import CompanionService
 from core.config import AppConfig, IdleSection, ModelSection, load_config, save_config
 from core.fakes import FakeBrain, FakeTTS
 from core.features._registry import FeatureContext, Route, feature_routes, load_features, tick_features
-from providers.gemini import GeminiError, GeminiProvider, Source
+from providers.gemini import GeminiError, GeminiProvider
 
 
 def _module(monkeypatch: pytest.MonkeyPatch, name: str, setup: Any) -> None:
@@ -111,17 +111,16 @@ async def test_bot_features_and_loops(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_new_sections_have_defaults_and_survive_a_save(tmp_path: Any) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
-        '[tts]\nvoice_id = "v"\n[tts.voices]\nAngry = " x "\n[memory.summaries]\nguest_summary_every_turns = 5\n'
+        '[memory.summaries]\nguest_summary_every_turns = 5\n'
         "[consolidation]\nhour_local = 4\n", encoding="utf-8")
     config = load_config(path)
-    assert config.tts.voices == {"angry": "x"}
     assert config.memory.summaries.enabled and config.memory.summaries.guest_summary_every_turns == 5
     assert (config.consolidation.enabled, config.consolidation.hour_local, config.consolidation.min_new_facts) == (True, 4, 10)
     assert config.reminders.max_per_user == 50 and config.search.owner_only and config.doc_rag.max_file_mb == 5
     assert config.diary.enabled and config.brain_ui.enabled and config.roleplay.cast_enabled
     save_config(config, path)
     again = load_config(path)
-    assert again.tts.voices == {"angry": "x"} and again.memory.summaries.guest_summary_every_turns == 5
+    assert again.memory.summaries.guest_summary_every_turns == 5
 
 
 class FakeModels:
@@ -144,26 +143,13 @@ def _provider(tmp_path: Any, *responses: Any) -> tuple[GeminiProvider, FakeModel
 CONTENTS = [{"role": "user", "parts": [{"text": "q"}]}]
 
 
-async def test_generate_text_with_search_returns_the_sources(tmp_path: Any) -> None:
-    pytest.importorskip("google.genai")
-    page = types.SimpleNamespace(web=types.SimpleNamespace(uri="https://a.example", title="A"))
-    untitled = types.SimpleNamespace(web=types.SimpleNamespace(uri="https://b.example", title=None))
-    metadata = types.SimpleNamespace(grounding_chunks=[page, page, untitled, types.SimpleNamespace(web=None)])
-    response = types.SimpleNamespace(text=" yes ", candidates=[types.SimpleNamespace(grounding_metadata=metadata)])
-    provider, models = _provider(tmp_path, response)
-    answer = await provider.generate_text("sys", CONTENTS, source="search", search=True, max_output_tokens=99)
-    assert answer == ("yes", [Source("A", "https://a.example"), Source("https://b.example", "https://b.example")])
-    config = models.calls[0]["config"]
-    assert config.tools[0].google_search is not None and config.max_output_tokens == 99
-    assert '"source": "search"' in (tmp_path / "requests.jsonl").read_text()
-
-
-async def test_generate_text_without_search_has_no_tools_and_an_empty_answer_fails(tmp_path: Any) -> None:
+async def test_generate_text_uses_no_tools_and_an_empty_answer_fails(tmp_path: Any) -> None:
     pytest.importorskip("google.genai")
     empty = types.SimpleNamespace(text=None, candidates=None)
     provider, models = _provider(tmp_path, types.SimpleNamespace(text="hi", candidates=None), empty, empty)
-    assert await provider.generate_text("", CONTENTS, source="diary") == ("hi", [])
-    assert models.calls[0]["config"].tools is None
+    assert await provider.generate_text("", CONTENTS, source="diary", max_output_tokens=99) == ("hi",)
+    assert models.calls[0]["config"].tools is None and models.calls[0]["config"].max_output_tokens == 99
+    assert '"source": "diary"' in (tmp_path / "requests.jsonl").read_text()
     with pytest.raises(GeminiError, match="empty response"):
         await provider.generate_text("", CONTENTS, source="diary")
     assert len(models.calls) == 3  # one retry

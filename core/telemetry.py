@@ -50,6 +50,14 @@ def log_request(
         print(f"telemetry warning: failed to write request log: {exc}", file=sys.stderr)
 
 
+OTHER_PROVIDERS = frozenset({"langsearch"})  # in the same log, but they do not use up Gemini's quota
+
+
+def _counts(entry: dict) -> bool:
+    """Whether an entry is a request that Gemini counts."""
+    return entry.get("ok") is True and entry.get("provider") not in OTHER_PROVIDERS
+
+
 # Gemini free-tier daily quotas reset at midnight Pacific Time, not UTC.
 # Notes: Google exposes no public endpoint for querying remaining quota, so this
 # local count is an estimate; an HTTP 429 (RESOURCE_EXHAUSTED) is the only
@@ -96,7 +104,7 @@ def count_by_source(
     path: Path | str = DEFAULT_REQUESTS_LOG,
     now: datetime | None = None,
 ) -> dict[str, int]:
-    """Count ok=True entries per ``source`` for one quota day (Pacific calendar date).
+    """Count ok=True Gemini entries per ``source`` for one quota day (Pacific calendar date).
 
     ``day`` defaults to the current quota day (from ``now`` or the wall clock).
     Entries written before ``source`` existed count as ``"chat"``.
@@ -108,7 +116,7 @@ def count_by_source(
     counts: dict[str, int] = {}
     try:
         for entry in _iter_entries(log_path):
-            if entry.get("ok") is not True or _entry_day(entry) != target:
+            if not _counts(entry) or _entry_day(entry) != target:
                 continue
             source = str(entry.get("source") or "chat")
             counts[source] = counts.get(source, 0) + 1
@@ -124,7 +132,7 @@ def today_ok_count(
     *,
     now: datetime | None = None,
 ) -> int:
-    """Return the count of ok=True entries since the most recent midnight Pacific Time.
+    """Return the count of ok=True Gemini entries since the most recent midnight Pacific Time.
 
     ``now`` (or the legacy alias ``today_utc``) pins the current instant for tests.
     """
@@ -145,7 +153,7 @@ def today_ok_count(
                     entry = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if entry.get("ok") is not True:
+                if not _counts(entry):
                     continue
                 raw_ts = entry.get("ts")
                 if not isinstance(raw_ts, str):

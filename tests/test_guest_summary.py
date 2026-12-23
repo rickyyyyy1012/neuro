@@ -34,7 +34,7 @@ class FakeModel:
         await self.go_on.wait()
         if self.error is not None:
             raise self.error
-        return TextAnswer(self.text, [])
+        return TextAnswer(self.text)
 
 
 class FakeQuota:
