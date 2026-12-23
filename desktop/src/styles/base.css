@@ -45,6 +45,12 @@ ul { padding: 0; list-style: none; }
 .input:disabled { color: var(--quiet); }
 select.input option { background: #101114; }
 
+/* Two or three buttons of which one is on. */
+.choice { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.choice button { padding: 3px 12px; background: none; border: 0; border-radius: 6px; color: var(--soft); font-family: var(--title); cursor: pointer; }
+.choice button:hover { color: var(--text); }
+.choice button[aria-pressed="true"] { background: var(--pressed); color: var(--text); font-weight: 600; }
+
 /* ----------------------------------------------------------------- pieces */
 
 .page { height: 100%; padding: 28px 32px 40px; overflow-y: auto; }
