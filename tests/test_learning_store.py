@@ -249,11 +249,11 @@ async def test_proactive_and_roleplay_turns(world: Any) -> None:
     assert learned.waiting_speakers() == []
 
 
-async def test_only_guests_turns_wait_for_a_summary(world: Any) -> None:
+async def test_everyones_turns_wait_for_a_summary_of_their_own(world: Any) -> None:
     brain, _model, learned = world
     await brain.companion_turn("mine")
     await brain.companion_turn("hers", input_source="discord", speaker=GUEST)
-    assert learned.waiting_speakers() == ["42"]
+    assert learned.waiting_speakers() == ["42", "owner"] and learned.waiting_turns("owner")[0]["user"] == "mine"
     assert learned.waiting_turns("42") == [{"user": "hers", "neuro": "Fine."}]
     brain.config.memory.summaries.enabled = False
     await brain.companion_turn("again", input_source="discord", speaker=GUEST)

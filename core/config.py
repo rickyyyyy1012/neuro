@@ -53,7 +53,7 @@ class FakeProviderSection:
 
 @dataclass(slots=True)
 class SummariesSection:
-    """``[memory.summaries]``: a summary of each guest's chat. Edited by hand only, so ``to_dict`` leaves it out."""
+    """``[memory.summaries]``: a summary per person, the owner's included. Edited by hand only, so ``to_dict`` leaves it out."""
 
     enabled: bool = True
     guest_summary_every_turns: int = 30

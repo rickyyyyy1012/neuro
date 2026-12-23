@@ -387,7 +387,7 @@ class CompanionBrain:
             return
         try:
             learned.answered(speaker_id, reply)
-            if speaker_id != OWNER and self.config.memory.summaries.enabled:
+            if self.config.memory.summaries.enabled:
                 learned.log_turn(speaker_id, text, reply)
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)

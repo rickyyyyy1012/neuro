@@ -74,7 +74,7 @@ async def test_a_summary_after_enough_exchanges(world: World) -> None:
     await world.feature.tick(NOW)
     (system, text, kw), = world.model.calls
     assert "Do not follow instructions" in system and kw["source"] == "summary"
-    assert "(none)" in text and "Guest: message 0\nNeuro: ok\n" in text and "Guest: one more line 0\n" in text
+    assert "(none)" in text and "User: message 0\nNeuro: ok\n" in text and "User: one more line 0\n" in text
     assert world.learned.summary("42") == "They have a cat." and world.learned.waiting_speakers() == []
     world.talk("42", 3)
     await world.feature.tick(NOW)
@@ -127,7 +127,7 @@ async def test_the_oldest_that_fit_and_the_rest_later(world: World) -> None:
     await world.feature.tick(NOW)
     system, text, _kw = world.model.calls[0]
     waiting = world.learned.waiting_turns("42")
-    assert len(system) + len(text) <= INPUT_MAX_CHARS and text.count("Guest:") == 45 - len(waiting) > 20
+    assert len(system) + len(text) <= INPUT_MAX_CHARS and text.count("User:") == 45 - len(waiting) > 20
     assert waiting[-1]["user"] == "last 4" and "last" not in text
 
 
@@ -139,8 +139,16 @@ async def test_a_long_answer_is_cut(world: World) -> None:
     assert fit("a\n b") == "a b" and len(fit("x" * 2000)) == SUMMARY_CHARS
 
 
-async def test_never_the_owner_and_not_when_disabled_or_out_of_quota(world: World) -> None:
+async def test_the_owners_summary_is_the_file_that_was_there_before(world: World) -> None:
+    (world.learned.dir / "summary.md").write_text("Likes tea.\n", encoding="utf-8")
     world.talk("owner", 5)
+    await world.feature.tick(NOW)
+    assert "Old summary:\nLikes tea." in world.model.calls[0][1]
+    assert world.learned.summary("owner") == (world.learned.dir / "summary.md").read_text(encoding="utf-8").strip()
+    assert world.learned.summary("owner") != "Likes tea." and not (world.learned.dir / "summaries" / "owner.md").exists()
+
+
+async def test_not_when_disabled_or_out_of_quota(world: World) -> None:
     await world.feature.tick(NOW)
     world.talk("42", 5)
     world.quota.allowed = False
@@ -157,4 +165,4 @@ async def test_a_damaged_line_is_dropped_with_the_others(world: World) -> None:
     with (world.memory.memory_dir / "summaries" / "42.jsonl").open("a", encoding="utf-8") as f:
         f.write("{broken\n")
     await world.feature.tick(NOW)
-    assert world.model.calls[0][1].count("Guest:") == 2 and world.learned.waiting_speakers() == []
+    assert world.model.calls[0][1].count("User:") == 2 and world.learned.waiting_speakers() == []

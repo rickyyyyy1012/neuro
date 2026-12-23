@@ -22,7 +22,7 @@ retrieval_top_k = 5
 embedding_model = "all-MiniLM-L6-v2"
 model_cache_dir = ".cache/fastembed" # where fastembed keeps the model; empty = the temp folder
 
-[memory.summaries] # a summary per guest; the owner keeps memory/summary.md
+[memory.summaries] # a summary per person; yours is memory/summary.md
 enabled = true
 guest_summary_every_turns = 30
 

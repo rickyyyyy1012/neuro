@@ -81,7 +81,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - `vectors.db` keeps turns and facts per speaker, across chats. A search ranks by similarity x importance x freshness (0.97 a day since
   last use). Old databases are upgraded when opened, after a copy (`vectors.db.bak`, `vectors.db.pre-consolidation.bak`).
-- `recent.jsonl` belongs to the chat that is open in the terminal. `summary.md` is the owner's; guests have `summaries/<id>.md`.
+- `recent.jsonl` belongs to the chat that is open in the terminal. `summary.md` is the owner's, guests have
+  `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps
   paraphrased personal facts out of `notes_to_self.md`; the code catches names, ids and word-for-word copies.
 - Other files in `memory/`: `diary/` (one entry per local day, never rewritten: delete the file to redo it), `persona_notes.md` (`/note`,
@@ -149,7 +150,6 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 ## Known issues
 
 - Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service has no fallback for them.
-- `memory/summary.md` is rewritten only by a terminal without a service (`maybe_summarize`), so it gets old while it stays in the prompt.
 - `discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening goes on; the cause is unknown.
 - The history does not store who spoke, so everyone in a channel shares its last messages in the prompt.
 - Answers to slash commands are public in their channel, also those of `/diary`, `/reminders` and `/note`.
