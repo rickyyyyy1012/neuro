@@ -85,6 +85,22 @@ describe("which chat is open", () => {
     expect(unansweredOf(run(sent, without, { type: "failed", requestId: "one", problem: "x" }))).toHaveLength(1);
   });
 
+  it("opens the newest one after the open one was deleted here, and a new one after the last", () => {
+    const state = start(loaded([message("user", "a")]), { type: "deleted", chatId: A });
+    expect(state).toMatchObject({ openId: B, history: null, visited: {} });
+    expect(state.chats).toEqual([chat(B, "Trip")]);
+    expect(run(state, { type: "deleted", chatId: B })).toMatchObject({ openId: null, history: [], chats: [] });
+  });
+
+  it("stays open when another one is deleted here, and what failed in that one is gone", () => {
+    const state = start(loaded([message("user", "a")]), send("one", "one", B), failure("busy", "one"), send("two", "two", A));
+    expect(state.unread).toEqual([B]);
+    const after = run(state, { type: "deleted", chatId: B }, { type: "listed", chats: [chat(A, "Companion")] });
+    expect(after).toMatchObject({ openId: A, unread: [] });
+    expect(waiting(after)).toEqual(["two waiting"]);
+    expect(shown(after)).toEqual(["u: a"]);
+  });
+
   it("shows a chat that was open before at once", () => {
     const state = start(loaded([message("user", "a"), message("assistant", "b")]), { type: "open", chatId: B });
     expect(state.history).toBeNull();

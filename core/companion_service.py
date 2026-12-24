@@ -32,6 +32,8 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          message, but no chat is created: 400 ``unknown_chat``. 400 ``invalid_turns`` too.
 - ``POST /history/new``               -> ``{"ok", "chat_id", "title"}``: a new, empty chat, which its first message names.
                                          A chat message for an id that does not exist goes to the active chat.
+- ``POST /history/delete`` ``{"chat_id"}`` -> ``{"ok"}``: deletes the chat's file, for good. Facts and backups keep what they
+                                         have. 404 ``not_found``; 409 ``busy`` during a turn, which could belong to it.
 - ``POST /rp/start``  ``{"scenario", "title"?}`` -> ``{"ok", "chat_id", "title", "scenario"}``: a new roleplay chat.
                                          Without a title the model makes one. 400 for a bad scenario.
 - ``POST /rp/rename`` ``{"chat_id", "new_title"}`` -> ``{"ok"}``; 404 if unknown, 400 without a title.
@@ -366,7 +368,7 @@ class CompanionService:
         self.bot_voice_muted = False
         self.bot_voice_channel_id: int | None = None
         self._voice_ws: web.WebSocketResponse | None = None
-        self.history = history if history is not None else ChatHistory()  # only /rp/* and /history/new write here
+        self.history = history if history is not None else ChatHistory()  # only /rp/*, /history/new and /history/delete write here
         self._titles: dict[str, tuple[tuple[int, int], str | None]] = {}  # see _chat_titles
         self._runner: web.AppRunner | None = None
         self._tasks: list[asyncio.Task[Any]] = []
@@ -394,6 +396,7 @@ class CompanionService:
         app.router.add_get("/history/{chat_id}/messages", self.history_messages)
         app.router.add_post("/history/append", self.history_append)
         app.router.add_post("/history/new", self.history_new)
+        app.router.add_post("/history/delete", self.history_delete)
         app.router.add_post("/rp/start", self.rp_start)
         app.router.add_post("/rp/rename", self.rp_rename)
         app.router.add_get("/rp/meta/{chat_id}", self.rp_meta)
@@ -672,6 +675,23 @@ class CompanionService:
             return web.json_response({"error": "unauthorized"}, status=401)
         # No title from the client: a Discord channel finds its chat by the title, and would take the new one.
         return web.json_response({"ok": True, "chat_id": self.history.create_chat(), "title": DEFAULT_TITLE})
+
+    async def history_delete(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        chat_id = str((await _json_body(request)).get("chat_id") or "")
+        if not self.history.exists(chat_id):  # by id only: a title can belong to more than one chat
+            return web.json_response({"error": "not_found"}, status=404)
+        if self._busy.locked():  # the answer would be lost, and what waits would go to the active chat
+            return web.json_response(
+                {"error": "busy", "message": "Neuro is answering a message. Try again in a moment."}, status=409)
+        try:
+            self.history.delete_chat(chat_id)
+        except OSError as exc:  # on Windows also while another program has the file open
+            print(f"companion service: could not delete a chat ({type(exc).__name__})", file=sys.stderr)
+            return web.json_response(
+                {"error": "not_deleted", "message": "The chat's file could not be deleted. Try again in a moment."}, status=500)
+        return web.json_response({"ok": True})
 
     async def rp_start(self, request: web.Request) -> web.Response:
         """Create a roleplay chat. Nothing is said in it yet."""

@@ -102,7 +102,7 @@ Limits:
 - If you open the roleplay in the terminal (F4), Neuro plays along there too, but those messages are mirrored to the main
   channel, not to the thread.
 - Neuro can still say something by itself in the main channel while you play in a thread.
-- If you delete the chat (F4), end the roleplay as well: messages in its thread would start a normal chat.
+- If you delete the chat (F4, or in the desktop app), end the roleplay as well: messages in its thread would start a normal chat.
 
 **Characters with a voice.** Put `Cast: Ana | <Fish voice id> Cast: Bob | <Fish voice id>` in the scenario. In a call each of them
 speaks with that voice, and the narrator with the usual one. A name without `| id` works too. `[roleplay] cast_enabled = false`

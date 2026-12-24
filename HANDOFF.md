@@ -170,6 +170,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - The brain page is a second webview over ours (`brain.rs`, Tauri's `unstable` feature), since it forbids to be framed. It has no permission for
   any command. What our page shows under it, toasts too, is hidden.
 - A turn for an unknown `chat_id` goes to the active chat, so a new chat comes from `POST /history/new`, with its first message only.
+- `POST /history/delete` deletes a chat's file, but not during a turn (409 `busy`): the answer would be lost, and what waits would go to
+  the active chat. Facts and backups are left alone.
 - **Settings** (`core/settings_schema.py`): fields and types come from the dataclasses in `core/config.py`. A new one also needs an entry in `DETAILS`: its
   text, its limits, and who must restart, looked up in the code that reads it. A test fails until then. Discord ids are strings there, because
   JavaScript cannot hold them, and read-only.

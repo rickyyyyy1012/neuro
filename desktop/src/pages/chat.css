@@ -11,13 +11,27 @@
 .chat .chats .input { width: auto; }
 .chat .chats .problem { flex-wrap: wrap; }
 .chat .chats ul { flex: 1; min-height: 0; padding-bottom: 16px; overflow-y: auto; scrollbar-gutter: stable; }
-.chat .chats li button { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: 6px; color: var(--soft); text-align: left; cursor: pointer; }
-.chat .chats li button:focus-visible { outline-offset: -2px; }
-.chat .chats li button:hover { background: var(--raised); color: var(--text); }
-.chat .chats li button[aria-current] { background: var(--pressed); color: var(--text); }
+.chat .chats .open { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: 6px; color: var(--soft); text-align: left; cursor: pointer; }
+.chat .chats .open:focus-visible { outline-offset: -2px; }
+.chat .chats .open:hover { background: var(--raised); color: var(--text); }
+.chat .chats .open[aria-current] { background: var(--pressed); color: var(--text); }
+.chat .chats li { position: relative; }
+.chat .chats li:hover .open { background: var(--raised); color: var(--text); }
+.chat .chats li:hover .open[aria-current] { background: var(--pressed); }
+.chat .chats .delete { position: absolute; top: 50%; right: 5px; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; transform: translateY(-50%); background: none; border: 0; border-radius: 5px; color: var(--soft); opacity: 0; cursor: pointer; }
+.chat .chats li:hover .delete, .chat .chats .delete:focus-visible { opacity: 1; }
+.chat .chats .delete:hover { background: var(--pressed); color: var(--bad); }
+.chat .chats li:has(.delete):hover .when, .chat .chats li:has(.delete:focus-visible) .when { visibility: hidden; } /* the button is there */
 .chat .chats .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat .chats .when { flex: none; color: var(--quiet); font-size: 12px; }
 .chat .chats .unread { flex: none; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+
+.chat .confirm { width: 420px; max-width: calc(100vw - 48px); margin: auto; padding: 20px 22px; background: #101114; border: 1px solid var(--line-strong); border-radius: 10px; color: var(--text); }
+.chat .confirm::backdrop { background: rgba(0, 0, 0, 0.6); }
+.chat .confirm h2 { overflow-wrap: anywhere; }
+.chat .confirm p { margin-top: 10px; color: var(--soft); }
+.chat .confirm footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.chat .confirm .danger { border-color: var(--bad); color: var(--bad); }
 
 /* ------------------------------------------------------------ conversation */
 

@@ -507,6 +507,41 @@ async def test_a_new_chat(tmp_path: Path) -> None:
         await server.stop()
 
 
+async def test_a_chat_is_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    history = ChatHistory(tmp_path / "history")
+    kept, gone = history.create_chat("Companion"), history.create_chat("Trip")
+    history.set_last_chat_id(gone)
+    server, base = await _start(history=history)
+    try:
+        async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {server.token}"}) as s:
+            async def delete(**kw: Any) -> tuple[int, str | None]:
+                async with s.post(f"{base}/history/delete", **kw) as r:
+                    return r.status, (await r.json()).get("error")
+
+            async with aiohttp.ClientSession() as anyone, anyone.post(f"{base}/history/delete", json={"chat_id": gone}) as r:
+                assert r.status == 401
+            for body in ({}, {"chat_id": "Trip"}, {"chat_id": "../last"}, {"chat_id": "2020-01-01-0000"}, {"chat_id": [gone]}):
+                assert await delete(json=body) == (404, "not_found")
+            assert await delete(data=b"{") == (404, "not_found")
+            async with server._busy:  # noqa: SLF001 - a turn is running
+                assert await delete(json={"chat_id": gone}) == (409, "busy")
+            with monkeypatch.context() as patch:
+                def in_use(_chat_id: str) -> None:
+                    raise PermissionError
+
+                patch.setattr(history, "delete_chat", in_use)
+                assert await delete(json={"chat_id": gone}) == (500, "not_deleted")
+            assert len(history.list_chats()) == 2
+
+            assert await delete(json={"chat_id": gone}) == (200, None)
+            assert [chat.id for chat in history.list_chats()] == [kept] and history.last_chat_id() == kept
+            assert await delete(json={"chat_id": gone}) == (404, "not_found")
+            async with s.get(f"{base}/history/list") as r:
+                assert [chat["chat_id"] for chat in await r.json()] == [kept]
+    finally:
+        await server.stop()
+
+
 class EchoModel:
     async def generate_json(self, _system: str, contents: list[Any], _schema: Any, *_: Any, **__: Any) -> dict[str, Any]:
         return {"reply": f"you said: {contents[-1]['parts'][0]['text']}", "mood_delta": {}, "new_memory": None, "react": None}
