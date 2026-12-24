@@ -1,6 +1,6 @@
 """The owner's notes on how Neuro should behave: ``<memory_dir>/persona_notes.md``, one ``- line`` per note.
 
-The Discord bot writes them (``/note add``, ``discord_bot/features/misc_cmds.py``) and the brain reads them into the
+The Discord bot writes them (``/note add | remove``, ``discord_bot/features/misc_cmds.py``) and the brain reads them into the
 prompt, so there is no ``setup``. They may also be edited by hand; a line without the dash counts as a note too.
 """
 
@@ -57,6 +57,14 @@ def notes_block(memory_dir: Path | str) -> str:
     return "\n".join(f"- {one_line(note, NOTE_MAX_CHARS)}" for note in read_notes(memory_dir))
 
 
+def _save(memory_dir: Path | str, notes: list[str], sleep: Callable[[float], None]) -> None:
+    path = Path(memory_dir) / NOTES_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(f"- {line}\n" for line in notes), encoding="utf-8")
+    retry_in_use(lambda: os.replace(tmp, path), sleep)
+
+
 def add_note(memory_dir: Path | str, text: str, *, sleep: Callable[[float], None] = time.sleep) -> tuple[int, int]:
     """Add a note; returns how many there are now, and how many old ones were dropped for it.
 
@@ -68,15 +76,27 @@ def add_note(memory_dir: Path | str, text: str, *, sleep: Callable[[float], None
         raise NoteError("What should I note?")
     if len(note) > NOTE_MAX_CHARS:
         raise NoteError(f"That note is too long: {NOTE_MAX_CHARS} characters at most, this one has {len(note)}.")
-    path = Path(memory_dir) / NOTES_NAME
     try:
         notes = retry_in_use(lambda: load_notes(memory_dir), sleep)
     except (OSError, UnicodeError) as exc:
         raise NoteError(f"I can't read `{NOTES_NAME}`, so I left it as it is and did not add the note.") from exc
     notes.append(note)
     kept = notes[-MAX_NOTES:]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("".join(f"- {line}\n" for line in kept), encoding="utf-8")
-    retry_in_use(lambda: os.replace(tmp, path), sleep)
+    _save(memory_dir, kept, sleep)
     return len(kept), len(notes) - len(kept)
+
+
+def remove_note(memory_dir: Path | str, number: int, *, sleep: Callable[[float], None] = time.sleep) -> tuple[str, int]:
+    """Remove the note with this number in ``load_notes``, from 1; returns its text and how many are left.
+
+    Raises like ``add_note``.
+    """
+    try:
+        notes = retry_in_use(lambda: load_notes(memory_dir), sleep)
+    except (OSError, UnicodeError) as exc:
+        raise NoteError(f"I can't read `{NOTES_NAME}`, so I left it as it is and did not remove the note.") from exc
+    if not 1 <= number <= len(notes):
+        raise NoteError(f"There is no note {number}. `/note list` shows the numbers.")
+    removed = notes.pop(number - 1)
+    _save(memory_dir, notes, sleep)
+    return removed, len(notes)

@@ -106,10 +106,25 @@ async def test_add_and_list(tmp_path: Path, notes_file: Path) -> None:
     assert await commands("note list") == "1. be nicer é\n2. - no puns"
 
 
+async def test_remove(tmp_path: Path, notes_file: Path) -> None:
+    commands = Commands(tmp_path)
+    assert "no note 1" in await commands("note remove", 1) and not notes_file.exists()
+    for note in ("one", "two", "three"):
+        add_note(tmp_path, note)
+    for number in (0, -1, 4):
+        assert f"no note {number}." in await commands("note remove", number)
+    assert read_notes(tmp_path) == ["one", "two", "three"]
+    assert await commands("note remove", 2) == "Removed: two (2 left)"
+    assert await commands("note list") == "1. one\n2. three"
+    assert await commands("note remove", 2) == "Removed: three (1 left)"
+    assert await commands("note remove", 1) == "Removed: one (0 left)"
+    assert await commands("note list") == feature.NO_NOTES and notes_block(tmp_path) == ""
+
+
 async def test_only_the_owner(tmp_path: Path, notes_file: Path) -> None:
     add_note(tmp_path, "secret")
     commands, nobody = Commands(tmp_path), Commands(tmp_path, owner=0)
-    for name, args in (("note add", ("x",)), ("note list", ())):
+    for name, args in (("note add", ("x",)), ("note list", ()), ("note remove", (1,))):
         assert await commands(name, *args, user=GUEST) == feature.OWNER_ONLY
         assert await nobody(name, *args, user=0) == feature.NO_OWNER
     assert read_notes(tmp_path) == ["secret"]
@@ -137,6 +152,7 @@ async def test_an_unreadable_file_is_left_alone(tmp_path: Path, notes_file: Path
     notes_file.write_bytes(b"- ok\n\xff\xfe\n")
     commands = Commands(tmp_path)
     assert "did not add the note" in await commands("note add", "x")
+    assert "did not remove the note" in await commands("note remove", 1)
     assert await commands("note list") == feature.UNREADABLE
     assert notes_file.read_bytes() == b"- ok\n\xff\xfe\n"
     assert read_notes(tmp_path) == [] and notes_block(tmp_path) == ""
@@ -169,6 +185,11 @@ async def test_a_file_in_use_is_tried_again(
 
     monkeypatch.setattr(persona_notes.os, "replace", replace)
     monkeypatch.setattr(persona_notes, "FILE_RETRY_S", 0)
-    answer = await Commands(tmp_path)("note add", "new")
+    commands = Commands(tmp_path)
+    answer = await commands("note add", "new")
     assert answer == ("Noted (2 of 40)." if saved else feature.NOT_SAVED)
     assert read_notes(tmp_path) == (["old", "new"] if saved else ["old"])
+    left[0] = failures
+    answer = await commands("note remove", 1)
+    assert answer == ("Removed: old (1 left)" if saved else feature.NOT_REMOVED)
+    assert read_notes(tmp_path) == (["new"] if saved else ["old"])

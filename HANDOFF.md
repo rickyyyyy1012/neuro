@@ -9,7 +9,7 @@ Read this first in a new session, then only the files that your task needs. Rule
 ```
 neuro.cmd      -> launcher.py: service and bot hidden, terminal chat in front
 neuro_tray.pyw -> service and bot only, behind a tray icon
-neuro.exe      -> desktop/: the same behind a tray icon, with a window: chat, brain, memory, settings, status
+neuro.exe      -> desktop/: the same behind a tray icon, with a window: chat, brain, memory, backups, settings, status
 
 terminal chat (ui/)          --client=terminal--+--> companion service (core/companion_service.py, 127.0.0.1)
 Discord bot   (discord_bot/) --client=discord---+      brain -> Gemini, history, memory, features, Fish TTS
@@ -107,7 +107,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps
   paraphrased personal facts out of `notes_to_self.md`; the code catches names, ids and word-for-word copies.
 - Other files in `memory/`: `diary/` (one entry per local day, never rewritten: delete the file to redo it), `persona_notes.md` (`/note`,
-  written by the bot; edit it to remove one), `doc_vectors.db` (`/doc`, separate from the memory), `mood.json`, `brief_state.json`.
+  written by the bot, may be edited by hand), `doc_vectors.db` (`/doc`, separate from the memory), `mood.json`, `brief_state.json`.
 - fastembed and sentence-transformers give the same vectors. The latter is the stand-in on 3.15, for a terminal without a service.
 
 ## Discord text
@@ -219,7 +219,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, `/personality`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
 - The nightly pass with the real Gemini, the brain page, and the tray with the real service.
-- The desktop app with the real bot, model and keys. Its exe was tried on 2026-12-23 against throwaway folders with a stub model.
+- The desktop app with the real bot, model and keys. Its exe was tried on 2026-12-23 against throwaway folders with a stub model,
+  and deleting chats in the same way on 2026-12-24.
 - `python -m core.restore` on the real memory (all backups up to 2026-12-24 were restored into a throwaway folder), hourly backups in the real
   service, and the Backups page in the real app (tried in a browser with made-up data).
 - The streamed voice, the repair of a lost voice connection, a new reply cutting off the last one, and emoji being left out of speech.
