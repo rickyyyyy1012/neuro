@@ -88,7 +88,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   That needs `"latency": "balanced"`, mp3, and ffmpeg's `-probesize 32`; a few requests take over 5 s at Fish itself.
 - **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down.
 - She sees only 12 messages, so she cannot notice her habits: `worn_phrases` lists her last openers and repeated phrases in the prompt.
-- **Personalities** (`core/personality.py`, `/personality`): only who she is and how she talks differs; the output rules in `core/persona.py` are
+- **Personalities** (`core/personality.py`, `/personality`): the default is in the code, the user's own are in `memory/personalities.toml` (read at start). Only who she is and how she talks differs; the output rules in `core/persona.py` are
   shared. The brain reads `memory/personality.json` on every turn. The history notes the voice of each reply; while one in another voice is
   among the 12 messages, the prompt tells her not to copy it (`SWITCHED_PROMPT`), else a dry chat stays dry. The command is not recorded in
   the chat, and `SUMMARY_PROMPT` leaves her tone and role out, so that neither reaches her memory. Guests and roleplays get the default.

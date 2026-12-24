@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from core import companion_service, personality
+from core.backups import MEMORY_FILES
 from core.brain import HISTORY_TURNS, CompanionBrain, in_another_voice
 from core.config import AppConfig, PathsSection, save_config
 from core.features import persona_notes
@@ -18,7 +19,7 @@ from core.features.guest_summary import SUMMARY_PROMPT
 from core.history import ChatHistory
 from core.mood import MoodState
 from core.persona import COMPANION_SYSTEM_PROMPT, JSON_RULE, build_system_instruction, companion_prompt
-from core.personality import DEFAULT, FILE_NAME, PERSONALITIES, select, selected
+from core.personality import DEFAULT, FILE_NAME, OWN_FILE, PERSONALITIES, Personality, read_own, select, selected
 
 NOW = datetime(2026, 12, 23, 18, 0, tzinfo=timezone.utc)
 OWNER_ID, GUEST_ID, CHANNEL_ID = 7, 8, 42
@@ -62,6 +63,41 @@ def test_the_change_is_mentioned_only_when_it_shows(name: str) -> None:
 
 def test_her_role_stays_out_of_what_she_remembers() -> None:
     assert "Leave out her tone, her affection and any role of hers" in SUMMARY_PROMPT
+
+
+# ----------------------------------------------------- the user's own ones
+
+PIRATE = '[pirate]\nwho = "a pirate."\nmanner = """\n- Say arr.\n"""\nswitched = "Arr."\n'
+
+
+def test_own_personalities_are_read_from_a_file(tmp_path: Path) -> None:
+    path = tmp_path / "personalities.toml"
+    assert read_own(path) == {}
+    path.write_text("\ufeff" + PIRATE, encoding="utf-8")  # Notepad
+    assert read_own(path) == {"pirate": Personality(who="a pirate.", manner="- Say arr.", switched="Arr.")}
+
+
+@pytest.mark.parametrize("content", [
+    "[pirate", "pirate = 3", '[pirate]\nwho = "x"', PIRATE.replace("a pirate.", " "), PIRATE.replace('"Arr."', "3"),
+    PIRATE.replace("[pirate]", "[default]"), PIRATE.replace("[pirate]", f"[{'x' * 101}]"),
+])
+def test_a_mistake_in_the_file_does_not_stop_her(tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str) -> None:
+    path = tmp_path / "personalities.toml"
+    path.write_text(content, encoding="utf-8")
+    assert read_own(path) == {}
+    error = capsys.readouterr().err
+    assert "personalities.toml" in error and "pirate" not in error
+
+
+def test_not_more_than_discord_can_list(tmp_path: Path) -> None:
+    path = tmp_path / "personalities.toml"
+    path.write_text("\n".join(PIRATE.replace("[pirate]", f"[p{n}]") for n in range(30)), encoding="utf-8")
+    assert len(read_own(path)) == 24  # and the default
+
+
+def test_the_file_stays_on_the_pc() -> None:
+    assert OWN_FILE.parent == Path(__file__).resolve().parents[1] / "memory" and OWN_FILE.name in MEMORY_FILES
+    assert "/memory/" in (OWN_FILE.parents[1] / ".gitignore").read_text("utf-8").splitlines()
 
 
 # ----------------------------------------------------------------- the file
