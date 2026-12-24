@@ -24,7 +24,6 @@ from providers.fake import FakeProvider
 from ui.chat import ChatApp
 
 NOW = datetime(2026, 12, 22, 21, 15, tzinfo=timezone.utc)
-REPO = Path(__file__).resolve().parents[1]
 SCENARIO = "a noir detective and a talking cat {in} 1940s London"
 RAW = {
     "reply": "Rain again.", "mood_delta": {"energy": 0.2, "mischief": 0.2}, "new_memory": "The user is a detective.",
@@ -352,10 +351,11 @@ async def test_the_terminal_without_a_service_follows_the_chat_too(tmp_path: Pat
 
 
 def test_roleplay_section(tmp_path: Path) -> None:
-    assert load_config(REPO / "config.toml").roleplay == RoleplaySection(600)
     path = tmp_path / "config.toml"
-    path.write_text("[roleplay]\nreply_max_chars = 200\n", encoding="utf-8")
+    path.write_text("[roleplay]\n", encoding="utf-8")
+    assert load_config(path).roleplay == RoleplaySection(reply_max_chars=600, cast_enabled=True)  # the defaults
+    path.write_text("[roleplay]\nreply_max_chars = 200\ncast_enabled = false\n", encoding="utf-8")
     config = load_config(path)
-    assert config.roleplay.reply_max_chars == 200
+    assert config.roleplay == RoleplaySection(reply_max_chars=200, cast_enabled=False)
     save_config(config, path)  # a save from the terminal keeps the section
-    assert load_config(path).roleplay.reply_max_chars == 200
+    assert load_config(path).roleplay == RoleplaySection(reply_max_chars=200, cast_enabled=False)

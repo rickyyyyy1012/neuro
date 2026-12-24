@@ -341,9 +341,10 @@ def test_config_round_trip(tmp_path: Path) -> None:
     assert back.idle.quiet_after_s == 12 and back.companion.orphan_timeout_s == 5
 
 
-def test_repo_config_has_no_orb_or_stt_left() -> None:
-    path = Path(__file__).resolve().parents[1] / "config.toml"
+def test_a_saved_config_has_no_orb_or_stt_left(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    save_config(AppConfig(), path)
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     assert not {"orb", "stt", "sfx"} & set(raw) and not {"orb", "stt", "sfx"} & set(AppConfig().to_dict())
-    assert "voice_mute_orb" not in raw["discord"] and "port" not in raw["companion"]
+    assert "voice_mute_orb" not in raw.get("discord", {}) and "port" not in raw["companion"]
     assert load_config(path).idle.screen_checkin is False  # opt-in, off by default

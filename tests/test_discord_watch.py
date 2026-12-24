@@ -27,7 +27,6 @@ from tests.test_discord_bot import (  # noqa: E402
     CHANNEL_ID, FRIENDS_ID, OWNER_ID, TWO_CHANNELS, FakeChannel, FakeInteraction, FakeService,
 )
 
-REPO = Path(__file__).resolve().parents[1]
 OWNER = types.SimpleNamespace(id=OWNER_ID, display_name="Ric")
 GUEST = types.SimpleNamespace(id=8, display_name="Alice")
 START = 1_000_000.0
@@ -254,9 +253,8 @@ async def test_a_watch_turn_goes_to_the_channels_chat(tmp_path: Path) -> None:
 
 
 def test_watch_config(tmp_path: Path) -> None:
-    assert load_config(REPO / "config.toml").watch == WatchSection(interval_s=600, max_per_hour=6)
     path = tmp_path / "config.toml"
-    assert load_config(path).watch == WatchSection()
+    assert load_config(path).watch == WatchSection(interval_s=600, max_per_hour=6)  # the defaults
     path.write_text("[watch]\ninterval_s = 60\nmax_per_hour = 3\n", encoding="utf-8")
     config = load_config(path)
     assert load_discord_config(path).watch == config.watch == WatchSection(interval_s=60, max_per_hour=3)
