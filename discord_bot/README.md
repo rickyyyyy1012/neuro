@@ -290,6 +290,15 @@ Settings under `[voice_notes]`; restart the bot after a change: `enabled = false
 are only mentioned to Neuro by name. Of a long recording only the first 5 minutes are heard. The first voice note takes a few
 seconds longer, because the model is loaded; it is freed after 2 minutes without one.
 
+## Your own Discord profile
+
+While Neuro runs and the Discord app is open on the same PC, your profile and the member list say "Training Neuro", with the bot's
+picture, how long she has been running, and a line like `20 memories · 4 links · 6% load`. Load is how much of today's Gemini requests is
+used up. Pointing at the picture shows today's messages and the number of topics. It is renewed every minute, and goes away when Neuro is closed.
+
+**Everyone who can see your profile sees it.** It has numbers only, never what Neuro remembers. If it does not show up, look in Discord's
+settings whether your activity is shared. To turn it off, set `enabled = false` under `[rich_presence]` and restart the bot.
+
 ## Daily brief
 
 With `[brief] enabled = true` (off by default) Neuro posts one message a day, at or after `time_local` ("HH:MM", the time of the

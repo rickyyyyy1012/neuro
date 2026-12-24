@@ -45,6 +45,7 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   `/settings`, `/keys`, `/memory/list`, `/history/new`, more in `/status`.
 - **After 29:** `python -m core.restore`, a backup every hour instead of one a day (`every_hours` replaced `interval_hours`), in a folder per
   day, and the desktop app's Backups page (`/backups...`).
+- **Rich presence** (2026-12-24): "Training Neuro" with live numbers on the user's own Discord profile.
 
 There were no phases 12b, 18 and 19 in the documents.
 

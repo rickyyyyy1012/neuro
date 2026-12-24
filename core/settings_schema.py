@@ -114,7 +114,7 @@ TITLES = {
     "roleplay": "Roleplay", "service": "Service", "discord": "Discord", "watch": "Screen watch", "tts": "Voice",
     "quota": "Daily limit", "idle": "Speaking up", "backup": "Backups", "reminders": "Reminders", "diary": "Diary",
     "search": "Web search", "doc_rag": "Documents", "brain_ui": "Brain page", "consolidation": "Nightly tidying",
-    "voice_notes": "Voice notes", "tts_say": "/say", "brief": "Daily brief", "tools": "Tools",
+    "voice_notes": "Voice notes", "rich_presence": "Discord profile", "tts_say": "/say", "brief": "Daily brief", "tools": "Tools",
 }
 
 _BY_HAND = "Change it in config.toml, and restart everything."
@@ -307,6 +307,9 @@ DETAILS: dict[str, Details] = {
     "voice_notes.enabled": Details(
         label="Voice notes", restart=BOT, help="Neuro answers audio files in her channels. They are transcribed on this PC."),
     "voice_notes.max_mb": Details(label="Largest file", min=0.1, max=500, restart=BOT, help="In MB."),
+    "rich_presence.enabled": Details(
+        label="Show on my profile", restart=BOT,
+        help="While Neuro runs, your own Discord profile says \"Training Neuro\", with how many memories and links she has."),
     "tts_say.max_chars": Details(label="Longest text", min=1, max=6000, restart=LIVE, help="In characters, for /say."),
     "brief.enabled": Details(
         label="Daily brief", restart=LIVE, help="A message each day: yesterday, today's reminders, and something Neuro remembers."),
