@@ -125,6 +125,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Private reminders: if Discord refuses the direct message, the user is told once in the channel, without the text, and it is tried for
   about a day.
 
+- "Training Neuro" on the user's own profile (`features/rich_presence.py`) goes through the local pipe of the Discord app, not through the bot's
+  login. The bot does it because it knows its application id and picture. The numbers are the `stats` of `GET /brain/data`.
+
 ## Discord voice
 
 - Path in: voice_recv's raw frames -> our own DAVE decrypt -> 16 kHz mono -> `Segmenter` (energy) -> Whisper -> `Bridge.on_speech`.

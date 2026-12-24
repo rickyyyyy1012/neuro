@@ -225,6 +225,13 @@ class VoiceNotesSection:
 
 
 @dataclass(slots=True)
+class RichPresenceSection:
+    """"Training Neuro" on the user's own Discord profile. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+
+
+@dataclass(slots=True)
 class TTSSaySection:
     """Discord ``/say``. Edited by hand only, so ``to_dict`` leaves it out."""
 
@@ -282,6 +289,7 @@ class AppConfig:
     brain_ui: BrainUISection = field(default_factory=BrainUISection)
     consolidation: ConsolidationSection = field(default_factory=ConsolidationSection)
     voice_notes: VoiceNotesSection = field(default_factory=VoiceNotesSection)
+    rich_presence: RichPresenceSection = field(default_factory=RichPresenceSection)
     tts_say: TTSSaySection = field(default_factory=TTSSaySection)
     brief: BriefSection = field(default_factory=BriefSection)
     tools: ToolsSection = field(default_factory=ToolsSection)
@@ -523,6 +531,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             enabled=bool(voice_notes_raw.get("enabled", True)),
             max_mb=float(voice_notes_raw.get("max_mb", 10)),
         ),
+        rich_presence=RichPresenceSection(enabled=bool(raw.get("rich_presence", {}).get("enabled", True))),
         tts_say=TTSSaySection(max_chars=int(raw.get("tts_say", {}).get("max_chars", 800))),
         brief=BriefSection(
             enabled=bool(brief_raw.get("enabled", False)),
