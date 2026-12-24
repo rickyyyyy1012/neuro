@@ -70,7 +70,11 @@ def live_pid(path: Path) -> int | None:
         pid = int(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return pid if pid > 0 and _is_python(pid) else None
+    return pid if is_live_python(pid) else None
+
+
+def is_live_python(pid: int) -> bool:
+    return pid > 0 and _is_python(pid)
 
 
 def _is_python(pid: int) -> bool:

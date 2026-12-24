@@ -169,11 +169,11 @@ class IdleSection:
 
 @dataclass(slots=True)
 class BackupSection:
-    """Daily copies of memory and history (``core/backups.py``). Edited by hand only, so ``to_dict`` leaves it out."""
+    """Copies of memory and history (``core/backups.py``). Edited by hand only, so ``to_dict`` leaves it out."""
 
     enabled: bool = True
-    interval_hours: float = 24.0  # minimum age of the last backup; never more than one a day (UTC)
-    keep: int = 14  # how many backups to keep, the newest included
+    every_hours: float = 1.0  # how old the last backup must be before the next
+    keep: int = 14  # days (UTC): all backups of today, and the last one of each day before
     path: str = "backups"  # relative to the repo root
     include_config: bool = False  # config.toml holds Discord ids
 
@@ -502,7 +502,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
         ),
         backup=BackupSection(
             enabled=bool(backup_raw.get("enabled", True)),
-            interval_hours=float(backup_raw.get("interval_hours", 24)),
+            every_hours=float(backup_raw.get("every_hours", 1)),
             keep=int(backup_raw.get("keep", 14)),
             path=str(backup_raw.get("path", "")).strip() or "backups",
             include_config=bool(backup_raw.get("include_config", False)),

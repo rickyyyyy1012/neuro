@@ -120,6 +120,53 @@ export interface FactList {
 
 export type FactAction = "pin" | "boost" | "forget" | "restore";
 
+// ----------------------------------------------------------------- backups
+
+export interface BackupInfo {
+  name: string;
+  /** "before_restore": what an earlier restore replaced. It can be restored too. */
+  kind: "backup" | "before_restore";
+  made_at: string | null;
+  size: number;
+  files: number;
+  chats: number;
+  /** null: the database cannot be read. */
+  memories: number | null;
+}
+
+export interface BackupChat {
+  chat_id: string;
+  title: string;
+  roleplay: boolean;
+  message_count: number;
+  updated_at: string | null;
+}
+
+export interface BackupContents {
+  files: { path: string; size: number; modified_at: string }[];
+  chats: BackupChat[];
+  /** null: the database cannot be read. */
+  facts: Fact[] | null;
+  speakers: FactList["speakers"];
+}
+
+export type BackupSide = "backup" | "now";
+export type BackupFile =
+  | { kind: "text"; text: string; truncated: boolean }
+  | { kind: "database"; tables: { name: string; rows: number }[] }
+  | { kind: "binary" };
+
+/** What a restore does with a file. "keep": it stays, although the backup has none. */
+export type RestoreAction = "add" | "overwrite" | "remove" | "same" | "keep";
+
+export interface BackupChanges {
+  files: { path: string; action: RestoreAction }[];
+  /** `lost` and `back`: how many messages would go, and come back. */
+  chats: { chat_id: string; title: string; action: RestoreAction; lost: number; back: number }[];
+  /** `changed`: how many get an older importance, category or topics. */
+  memories: { lost: Fact[]; back: Fact[]; changed: number };
+}
+
 // ------------------------------------------------------------ WebSocket events
 
 export type InputSource =
