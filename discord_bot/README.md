@@ -332,7 +332,7 @@ Neuro remembers them: a command and its answer are written into the channel's ch
   guests or in roleplays. One line of up to 200 characters, 40 notes at most; the oldest makes room. `/note list` shows them.
   The notes are visible in the channel. To change or remove one, edit `memory/persona_notes.md`.
 - `/personality <name>` (owner only) changes how Neuro talks to you, from your next message on: `default` is the dry, teasing Neuro,
-  `sunny` is happy, open and warm. She stays the same person: memories, mood and the conversation go on. It holds in every
+  the others are your own, from `memory/personalities.toml` (see "Make her yours" in the main README). She stays the same person: memories, mood and the conversation go on. It holds in every
   channel, in calls, in the terminal (while the service runs) and when she speaks up by herself, until you switch again, also after a restart. Not in
   roleplays, and her diary and the daily brief keep their usual voice. It costs no request.
 - `/remind in <10m> <text> [private]` reminds you in the same channel (s, m, h or d, from 10 seconds to 30 days). With `private`

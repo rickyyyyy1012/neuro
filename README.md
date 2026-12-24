@@ -328,8 +328,19 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
 
 ## Make her yours
 
-- **Her character.** She is dry and teasing, and warm underneath. `/personality` switches to another character. To write your own, add an
-  entry to `PERSONALITIES` in [`core/personality.py`](core/personality.py) and restart her.
+- **Her character.** She is dry and teasing, and warm underneath. You can write other characters and switch with
+  `/personality`. Put them in a new file, `memory\personalities.toml`, and restart her. That file is yours alone: git ignores it.
+
+  ```toml
+  [pirate]
+  who = "a retired pirate captain: loud, loyal, and full of stories."
+  manner = """
+  - Talk like an old sailor, but keep it easy to read. Never say "as an AI".
+  - When the user is sad or serious, drop the act and be kind."""
+  switched = "Arr, back on deck."
+  ```
+
+  `who` goes on after "You are Neuro, ", `manner` is a list of how she talks, and `switched` is her answer when you pick it.
 - **Small corrections.** `/note add stop ending every message with a question` stays in force until you delete the line from
   `memory\persona_notes.md`. She keeps the last 40.
 - **Her voice.** Put the id of another voice from [Fish Audio](https://fish.audio) into `voice_id`, under `[tts]`.
@@ -415,7 +426,7 @@ git pull
 copy config.local.bak config.toml
 ```
 
-If you changed other files too, such as `core/personality.py`, run `git stash` before `git pull` and `git stash pop` after it. Then repeat
+If you changed other files too, such as `core/persona.py`, run `git stash` before `git pull` and `git stash pop` after it. Then repeat
 step 3 of the setup, and step 1 of the Discord part if you use it, in case the update needs new packages. Build the desktop app again if
 you use that.
 

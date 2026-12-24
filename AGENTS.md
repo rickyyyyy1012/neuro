@@ -74,6 +74,8 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 - While it runs, only the service adds messages to the chat history and writes `vectors.db`.
 - The **bot** is the only writer of `memory/reminders.json`. The service hands a reminder over through `memory/reminders_inbox/`.
 - The bot also writes `memory/persona_notes.md` and `memory/personality.json`; the service only reads them.
+- `memory/personalities.toml` is written by the user only. What is in it is private: never copy it, or a name from it, into anything that
+  is committed.
 - Rows of `vectors.db` are **never deleted**: `superseded_by` hides one. Every read filters `superseded_by IS NULL`.
 - Every memory has a `speaker_id` (`owner`, or a guest's Discord user id). Pass it to `retrieve`, `add_fact` and `has_fact`; never mix
   speakers. A tool takes it from its `Caller`, never from the model's arguments.

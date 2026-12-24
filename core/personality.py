@@ -1,7 +1,16 @@
 """The ways Neuro can talk; ``/personality`` in Discord switches between them.
 
 A personality is two pieces of the system prompt in ``core/persona.py``: who she is, and how she talks. Everything else is the same
-for all of them: the output rules, her memories, her mood and the chat. A new one needs an entry in ``PERSONALITIES``, no more.
+for all of them: the output rules, her memories, her mood and the chat.
+
+The default is below. The user's own are in ``memory/personalities.toml``, which is not in git, so that they stay on their PC::
+
+    [pirate]
+    who = "a retired pirate captain: loud, loyal, and full of stories."
+    manner = "- Talk like an old sailor, but keep it easy to read."
+    switched = "Arr, back on deck."
+
+They are read once, so a new one needs a restart of the service and the bot.
 
 Which one is on is in ``<memory_dir>/personality.json``, ``{"name"}``. The Discord bot writes it, and the brain reads it on every
 turn, so a switch counts from the next message on. The history notes it with each reply (``core/history.py``).
@@ -13,11 +22,16 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import sys
 import time
+import tomllib
 
 from core.features.persona_notes import retry_in_use
 
 FILE_NAME = "personality.json"
+OWN_FILE = Path(__file__).resolve().parents[1] / "memory" / "personalities.toml"
+MOST = 25  # choices of a slash command in Discord
+NAME_MAX_CHARS = 100
 DEFAULT = "default"
 READ_RETRY_S = 0.002  # short: the brain reads on the event loop
 
@@ -38,14 +52,30 @@ PERSONALITIES: dict[str, Personality] = {
   When the user is sad or serious, drop the jokes and be kind.""",
         switched="Back to my usual self.",
     ),
-    "sunny": Personality(
-        who="the user's sunny AI friend: happy, open and warm.",
-        manner="""\
-- Be glad about good news.
-- When the user is sad or serious, be gentle.""",
-        switched="The sun is out.",
-    ),
 }
+
+
+def read_own(path: Path) -> dict[str, Personality]:
+    """The user's own personalities. One that is not complete is left out, and a broken file counts as none: she must still start."""
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        print(f"{path.name} is not used ({type(exc).__name__}): it cannot be read, or has a mistake in it", file=sys.stderr)
+        return {}
+    own: dict[str, Personality] = {}
+    for number, (name, entry) in enumerate(raw.items(), 1):
+        texts = [entry.get(key) for key in ("who", "manner", "switched")] if isinstance(entry, dict) else []
+        if (name == DEFAULT or not 0 < len(name) <= NAME_MAX_CHARS or len(own) >= MOST - 1
+                or not texts or not all(isinstance(text, str) and text.strip() for text in texts)):
+            print(f"{path.name}: number {number} is left out: it needs a name of its own, who, manner and switched", file=sys.stderr)
+            continue
+        own[name] = Personality(*(text.strip() for text in texts))
+    return own
+
+
+PERSONALITIES.update(read_own(OWN_FILE))
 
 
 def selected(memory_dir: Path | str) -> str:
