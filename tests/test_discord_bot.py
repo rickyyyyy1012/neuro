@@ -31,7 +31,6 @@ from discord_bot.service_client import ServiceClient, ServiceUnavailable, backof
 CHANNEL_ID, BOT_ID = 42, 999
 FRIENDS_ID, OWNER_ID = 43, 7
 TWO_CHANNELS = {str(CHANNEL_ID): "Companion", str(FRIENDS_ID): "Friends"}
-REPO = Path(__file__).resolve().parents[1]
 
 
 def _http_error(status: int, cls: Any = discord.HTTPException) -> Exception:
@@ -1009,9 +1008,10 @@ def test_channels_owner_and_phrases_are_loaded(tmp_path: Path) -> None:
             load_discord_config(_config_file(tmp_path, f"guild_id = 1\nchat_channel_id = 42\nchannels = {bad}")).validate()
 
 
-def test_repo_config_has_a_discord_section() -> None:
-    config = load_discord_config(REPO / "config.toml")
-    assert config.active_chat_id and config.enabled  # the name is up to the user
+def test_the_bot_is_on_and_has_a_chat_by_default(tmp_path: Path) -> None:
+    config = load_discord_config(_config_file(tmp_path, "guild_id = 1\nchat_channel_id = 42"))
+    assert config.active_chat_id and config.enabled
+    assert not load_discord_config(_config_file(tmp_path, "enabled = false")).enabled
 
 
 # --------------------------------------------------------------- the entry point

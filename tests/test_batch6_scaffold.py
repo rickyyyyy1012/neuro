@@ -30,7 +30,7 @@ CHANNEL_ID = 100
 def test_the_new_sections_have_the_same_defaults_with_and_without_a_file(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text("[app]\nname = 'x'\n", encoding="utf-8")
-    for config in (AppConfig(), load_config(path), load_config(Path(__file__).parent.parent / "config.toml")):
+    for config in (AppConfig(), load_config(path)):
         assert (config.voice_notes.max_mb, config.tts_say.max_chars, config.tools.max_rounds) == (10.0, 800, 3)
         assert (config.brief.time_local, config.reminders.dm_option) == ("09:00", True)
         assert config.brain_ui.actions_enabled

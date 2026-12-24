@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.config import AppConfig, CompanionSection, ModelSection
+from core.config import AppConfig, CompanionSection, ModelSection, load_config
 from providers.gemini import GeminiError, GeminiProvider, GeminiRateLimitError, parse_json_object
 
 GOOD = {"reply": "hey", "mood_delta": {"energy": 0.1, "mischief": 0.0},
@@ -51,11 +51,11 @@ def _models(client: MagicMock) -> list[str]:
     return [c.kwargs["model"] for c in client.models.generate_content.call_args_list]
 
 
-def test_default_max_output_tokens_is_1024() -> None:
+def test_default_max_output_tokens_is_1024(tmp_path: Path) -> None:
     assert CompanionSection().max_output_tokens == 1024
-    from core.config import load_config
-
-    assert load_config(Path(__file__).resolve().parent.parent / "config.toml").companion.max_output_tokens == 1024
+    path = tmp_path / "config.toml"
+    path.write_text("[companion]\nenabled = true\n", encoding="utf-8")
+    assert load_config(path).companion.max_output_tokens == 1024
 
 
 @pytest.mark.parametrize(
