@@ -21,6 +21,15 @@ test("the token is in the header only", async () => {
   expect(headers.Authorization).toBe("Bearer secret");
 });
 
+test("deleting a chat sends its id, and says why it was refused", async () => {
+  send.mockResolvedValue(Response.json({ ok: true }));
+  await api.deleteChat("2026-12-23-1200");
+  const [url, { method, body }] = send.mock.calls[0];
+  expect([url, method, JSON.parse(body)]).toEqual(["http://127.0.0.1:5/history/delete", "POST", { chat_id: "2026-12-23-1200" }]);
+  send.mockResolvedValue(Response.json({ error: "busy", message: "Try again." }, { status: 409 }));
+  expect(await failure(api.deleteChat("x"))).toEqual(["busy", 409, "Try again."]);
+});
+
 test("an answer that breaks off is an error, not null", async () => {
   send.mockResolvedValue(broken(200));
   expect(await failure(api.chats())).toEqual(["unreachable", 0, "Neuro's service does not answer."]);

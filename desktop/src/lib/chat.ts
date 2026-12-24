@@ -92,6 +92,7 @@ export type ChatAction =
   | { type: "loaded"; chatId: string; messages: HistoryMessage[]; askedAt: number }
   | { type: "send"; requestId: string; chatId: string | null; text: string; at: number; retryOf?: string }
   | { type: "created"; chatId: string; title: string; at: number }
+  | { type: "deleted"; chatId: string }
   | { type: "failed"; requestId: string; problem: string }
   | { type: "discard"; requestId: string }
   | { type: "disconnected" }
@@ -106,9 +107,7 @@ export function initialState(openId?: string): ChatState {
 export function reduce(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "listed": {
-      const next = nameChats({ ...state, chats: action.chats });
-      if (state.openId === null || action.chats.some((chat) => chat.chat_id === state.openId)) return rescued(next);
-      return rescued(openChat(next, action.chats.find((chat) => !isEmpty(chat))?.chat_id ?? null)); // none yet, or it was deleted
+      return rescued(withOpenChat(nameChats({ ...state, chats: action.chats })));
     }
     case "status":
       return { ...state, activeChat: action.activeChat };
@@ -123,6 +122,8 @@ export function reduce(state: ChatState, action: ChatAction): ChatState {
     }
     case "created":
       return created(state, action.chatId, action.title, action.at);
+    case "deleted":
+      return deleted(state, action.chatId);
     case "failed":
       return rescued({
         ...state,
@@ -156,6 +157,25 @@ function openChat(state: ChatState, chatId: string | null): ChatState {
     ...state, openId: chatId, history: chatId === null ? [] : (visited[chatId] ?? null), live: [], visited,
     unread: state.unread.filter((id) => id !== chatId),
   };
+}
+
+/** Opens the newest chat if the open one is not in the list: there was none yet, or it was deleted. */
+function withOpenChat(state: ChatState): ChatState {
+  const chats = state.chats ?? [];
+  if (state.openId === null || chats.some((chat) => chat.chat_id === state.openId)) return state;
+  return openChat(state, chats.find((chat) => !isEmpty(chat))?.chat_id ?? null);
+}
+
+/** The user deleted it here, so what failed in it goes too, instead of moving to another chat. */
+function deleted(state: ChatState, chatId: string): ChatState {
+  const next = withOpenChat({
+    ...state,
+    chats: (state.chats ?? []).filter((chat) => chat.chat_id !== chatId),
+    outgoing: state.outgoing.filter((message) => message.chatId !== chatId || message.state === "waiting"),
+    unread: state.unread.filter((id) => id !== chatId),
+  });
+  const { [chatId]: _gone, ...visited } = next.visited;
+  return { ...next, visited };
 }
 
 function created(state: ChatState, chatId: string, title: string, at: number): ChatState {

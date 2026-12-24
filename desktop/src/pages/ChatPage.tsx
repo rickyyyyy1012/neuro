@@ -10,6 +10,7 @@ import {
 import { parseTime } from "../lib/format";
 import { CopyButton, Markdown } from "../lib/markdown";
 import { useService } from "../lib/service";
+import { useToast } from "../lib/toast";
 import type { ChatInfo } from "../lib/types";
 import "./chat.css";
 
@@ -37,6 +38,8 @@ export default function ChatPage({ active }: { active: boolean }) {
   const [listProblem, setListProblem] = useState<string | null>(null);
   const [loadProblem, setLoadProblem] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [toDelete, setToDelete] = useState<ChatInfo | null>(null);
+  const toast = useToast();
   const composer = useRef<HTMLTextAreaElement>(null);
   const listRequest = useRef(0);
   const creating = useRef<Promise<string> | null>(null);
@@ -173,6 +176,24 @@ export default function ChatPage({ active }: { active: boolean }) {
     composer.current?.focus();
   }, []);
 
+  const closeDialog = useCallback(() => setToDelete(null), []);
+  /** Throws a text for the user. */
+  const deleteChat = async ({ chat_id: chatId }: ChatInfo) => {
+    if (!api) throw new Error(UNREACHABLE);
+    try {
+      await api.deleteChat(chatId);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "http_404") throw new Error("Neuro is an older version. Restart her, then try again.");
+      if (!(error instanceof ApiError && error.code === "not_found")) throw error; // else it is gone already
+    }
+    dispatch({ type: "deleted", chatId });
+    setDrafts(({ [chatId]: _gone, ...others }) => others);
+    setToDelete(null);
+    toast("Chat deleted.");
+    void refreshChats();
+    composer.current?.focus();
+  };
+
   const { history, live, outgoing, chats, unread } = state;
   const entries = useMemo(() => entriesOf({ history, live }), [history, live]);
   const unanswered = useMemo(() => unansweredOf({ outgoing, openId: openId ?? null }), [outgoing, openId]);
@@ -187,8 +208,14 @@ export default function ChatPage({ active }: { active: boolean }) {
     <div className="chat">
       <ChatList
         chats={chats} openId={openId} outgoing={outgoing} unread={unread} problem={connected ? listProblem : null} loading={!offline}
-        onOpen={open} onRetry={refreshChats}
+        onOpen={open} onRetry={refreshChats} onDelete={connected ? setToDelete : undefined}
       />
+      {toDelete && (
+        <DeleteDialog
+          key={toDelete.chat_id} chat={toDelete} isActive={toDelete.chat_id === state.activeChat?.chat_id}
+          onDelete={deleteChat} onClose={closeDialog}
+        />
+      )}
       <section className="conversation" aria-label={title || "Chat"}>
         <header><h2 className="measure" title={title}>{title}</h2></header>
         {loadProblem && (
@@ -226,9 +253,12 @@ interface ChatListProps {
   loading: boolean;
   onOpen: (chatId: string | null) => void;
   onRetry: () => void;
+  /** Not there while nothing can be deleted. */
+  onDelete?: (chat: ChatInfo) => void;
 }
 
-const ChatList = memo(function ChatList({ chats, openId, outgoing, unread, problem, loading, onOpen, onRetry }: ChatListProps) {
+const ChatList = memo(function ChatList(props: ChatListProps) {
+  const { chats, openId, outgoing, unread, problem, loading, onOpen, onRetry, onDelete } = props;
   const [query, setQuery] = useState("");
   const now = useNow();
   const shown = useMemo(() => shownChats({ chats, openId, outgoing }, query), [chats, openId, outgoing, query]);
@@ -238,8 +268,9 @@ const ChatList = memo(function ChatList({ chats, openId, outgoing, unread, probl
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!step) return;
     event.preventDefault();
-    const buttons = [...event.currentTarget.querySelectorAll("button")];
-    buttons[buttons.indexOf(document.activeElement as HTMLButtonElement) + step]?.focus();
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button.open")];
+    const current = buttons.findIndex((button) => button.parentElement!.contains(document.activeElement));
+    buttons[current + step]?.focus();
   };
 
   let note: string | null = null;
@@ -264,22 +295,78 @@ const ChatList = memo(function ChatList({ chats, openId, outgoing, unread, probl
       )}
       {note && <p className="empty">{note}</p>}
       <ul aria-label="Chats" onKeyDown={onArrow}>
-        {shown.map(({ chat_id: id, title, updated_at }) => (
-          <li key={id}>
-            <button
-              aria-current={id === openId ? "true" : undefined} tabIndex={id === reachable ? 0 : -1} title={title}
-              onClick={() => onOpen(id)}
-            >
-              <span className="title">{title}</span>
-              {unread.includes(id) && <span className="unread"><span className="visually-hidden">Something new</span></span>}
-              <span className="when">{age(parseTime(updated_at) ?? now, now)}</span>
-            </button>
-          </li>
-        ))}
+        {shown.map((chat) => {
+          const { chat_id: id, title, updated_at } = chat;
+          return (
+            <li key={id}>
+              <button
+                className="open" aria-current={id === openId ? "true" : undefined} tabIndex={id === reachable ? 0 : -1} title={title}
+                onClick={() => onOpen(id)}
+                onKeyDown={(event) => event.key === "Delete" && onDelete?.(chat)}
+              >
+                <span className="title">{title}</span>
+                {unread.includes(id) && <span className="unread"><span className="visually-hidden">Something new</span></span>}
+                <span className="when">{age(parseTime(updated_at) ?? now, now)}</span>
+              </button>
+              {onDelete && (
+                <button
+                  className="delete" aria-label={`Delete chat: ${title}`} title="Delete" tabIndex={id === reachable ? 0 : -1}
+                  onClick={() => onDelete(chat)}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path d="M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.6 9h6.8l.6-9M6.7 7v4M9.3 7v4" fill="none" stroke="currentColor" />
+                  </svg>
+                </button>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </aside>
   );
 });
+
+interface DeleteDialogProps {
+  chat: ChatInfo;
+  /** Whether turns without a chat go there. */
+  isActive: boolean;
+  onDelete: (chat: ChatInfo) => Promise<void>;
+  onClose: () => void;
+}
+
+function DeleteDialog({ chat, isActive, onDelete, onClose }: DeleteDialogProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const confirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      await onDelete(chat);
+    } catch (error) {
+      setProblem(textOf(error));
+      setBusy(false);
+    }
+  };
+  return (
+    <dialog ref={dialog} className="confirm" aria-labelledby="delete-title" aria-describedby="delete-text" onClose={onClose}>
+      <h2 id="delete-title">Delete “{chat.title}”?</h2>
+      <div id="delete-text">
+        <p>Its messages are deleted for good. What Neuro remembers from it stays, and so do the copies in your backups.</p>
+        {isActive && <p>This is Neuro's main chat. The next message for it starts a new one with the same name.</p>}
+      </div>
+      {problem && <p className="problem" role="alert">{problem}</p>}
+      <footer>
+        <button className="btn" autoFocus onClick={() => dialog.current?.close()}>Cancel</button>
+        <button className="btn danger" aria-disabled={busy} onClick={() => void confirm()}>Delete</button>
+      </footer>
+    </dialog>
+  );
+}
 
 function useNow(): number {
   const [now, setNow] = useState(Date.now);

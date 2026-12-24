@@ -59,6 +59,7 @@ export function createApi(info: ServiceInfo) {
     chats: () => get<ChatInfo[]>("/history/list"),
     messages: (chatId: string) => get<HistoryMessage[]>(`/history/${encodeURIComponent(chatId)}/messages`),
     newChat: () => post<{ ok: true; chat_id: string; title: string }>("/history/new", {}),
+    deleteChat: (chatId: string) => post<{ ok: true }>("/history/delete", { chat_id: chatId }),
     settings: () => get<Settings>("/settings"),
     saveSettings: (patch: SettingsPatch) => post<SettingsSaved>("/settings", patch),
     storeKey: (name: KeyName, value: string) => post<{ ok: true } & KeyState>("/keys", { name, value }),

@@ -35,6 +35,9 @@ project: it looks for Neuro in the folders above it. The first build takes some 
 - **Quit Neuro** stops the service and the bot, but only if the app started them. The same goes for the two restarts.
 - The app does not start something again that has ended. Do it in the menu, or on the **Status** page.
 
+To delete a chat, point at it in the list and click the bin, or press `Delete` on it. The app asks first. What Neuro remembers from
+the chat stays, and so do the copies in the backups. It is refused while Neuro is answering.
+
 **Backups** shows what is in each backup: its files, chats and memories, and what restoring it would add, overwrite or remove. It
 only looks. To restore one, quit Neuro and run the command that the page shows.
 
