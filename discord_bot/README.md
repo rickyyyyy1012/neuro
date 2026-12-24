@@ -339,7 +339,8 @@ Neuro remembers them: a command and its answer are written into the channel's ch
 - `/mood` shows Neuro's energy and mischief. It costs no request.
 - `/note add <text>` (owner only) leaves Neuro an instruction on how to behave. It is used when Neuro talks to you, not with
   guests or in roleplays. One line of up to 200 characters, 40 notes at most; the oldest makes room. `/note list` shows them.
-  The notes are visible in the channel. To change or remove one, edit `memory/persona_notes.md`.
+  `/note remove <number>` removes one, by its number in that list; the notes after it move up a number. The notes are visible in
+  the channel. To change one, edit `memory/persona_notes.md`.
 - `/personality <name>` (owner only) changes how Neuro talks to you, from your next message on: `default` is the dry, teasing Neuro,
   the others are your own, from `memory/personalities.toml` (see "Make her yours" in the main README). She stays the same person: memories, mood and the conversation go on. It holds in every
   channel, in calls, in the terminal (while the service runs) and when she speaks up by herself, until you switch again, also after a restart. Not in

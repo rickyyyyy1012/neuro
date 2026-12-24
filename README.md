@@ -275,6 +275,8 @@ The first build takes several minutes and about 2 GB. (It is `npm.cmd` because P
 Start `desktop\src-tauri\target\release\neuro.exe`, or make a shortcut to it. It starts the service and the bot as well, so you do not
 need `neuro.cmd` next to it. More in [`desktop/README.md`](desktop/README.md).
 
+To delete a chat, point at it in the list and click the bin. In the terminal chat, press F4, then D twice.
+
 ## Everyday use
 
 | Start her with | You get | Stop her with |
@@ -301,7 +303,7 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
 | `/status` | today's requests, the model that answers now, her mood |
 | `/mood` | her energy and mischief |
 | `/personality <name>` \* | changes how she talks to you |
-| `/note add <text>` \*, `/note list` \* | standing instructions on how she should behave |
+| `/note add <text>` \*, `/note list` \*, `/note remove <number>` \* | standing instructions on how she should behave |
 | **Reminders, diary, web, documents** | |
 | `/remind in <10m> <text> [private]` | reminds you, from 10 seconds to 30 days ahead; `private` sends a direct message |
 | `/reminders`, `/unremind <id>` | your reminders, and cancelling one |
@@ -341,8 +343,8 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
   ```
 
   `who` goes on after "You are Neuro, ", `manner` is a list of how she talks, and `switched` is her answer when you pick it.
-- **Small corrections.** `/note add stop ending every message with a question` stays in force until you delete the line from
-  `memory\persona_notes.md`. She keeps the last 40.
+- **Small corrections.** `/note add stop ending every message with a question` stays in force until you remove it with
+  `/note remove <number>` (the number is in `/note list`). She keeps the last 40.
 - **Her voice.** Put the id of another voice from [Fish Audio](https://fish.audio) into `voice_id`, under `[tts]`.
 - **Her name.** There is no setting for it. It is written into the prompts in `core/persona.py` and in four files in `core/features/`:
   `diary.py`, `daily_brief.py`, `guest_summary.py` and `consolidation.py`.
@@ -396,7 +398,8 @@ Good to know:
   screen?", "look at my screen" or "take a screenshot". Only mentioning a screen is not meant to count, but she goes by the wording and can
   get it wrong. With `screen_trigger_phrases = []` under `[discord]` she looks only on `/screenshot` and `/watch`. Screenshots are never
   saved or posted, but her answer is posted in the channel.
-- **Forgetting only hides a memory,** and the chat that it came from stays. To clear your PC, see
+- **Forgetting only hides a memory,** and the chat that it came from stays. Deleting a chat removes its messages for good, but not what
+  she remembers from it, nor the copies in your backups. To clear your PC, see
   [Backups, updates and starting over](#backups-updates-and-starting-over). What is on Discord you delete there.
 
 ## Free limits

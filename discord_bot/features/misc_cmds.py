@@ -1,4 +1,4 @@
-"""``/mood`` for everybody, and ``/note add | list``: the owner's notes on how Neuro should behave.
+"""``/mood`` for everybody, and ``/note add | list | remove``: the owner's notes on how Neuro should behave.
 
 Neither asks the model. The notes are kept by ``core/features/persona_notes.py``; the brain reads them.
 """
@@ -16,7 +16,9 @@ import discord
 from discord import app_commands
 
 from core.config import AppConfig
-from core.features.persona_notes import MAX_NOTES, NOTE_MAX_CHARS, NOTES_NAME, NoteError, add_note, load_notes
+from core.features.persona_notes import (
+    MAX_NOTES, NOTE_MAX_CHARS, NOTES_NAME, NoteError, add_note, load_notes, remove_note,
+)
 from core.history import one_line
 
 log = logging.getLogger("discord_bot.misc_cmds")
@@ -28,6 +30,7 @@ NO_OWNER = "Notes are locked until `owner_user_id` is set under [discord] in con
 NO_NOTES = "There are no notes yet. `/note add` writes the first one."
 UNREADABLE = f"I can't read `{NOTES_NAME}` right now."
 NOT_SAVED = "I couldn't save that note, try again."
+NOT_REMOVED = "I couldn't remove that note, try again."
 
 Respond = Callable[[str], Awaitable[None]]
 
@@ -118,6 +121,21 @@ def setup(bot: Any, get_config: Callable[[], AppConfig]) -> None:
             except (OSError, UnicodeError) as exc:
                 log.error("the notes could not be read (%s)", type(exc).__name__)
                 return UNREADABLE
+
+        await for_owner(interaction, build)
+
+    @group.command(name="remove", description="Remove a note you left me (owner only)")
+    @app_commands.describe(number="Its number in /note list")
+    async def remove(interaction: discord.Interaction, number: int) -> None:
+        def build() -> str:
+            try:
+                note, left = remove_note(memory_dir, number)
+            except NoteError as exc:
+                return str(exc)
+            except OSError as exc:
+                log.error("a note could not be removed (%s)", type(exc).__name__)
+                return NOT_REMOVED
+            return f"Removed: {one_line(note, NOTE_MAX_CHARS)} ({left} left)"
 
         await for_owner(interaction, build)
 
