@@ -1,6 +1,6 @@
 # Desktop app
 
-A window for Neuro: chat, brain, memory, settings and status, plus an icon in the notification area. It is a client of the
+A window for Neuro: chat, brain, memory, backups, settings and status, plus an icon in the notification area. It is a client of the
 companion service like the terminal and the Discord bot: the brain, the memory and the history stay in the service.
 
 The app is made with Tauri 2: the pages are React (`src/`), the part that starts and stops processes is Rust (`src-tauri/`).
@@ -34,6 +34,9 @@ project: it looks for Neuro in the folders above it. The first build takes some 
 - Right-click the icon for the menu: Neuro's status, **Restart service**, **Restart bot** and **Quit Neuro**.
 - **Quit Neuro** stops the service and the bot, but only if the app started them. The same goes for the two restarts.
 - The app does not start something again that has ended. Do it in the menu, or on the **Status** page.
+
+**Backups** shows what is in each backup: its files, chats and memories, and what restoring it would add, overwrite or remove. It
+only looks. To restore one, quit Neuro and run the command that the page shows.
 
 The app replaces the tray (`neuro-tray.cmd`): use one of the two. If both run, the one that you started second uses the
 service and the bot of the first, so quit the first one last. `neuro.cmd` (the terminal chat) works next to the app in the

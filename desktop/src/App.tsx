@@ -4,13 +4,14 @@ import { Boundary } from "./lib/boundary";
 import { onNavigate } from "./lib/native";
 import { useService } from "./lib/service";
 import { changesOf, store } from "./lib/settings";
+import BackupsPage from "./pages/BackupsPage";
 import BrainPage from "./pages/BrainPage";
 import ChatPage from "./pages/ChatPage";
 import MemoryPage from "./pages/MemoryPage";
 import SettingsPage from "./pages/SettingsPage";
 import StatusPage from "./pages/StatusPage";
 
-const PAGES = { chat: "Chat", brain: "Brain", memory: "Memory", settings: "Settings", status: "Status" } as const;
+const PAGES = { chat: "Chat", brain: "Brain", memory: "Memory", backups: "Backups", settings: "Settings", status: "Status" } as const;
 type Page = keyof typeof PAGES;
 
 function ServiceLine() {
@@ -74,6 +75,7 @@ export default function App() {
             <div hidden={page !== "chat"}><Boundary><ChatPage active={page === "chat"} /></Boundary></div>
             {page === "brain" && <div><Boundary><BrainPage /></Boundary></div>}
             {page === "memory" && <div><Boundary><MemoryPage /></Boundary></div>}
+            {page === "backups" && <div><Boundary><BackupsPage /></Boundary></div>}
             {page === "settings" && <div><Boundary><SettingsPage /></Boundary></div>}
             {page === "status" && <div><Boundary><StatusPage /></Boundary></div>}
           </>

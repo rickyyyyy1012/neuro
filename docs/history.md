@@ -43,6 +43,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
 - **28:** near the daily limit of the default model the fallback answers; requests are counted per model, as Google does.
 - **29 (its spec says 23):** the desktop app (Tauri 2, React) with chat, brain, memory, settings, status and a tray icon, and the endpoints for it:
   `/settings`, `/keys`, `/memory/list`, `/history/new`, more in `/status`.
+- **After 29:** `python -m core.restore`, a backup every hour instead of one a day (`every_hours` replaced `interval_hours`), in a folder per
+  day, and the desktop app's Backups page (`/backups...`).
 
 There were no phases 12b, 18 and 19 in the documents.
 

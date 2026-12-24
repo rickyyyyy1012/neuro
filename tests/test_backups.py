@@ -25,7 +25,7 @@ from core.config import AppConfig, BackupSection, load_config, save_config
 from core.fakes import FakeBrain, FakeTTS
 
 NOW = datetime(2026, 12, 22, 20, 15, tzinfo=timezone.utc)
-NAME = "2026-12-22-2015"
+DAY, NAME = "2026-12-22", "2026-12-22-2015"
 ROWS = 200
 
 
@@ -73,7 +73,7 @@ def _integrity(db: Path) -> str:
 
 
 def _old_backup(root: Path, made: datetime) -> Path:
-    folder = root / "backups" / made.strftime("%Y-%m-%d-%H%M")
+    folder = root / "backups" / made.strftime("%Y-%m-%d") / made.strftime("%Y-%m-%d-%H%M")
     folder.mkdir(parents=True)
     os.utime(folder, (made.timestamp(), made.timestamp()))
     return folder
@@ -84,7 +84,7 @@ def _old_backup(root: Path, made: datetime) -> Path:
 
 def test_backup_holds_exactly_memory_and_history(root: Path) -> None:
     path = run_backup(now=NOW, root=root)
-    assert path == root / "backups" / NAME
+    assert path == root / "backups" / DAY / NAME
     assert _files(path) == {
         "vectors.db", "summary.md", "mood.json", "idle_state.json", "recent.jsonl",
         "history/2026-12-20-1209.jsonl", "history/2026-12-20-1210.jsonl",
@@ -103,7 +103,7 @@ def test_dest_root_argument_and_default_name(root: Path, tmp_path: Path) -> None
     before = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     path = run_backup(tmp_path / "elsewhere" / "deep", root=root)
     made = datetime.strptime(path.name, "%Y-%m-%d-%H%M").replace(tzinfo=timezone.utc)
-    assert path.parent == tmp_path / "elsewhere" / "deep"
+    assert path.parent == tmp_path / "elsewhere" / "deep" / path.name[:10]
     assert before <= made <= datetime.now(timezone.utc)
     assert not (root / "backups").exists()
 
@@ -154,13 +154,34 @@ def test_database_that_stays_locked_gives_up(root: Path, monkeypatch: pytest.Mon
 
 
 def test_rotation_keeps_the_most_recent(root: Path) -> None:
-    old = [_old_backup(root, NOW - timedelta(days=d)) for d in range(1, 21)]  # newest first
+    old = [_old_backup(root, NOW - timedelta(days=d)) for d in range(1, 21)]  # newest first, one a day
     (root / "backups" / "my-notes").mkdir()
     (root / "backups" / "2026-01-01").mkdir()
     path = run_backup(now=NOW, root=root)
     assert list_backups(root / "backups") == [path, *old[:13]]  # 14 with the new one
     assert not any(p.exists() for p in old[13:])
     assert (root / "backups" / "my-notes").exists() and (root / "backups" / "2026-01-01").exists()
+
+
+def test_all_of_today_is_kept_and_only_the_last_of_an_earlier_day(root: Path) -> None:
+    today = [_old_backup(root, NOW - timedelta(hours=h)) for h in range(1, 5)]
+    yesterday = [_old_backup(root, NOW - timedelta(days=1, hours=h)) for h in range(3)]
+    before = [_old_backup(root, NOW - timedelta(days=2, hours=h)) for h in range(3)]
+    path = run_backup(now=NOW, root=root, config=AppConfig(backup=BackupSection(keep=2)))
+    assert list_backups(root / "backups") == [path, *today, yesterday[0]]
+    assert not any(p.exists() for p in before) and not before[0].parent.exists()  # nor an empty folder for that day
+    # The first backup of the next day thins this one out.
+    later = run_backup(now=NOW + timedelta(hours=4), root=root, config=AppConfig(backup=BackupSection(keep=2)))
+    assert list_backups(root / "backups") == [later, path]
+
+
+def test_backups_from_before_there_were_folders_for_the_days(root: Path) -> None:
+    flat = [root / "backups" / name for name in ("2026-12-21-1100", "2026-12-21-1000", "2026-12-20-1000")]
+    for folder in flat:
+        folder.mkdir(parents=True)
+    path = run_backup(now=NOW, root=root)
+    assert list_backups(root / "backups") == [path, flat[0], flat[2]]
+
 
 
 def test_rotation_never_deletes_the_new_backup(root: Path) -> None:
@@ -184,7 +205,7 @@ def test_failure_while_copying_leaves_nothing(root: Path, monkeypatch: pytest.Mo
 
 
 def test_corrupt_copy_is_rejected(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(backups, "_integrity_check", lambda path: "corrupt")
+    monkeypatch.setattr(backups, "integrity_check", lambda path: "corrupt")
     with pytest.raises(BackupError, match="integrity_check failed: corrupt"):
         run_backup(now=NOW, root=root)
     assert list((root / "backups").iterdir()) == []
@@ -222,11 +243,12 @@ def test_second_backup_in_the_same_minute_keeps_the_first(root: Path) -> None:
 def test_backup_due(root: Path) -> None:
     dest = root / "backups"
     assert backup_due(dest, NOW, 24)  # none yet
-    _old_backup(root, NOW - timedelta(hours=23))  # yesterday
-    assert backup_due(dest, NOW) and not backup_due(dest, NOW, 24)
-    assert backup_due(dest, NOW + timedelta(hours=1), 24)
-    _old_backup(root, NOW.replace(hour=0))
-    assert not backup_due(dest, NOW)
+    _old_backup(root, NOW)
+    assert not backup_due(dest, NOW + timedelta(minutes=59), 1) and backup_due(dest, NOW + timedelta(hours=1), 1)
+    assert not backup_due(dest, NOW + timedelta(hours=23), 24) and backup_due(dest, NOW + timedelta(hours=24), 24)
+    assert not backup_due(dest, NOW + timedelta(minutes=1), 0)  # not on every tick
+    (dest / "9999-99-99-9999").mkdir()
+    assert not backup_due(dest, datetime.now(timezone.utc), 1)
 
 
 # ------------------------------------------------------------------ config
@@ -234,8 +256,8 @@ def test_backup_due(root: Path) -> None:
 
 def test_config_section(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
-    assert load_config(path).backup == BackupSection(True, 24.0, 14, "backups", False)
-    path.write_text("[backup]\nenabled = false\ninterval_hours = 12\nkeep = 3\npath = 'b'\ninclude_config = true\n",
+    assert load_config(path).backup == BackupSection(True, 1.0, 14, "backups", False)
+    path.write_text("[backup]\nenabled = false\nevery_hours = 12\nkeep = 3\npath = 'b'\ninclude_config = true\n",
                     encoding="utf-8")
     config = load_config(path)
     assert config.backup == BackupSection(False, 12.0, 3, "b", True)
@@ -259,19 +281,16 @@ def _service(root: Path | None, clock: Clock | None = None, **backup: object) ->
     return CompanionService(config, FakeBrain(), FakeTTS(), clock=clock or Clock(NOW), backup_root=root)
 
 
-def test_tick_makes_one_backup_a_day_and_logs_it(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_tick_makes_a_backup_every_hour_and_logs_it(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     clock = Clock(NOW)
     server = _service(root, clock)
     path = server.backup_tick()
-    assert path == root / "backups" / NAME
-    os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+    assert path == root / "backups" / DAY / NAME
     assert "backup made" in capsys.readouterr().err
 
     clock.now = NOW + timedelta(minutes=30)
-    assert server.backup_tick() is None and _service(root, clock).backup_tick(at_start=True) is None
-    clock.now = NOW + timedelta(hours=5)  # the next day, but not 24 h later
-    assert server.backup_tick() is None
-    clock.now = NOW + timedelta(hours=24)
+    assert server.backup_tick() is None and _service(root, clock).backup_tick() is None  # nor after a restart
+    clock.now = NOW + timedelta(hours=1)
     second = server.backup_tick()
     assert second is not None and list_backups(root / "backups") == [second, path]
 
@@ -281,20 +300,13 @@ def test_tick_makes_one_backup_a_day_and_logs_it(root: Path, capsys: pytest.Capt
     assert entries[0]["size_bytes"] == sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
-def test_start_on_a_new_day_does_not_wait_for_the_interval(root: Path) -> None:
-    _old_backup(root, NOW - timedelta(hours=21))  # yesterday
-    server = _service(root)
-    assert server.backup_tick() is None
-    assert server.backup_tick(at_start=True) == root / "backups" / NAME
-
-
 def test_failed_backup_is_logged_and_retried_later(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clock = Clock(NOW)
     server = _service(root, clock)
     with monkeypatch.context() as broken:
-        broken.setattr(backups, "_integrity_check", lambda path: "corrupt")
+        broken.setattr(backups, "integrity_check", lambda path: "corrupt")
         assert server.backup_tick() is None
         assert "integrity_check failed: corrupt" in capsys.readouterr().err
         clock.now += timedelta(seconds=30)
@@ -309,7 +321,7 @@ def test_disabled(root: Path, monkeypatch: pytest.MonkeyPatch, disabled: str) ->
     calls: list[object] = []
     monkeypatch.setattr(companion_service, "run_backup", lambda *a, **k: calls.append(a))
     server = _service(None) if disabled == "no root" else _service(root, enabled=False)
-    assert server.backup_tick(at_start=True) is None and server.backup_tick() is None
+    assert server.backup_tick() is None
     assert calls == [] and not (root / "backups").exists()
 
 
@@ -342,4 +354,4 @@ def test_the_files_of_the_features_are_backed_up(root: Path) -> None:
     made = _files(run_backup(now=NOW, config=AppConfig(), root=root))
     assert {*names, "doc_vectors.db", "vectors.db"} <= made
     assert not any(name.endswith(".tmp") for name in made)
-    assert _integrity(root / "backups" / NAME / "doc_vectors.db") == "ok"
+    assert _integrity(root / "backups" / DAY / NAME / "doc_vectors.db") == "ok"

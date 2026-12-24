@@ -1,0 +1,85 @@
+/* The page itself does not scroll, only its columns. */
+.backups { display: flex; flex-direction: column; padding-bottom: 0; overflow: hidden; }
+.backups > header { margin-bottom: 16px; }
+.backups .split { display: grid; flex: 1; grid-template-columns: 208px minmax(0, 1fr); gap: 24px; min-height: 0; }
+.backups .scroll { min-height: 0; padding-bottom: 40px; overflow-y: auto; }
+
+.backups .picker { padding: 2px 2px 40px; overflow-y: auto; }
+.backups .picker section + section { margin-top: 20px; }
+.backups .picker summary { padding: 6px 8px; border-radius: 6px; }
+.backups .picker summary:hover { background: var(--raised); }
+.backups .picker summary .made { font-family: var(--title); font-weight: 600; }
+.backups .picker summary .quiet { margin-left: 4px; font-size: 12.5px; }
+.backups .picker details > button { width: calc(100% - 14px); margin-left: 14px; }
+.backups .picker h2 { margin: 0 10px 6px; font-size: 13px; color: var(--quiet); }
+.backups .picker button, .backups .names button {
+  display: grid; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: 6px; text-align: left; cursor: pointer;
+}
+.backups .picker button:hover, .backups .names button:hover, .backups .tree button:hover, .backups .tree summary:hover { background: var(--raised); }
+.backups .picker [aria-current], .backups .names [aria-current], .backups .tree [aria-current] { background: var(--pressed) !important; }
+.backups .picker button .quiet, .backups .names .quiet { font-size: 12.5px; }
+
+.backups .backup { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.backups .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; font-size: 13px; }
+
+/* ----------------------------------------------------------------- changes */
+.backups .how { display: grid; justify-items: start; gap: 8px; max-width: 760px; }
+.backups .command { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.backups code { padding: 5px 10px; background: var(--pressed); border-radius: 6px; font: 13px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all; }
+.backups .command .btn { padding: 3px 12px; }
+.backups .how > .btn { margin-left: -14px; }
+.backups .part { max-width: 900px; margin-top: 24px; }
+.backups .part h2 { margin-bottom: 6px; }
+.backups .part li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 5px 0; border-top: 1px solid var(--line); }
+.backups .part .what { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.backups .part li .quiet { font-size: 13px; }
+.backups .part details + details, .backups .part * + p { margin-top: 10px; }
+.backups summary { cursor: pointer; }
+.backups .part summary { padding: 4px 0; }
+.backups .link { padding: 0; background: none; border: 0; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.backups .link:hover { text-decoration: underline; }
+.backups .mark { display: inline-block; min-width: 82px; font: 600 12.5px/1.5 var(--title); color: var(--soft); }
+.backups .mark[data-action="remove"] { color: var(--bad); }
+.backups .mark[data-action="add"] { color: var(--good); }
+.backups .mark[data-action="overwrite"] { color: var(--accent); }
+
+/* ---------------------------------------------------- chats, memories, files */
+.backups .two { display: grid; flex: 1; grid-template-columns: minmax(180px, 280px) minmax(0, 1fr); gap: 20px; min-height: 0; }
+.backups .two > * { min-height: 0; }
+.backups .names { padding: 2px 2px 40px; overflow-y: auto; }
+.backups .names span { overflow-wrap: anywhere; }
+
+.backups .messages { max-width: 760px; padding-left: 0; padding-right: 12px; list-style: none; }
+.backups .messages li { padding: 8px 0; content-visibility: auto; contain-intrinsic-height: auto 56px; }
+.backups .messages .who { font-size: 12.5px; }
+.backups .messages [data-role="assistant"] .who b { color: var(--accent); }
+.backups .said { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.backups .search { display: flex; align-items: center; gap: 12px; max-width: 760px; margin-bottom: 8px; padding: 2px; }
+.backups .search span { flex: none; font-size: 13px; }
+.backups .facts { max-width: 900px; }
+.backups .facts li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-height: auto 58px; }
+.backups .facts .quiet { font-size: 12.5px; }
+
+.backups .tree { padding: 2px 2px 40px; font-size: 13px; }
+.backups .tree ul ul { margin-left: 12px; padding-left: 6px; border-left: 1px solid var(--line); }
+.backups .folder-name { padding: 4px 8px; font-weight: 600; overflow-wrap: anywhere; }
+.backups .tree button, .backups .tree summary { width: 100%; padding: 4px 8px; background: none; border: 0; border-radius: 6px; text-align: left; cursor: pointer; }
+.backups .tree button { display: flex; justify-content: space-between; gap: 8px; }
+.backups .tree .name { min-width: 0; overflow-wrap: anywhere; }
+.backups .tree .quiet { flex: none; font-size: 12px; }
+.backups .tree summary .quiet { margin-left: 8px; }
+
+.backups .viewer { display: flex; flex-direction: column; min-width: 0; }
+.backups .about { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin-bottom: 10px; font-size: 13px; }
+.backups .about h2 { min-width: 0; overflow-wrap: anywhere; }
+.backups .about > p { flex-basis: 100%; }
+.backups .about .mark { min-width: 0; }
+.backups pre { flex: 1; padding: 12px 14px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px 8px 0 0; font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.backups table { margin-top: 12px; border-collapse: collapse; }
+.backups th, .backups td { padding: 5px 32px 5px 0; border-bottom: 1px solid var(--line); text-align: left; font-variant-numeric: tabular-nums; }
+.backups th { font-family: var(--title); color: var(--quiet); }
+
+@media (max-width: 1000px) {
+  .backups .two { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+}

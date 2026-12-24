@@ -97,10 +97,10 @@ screen_checkin = false
 scheduler_interval_s = 30.0
 quiet_after_s = 45.0
 
-[backup] # daily copy of memory/ and history/, made by the companion service
+[backup] # copies of memory/ and history/, made by the companion service
 enabled = true
-interval_hours = 24
-keep = 14
+every_hours = 1
+keep = 14 # days: all of today, and the last one of each day before
 path = "backups"
 include_config = false # config.toml holds your Discord ids
 

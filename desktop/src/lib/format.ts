@@ -10,6 +10,8 @@ const DAY = 24 * HOUR;
 const numbers = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1 });
 const percents = new Intl.NumberFormat(LOCALE, { style: "percent" });
 const moments = new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium", timeStyle: "short" });
+const days = new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium" });
+const times = new Intl.DateTimeFormat(LOCALE, { timeStyle: "short" });
 const clocks = new Intl.DateTimeFormat(LOCALE, { timeStyle: "medium" });
 const relatives = new Intl.RelativeTimeFormat(LOCALE);
 const plurals = new Intl.PluralRules(LOCALE);
@@ -30,6 +32,8 @@ export function parseTime(raw: string | null | undefined): number | null {
 }
 
 export const dateTime = (time: number) => moments.format(time);
+export const day = (time: number) => days.format(time);
+export const timeOfDay = (time: number) => times.format(time);
 export const clock = (time: number) => clocks.format(time);
 
 /** "just now", "3 hours ago", "1 day ago". The clocks of two processes may differ a little: the future is "just now". */

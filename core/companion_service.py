@@ -12,7 +12,8 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          an unknown one, = ``other``, which behaves like a terminal.
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id, sent while it is made; 404 if unknown.
 - the endpoints of the plug-in features (``core/features/_registry.py``), with the same token. Those of the desktop app:
-  ``GET /settings`` and ``POST /settings``, ``POST /keys`` (``settings_api``), and ``GET /memory/list`` (``memory_list``).
+  ``GET /settings`` and ``POST /settings``, ``POST /keys`` (``settings_api``), ``GET /memory/list`` (``memory_list``),
+  and ``GET /backups...`` (``backups_view``).
 - ``POST /proactive/test?token=...``  -> runs one proactive turn, broadcasts it, returns it.
 - ``GET  /status?token=...``          -> ``{"ok_count", "daily_limit", "remaining", "mood", "model", "requests", "model_limit"}``.
                                          ``requests`` is today's count of each model, which has a limit of ``model_limit``; the
@@ -93,8 +94,8 @@ Lifetime: the service runs until SIGINT. With ``[service] shutdown_on_last_clien
 ``persistent = false`` it sets ``orphaned`` and exits once no client has been connected for
 ``[companion] orphan_timeout_s``.
 
-Backups: with ``[backup] enabled`` the scheduler loop also makes the daily copy of memory and history, at
-startup or on a later tick (``backup_tick``, ``core/backups.py``). Never with ``--fake``.
+Backups: with ``[backup] enabled`` the scheduler loop also copies memory and history every ``every_hours``,
+at startup or on a later tick (``backup_tick``, ``core/backups.py``). Never with ``--fake``.
 
 Run with ``python -m core.companion_service [--port N] [--fake] [--service-file PATH] [--config PATH]``.
 The port and token are also written to ``<memory_dir>/service.json`` (gitignored) so local clients can
@@ -1025,7 +1026,7 @@ class CompanionService:
 
     async def _scheduler_loop(self) -> None:
         interval = max(1.0, self.config.idle.scheduler_interval_s)
-        self.backup_tick(at_start=True)
+        self.backup_tick()
         while True:
             await asyncio.sleep(interval)
             self.backup_tick()
@@ -1037,12 +1038,11 @@ class CompanionService:
 
     # -------------------------------------------------------------- backups
 
-    def backup_tick(self, *, at_start: bool = False) -> Path | None:
-        """Make today's backup if it is due. Never raises; returns the new folder, or None.
+    def backup_tick(self) -> Path | None:
+        """Make a backup if the last one is ``every_hours`` old. Never raises; returns the new folder, or None.
 
         The folder names in ``backups/`` are the record of what was backed up when, so there is no state to
-        save. At startup only "is there one from today" counts; later the last one must also be
-        ``interval_hours`` old.
+        save.
 
         Not in a thread on purpose: every write to memory and history happens on this event loop, and on
         Windows a file being copied by a thread would make the brain's rename of it fail.
@@ -1056,7 +1056,7 @@ class CompanionService:
         now = datetime.fromtimestamp(now_s, timezone.utc)
         try:
             dest = backup_dir(config, self.backup_root)
-            if not backup_due(dest, now, 0.0 if at_start else config.backup.interval_hours):
+            if not backup_due(dest, now, config.backup.every_hours):
                 return None
             path = run_backup(dest, now, config=config, root=self.backup_root)
             size = log_backup(path, self.backup_root / config.paths.logs_dir / "backups.log", now)

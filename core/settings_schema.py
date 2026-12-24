@@ -276,10 +276,11 @@ DETAILS: dict[str, Details] = {
         help="In seconds. How often the service looks for something to do: speaking up, backups, the daily brief."),
     "idle.quiet_after_s": Details(
         label="Quiet after a chat", min=0, max=7 * DAY_S, restart=LIVE, help="In seconds. She does not speak up this soon after a reply."),
-    "backup.enabled": Details(label="Daily backup", restart=LIVE, help="Copy the memory and the chats once a day."),
-    "backup.interval_hours": Details(
-        label="Hours between backups", min=0, max=8760, restart=LIVE, help="There is never more than one a day."),
-    "backup.keep": Details(label="Keep", min=1, max=3650, restart=LIVE, help="How many backups. The oldest are deleted."),
+    "backup.enabled": Details(label="Make backups", restart=LIVE, help="Copy the memory and the chats regularly."),
+    "backup.every_hours": Details(
+        label="Hours between backups", min=0.25, max=168, restart=LIVE,
+        help="All of today's are kept. Of an earlier day only the last one is."),
+    "backup.keep": Details(label="Days to keep", min=1, max=3650, restart=LIVE, help="The backups of older days are deleted."),
     "backup.path": Details(
         label="Backup folder", required=True, read_only=True, restart=LIVE,
         help="Backups hold everything Neuro knows, and only this folder is kept out of git. It can only be changed in config.toml."),

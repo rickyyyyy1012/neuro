@@ -31,6 +31,7 @@ desktop app   (desktop/)     --client=terminal--+
 | Bot alone | `discord_bot\.venv\Scripts\python -m discord_bot.bot` (needs the service) |
 | Terminal alone | `python -m app` |
 | Desktop app | `npm run tauri build` in `desktop/`, then `desktop\src-tauri\target\release\neuro.exe`. More in `desktop/README.md` |
+| Restore a backup | `python -m core.restore` lists them, `python -m core.restore <name>` puts one back. Neuro must not run |
 | Tests | `python -m pytest`; `python scripts/service_check.py` for the service, offline; in `desktop/`: `npm test`, `npm run typecheck`, and `cargo test` in `src-tauri/` |
 
 Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` (each Gemini request), `tts_requests.jsonl`,
@@ -170,6 +171,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   text, its limits, and who must restart, looked up in the code that reads it. A test fails until then. Discord ids are strings there, because
   JavaScript cannot hold them, and read-only.
 - `POST /settings` writes only what changed and never into an empty file. The service uses at once what it reads anew (`none` in `restart`).
+- **Backups** (`core/features/backups_view.py`) only reads. What it says a restore would do uses `files_in_backup` and `files_in_use` of
+  `core/restore.py`, and a test compares it with a real restore: change both together. Restoring from the app is not possible, because
+  the service that answers it would have to stop first.
 - A service from before the app has no `service_up` in `/status`: then the app only says that Neuro must be restarted.
 - To try the app without touching the real Neuro: `NEURO_ROOT` with another folder and port, and `NEURO_NO_BOT=1`.
 
@@ -186,8 +190,11 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Backups, tray
 
-- One folder a day in `backups/` (UTC), made by the service on its event loop: on Windows a thread that is copying a file would make the
-  brain's rename of it fail. There is no restore command: stop everything and copy the files back.
+- A backup every `[backup] every_hours`, so that what was said today can be restored today: `backups/<day>/<day-HHMM>/` (UTC). All of today
+  stay, and the last one of each of the `keep` days; older ones are directly in `backups/`. The service makes them on its event loop,
+  because on Windows a thread that is copying a file would make the brain's rename of it fail.
+  `python -m core.restore [name]` puts one back while nothing runs. It swaps by renaming, deletes nothing (what was there goes to
+  `backups/before-restore-<time>/`, which can be restored too and is never rotated away) and leaves `config.toml` alone.
 - Launcher and tray use what already runs and stop only what they started. They send Ctrl+Break, which `core/process_control.py` turns into a
   clean Ctrl+C.
 
@@ -208,6 +215,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
 - The nightly pass with the real Gemini, the brain page, and the tray with the real service.
 - The desktop app with the real bot, model and keys. Its exe was tried on 2026-12-23 against throwaway folders with a stub model.
+- `python -m core.restore` on the real memory (all backups up to 2026-12-24 were restored into a throwaway folder), hourly backups in the real
+  service, and the Backups page in the real app (tried in a browser with made-up data).
 - The streamed voice, the repair of a lost voice connection, a new reply cutting off the last one, and emoji being left out of speech.
 
 ## Ideas, nothing decided

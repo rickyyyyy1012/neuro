@@ -42,9 +42,9 @@ Windows, and you need to be comfortable with pasting commands into PowerShell an
 
 **On your PC**
 
-- A terminal chat, a tray icon, and a desktop app with pages for chat, memory, settings and status.
+- A terminal chat, a tray icon, and a desktop app with pages for chat, memory, backups, settings and status.
 - A 3D map of her memories in the browser, where you can pin, boost or forget them.
-- A daily backup of her memory and your chats.
+- Hourly backups of her memory and your chats, and a command that puts one back.
 
 ## How it fits together
 
@@ -413,9 +413,23 @@ Your limit may be different. Look it up in [Google AI Studio](https://aistudio.g
 
 ## Backups, updates and starting over
 
-**Backups.** The service copies her memory and your chats to `backups\` once a day and keeps the last 14 copies. To go back to one: quit
-Neuro, move `memory\` and `history\` somewhere else, then copy `history\` from the backup to its old place and everything else from the
-backup into a new `memory\`.
+**Backups.** The service copies her memory and your chats to `backups\` every hour while it runs, in a folder for each day.
+All copies of today stay, and of each day before only the last one, for 14 days. Days and times are in UTC. Change `every_hours` and
+`keep` (the days) under `[backup]` in `config.toml`, or on the desktop app's Settings page.
+
+To go back to a copy, quit Neuro, list them, then name the one you want:
+
+```powershell
+python -m core.restore
+python -m core.restore 2026-12-22-2015
+```
+
+Her memory and your chats are then as they were at that moment, and reminders from back then can come again. What was there before the
+restore is moved to a `before-restore-...` folder in `backups\`. Restore that one in the same way to undo it, and delete it when you no
+longer need it. `config.toml` is never changed.
+
+The desktop app's **Backups** page shows the chats, memories and files in each copy, and what restoring it would add, overwrite or remove.
+It only looks: restoring is done with the command.
 
 **Updates.** Quit Neuro first. Your own `config.toml` gets in the way of `git pull`, so set it aside for a moment:
 
