@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
 import sys
 import threading
+from typing import Any
 from zoneinfo import ZoneInfo
 
 DEFAULT_REQUESTS_LOG = Path("logs/requests.jsonl")
@@ -26,11 +28,15 @@ def log_request(
     ts: datetime | None = None,
     source: str = "chat",
     tool_rounds: int | None = None,
+    details: Mapping[str, Any] | None = None,
 ) -> None:
     """Append a single JSONL telemetry entry.
 
     ``source`` tags who spent the request (``"chat"``, ``"proactive"``, ...). ``tool_rounds`` is how many rounds of
     tool calls came before this request in its turn; left out for a request that could not use tools.
+    ``details`` are further fields. Those of a Gemini request, each left out if there is nothing to say: ``thinking`` (the
+    level), ``tokens`` (as Google counted them), ``finish`` (why it stopped, if not normally), ``attempt`` (from the second
+    on), ``hedge`` (sent because the first took long) and ``unused`` (another answer came first).
 
     Never raises if writing fails; logs the failure to stderr instead.
     Never include API keys or prompt contents in telemetry fields.
@@ -48,6 +54,7 @@ def log_request(
     }
     if tool_rounds is not None:
         entry["tool_rounds"] = tool_rounds
+    entry.update(details or {})
     try:
         log_path = Path(path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,6 +65,8 @@ def log_request(
 
 
 OTHER_PROVIDERS = frozenset({"langsearch"})  # in the same log, but they do not use up Gemini's quota
+NOT_COUNTED = ("rate_limited", "ConnectError", "ConnectTimeout")  # refused, or it never got there
+RECENT_BYTES = 1_000_000  # of the log hold several days of both models' limits
 
 
 def _counts(entry: dict) -> bool:
@@ -65,8 +74,7 @@ def _counts(entry: dict) -> bool:
 
     A request that failed with a 5xx does, one that was refused with a 429 does not.
     """
-    refused = str(entry.get("error") or "").startswith("rate_limited")
-    return not refused and entry.get("provider") not in OTHER_PROVIDERS
+    return not str(entry.get("error") or "").startswith(NOT_COUNTED) and entry.get("provider") not in OTHER_PROVIDERS
 
 
 # Gemini free-tier daily quotas reset at midnight Pacific Time, not UTC.
@@ -140,7 +148,8 @@ def count_by_source(
 class DailyUsage:
     """How many requests each Gemini model had today (since midnight Pacific Time), as Google counts them.
 
-    It goes on reading the log where it stopped, so it can be asked before every request. Safe to use from several threads.
+    It goes on reading the log where it stopped, so it can be asked before every request, and it starts near the end, because the
+    log only grows. Safe to use from several threads.
     """
 
     def __init__(self, path: Path | str = DEFAULT_REQUESTS_LOG) -> None:
@@ -166,8 +175,12 @@ class DailyUsage:
 
     def _read_on(self) -> None:
         with self.path.open("rb") as f:
-            if f.seek(0, os.SEEK_END) < self._read:  # another file
+            size = f.seek(0, os.SEEK_END)
+            if size < self._read:  # another file
                 self._forget()
+            if not self._read and size > RECENT_BYTES:
+                f.seek(size - RECENT_BYTES)
+                self._read = size - RECENT_BYTES + len(f.readline())  # a part of a line
             f.seek(self._read)
             new = f.read()
         new = new[: new.rfind(b"\n") + 1]  # the last line may still be being written
