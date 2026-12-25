@@ -144,14 +144,14 @@ async def test_the_bot_hands_the_disconnect_to_the_bridge_and_closing_ends_typin
     bot.fetch_channel = fetch_channel  # type: ignore[method-assign, assignment]
     await bot.on_ready()
     await _until(lambda: handlers)
-    assert handlers[2] == bot.bridge.stop_all_typing
+    assert handlers[2] == bot.bridge.service_lost
     await bot.bridge.on_message(_message("hi", channel=channel))
     await _until(lambda: channel.typing_now == 1)
     await bot.close()
     await _idle(bot.bridge, channel)
 
 
-async def test_it_times_out_without_a_word_in_the_channel(
+async def test_it_times_out_and_says_so_once(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(bridge_module, "TYPING_TIMEOUT_S", 0.02)
@@ -160,9 +160,9 @@ async def test_it_times_out_without_a_word_in_the_channel(
     request_id = service.sent[0]["request_id"]
     await _until(lambda: f"typing timed out for request_id={request_id}" in caplog.text)
     await _idle(bridge, channel)
-    assert channel.typing_started == 1 and channel.sent == []
+    await _until(lambda: channel.sent == [bridge_module.NO_ANSWER])
     await bridge.on_event(_reply(request_id, react=None))  # late, but still posted
-    assert channel.sent == ["ok"]
+    assert channel.typing_started == 1 and channel.sent[1:] == ["ok"] and not bridge._turns  # noqa: SLF001
 
 
 @pytest.mark.parametrize("error", [_http_error(403, discord.Forbidden), _http_error(503, discord.DiscordServerError),

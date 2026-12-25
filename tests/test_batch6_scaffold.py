@@ -76,17 +76,17 @@ async def test_a_listener_can_take_a_message_and_a_broken_one_does_not_cost_the_
     bot, bridged = _bot(), []
 
     async def bridge(message: Any) -> None:
-        bridged.append(message)
+        bridged.append(message.text)
 
     async def listener(message: Any) -> bool:
-        if message == "broken":
+        if message.text == "broken":
             raise RuntimeError
-        return message == "mine"
+        return message.text == "mine"
 
     bot.bridge.on_message = bridge  # type: ignore[method-assign]
     bot.add_listener(listener, "on_message")
-    for message in ("mine", "broken", "other"):
-        await bot.on_message(message)  # type: ignore[arg-type]
+    for number, text in enumerate(("mine", "broken", "other")):
+        await bot.on_message(SimpleNamespace(id=number, text=text))  # type: ignore[arg-type]
     assert bridged == ["broken", "other"]
     with pytest.raises(ValueError):
         bot.add_listener(listener, "on_ready")
@@ -104,6 +104,7 @@ async def test_the_bridge_takes_more_text_and_other_attachments_from_a_feature()
         author=SimpleNamespace(id=5, bot=False, display_name="Alice"), webhook_id=None, reference=None,
         channel=SimpleNamespace(id=CHANNEL_ID), clean_content="listen", is_system=lambda: False,
         attachments=[SimpleNamespace(filename="a.ogg", content_type="audio/ogg", size=1)],
+        stickers=[], poll=None, message_snapshots=[],
     )
     await bot.bridge.on_message(message, said="[voice note] hello", attachments=[])
     assert turns == ["listen\n[voice note] hello"] and bot.bridge.listens_to(message)
