@@ -157,6 +157,7 @@ _DAY_GROUPS = {"weekday": _WORKDAYS, "workday": _WORKDAYS, "weekend": frozenset(
 _LONGEST = timedelta(days=366)
 _ORDINAL = re.compile(r"\b(?:on )?(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)(?: day)?(?: or last day)?|last day)\b")
 _SAME_WORDS = tuple((re.compile(pattern), words) for pattern, words in (
+    (r"^(?:every |from )?mon(?:days?)?(?: (?:to|till|until|through) | ?- ?)fri(?:days?)?\b", "every weekday"),
     (r"^(?:on )?(?=[a-z]+days\b|weekends\b)", "every "), (r"\beach\b", "every"), (r"\bdaily\b", "every day"), (r"\bhourly\b", "every hour"), (r"\bweekly\b", "every week"),
     (r"\bmonthly\b", "every month"), (r"\bevery other\b", "every 2"), (r"\bevery half(?: an?)? hour\b", "every 30 minutes"),
     (r"\bevery (?=(?:minute|hour|day|week|month)\b)", "every 1 "),

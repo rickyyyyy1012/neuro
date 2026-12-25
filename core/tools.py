@@ -236,7 +236,8 @@ TOOLS = {
         "Cancel one pending reminder; a repeating one ends. To move one, cancel it and set a new one.",
         {"query": _string("Words of its text, or its time")}, ("query",), changes=True),
     "web_search": Tool(
-        "Search the web, only when the user asks for it or for a fact you cannot know. Never for small talk. In the same turn "
+        "Search the web, only when the user asks for it, or for news, prices and other facts that you cannot know. Not for general "
+        "knowledge: answer that yourself. Never for small talk. In the same turn "
         "nothing can be saved or set afterwards.",
         {"query": _string()}, ("query",), max_chars=LONG_RESULT_MAX_CHARS),
     "search_history": Tool(
@@ -304,6 +305,7 @@ def _for_prompt(name: str, args: dict[str, Any]) -> str:
 class _Turn:
     calls: int = 0
     read_the_web: bool = False
+    saved: set[int] = field(default_factory=set)  # the facts that ``remember`` has added
     changed: dict[str, dict[str, Any]] = field(default_factory=dict)  # name and arguments -> the result
 
 
@@ -437,7 +439,7 @@ class ToolBox:
         found = _closest(self._database(), vector, speaker_id, limit)
         return [(known[entry_id], distance) for entry_id, distance in found if entry_id in known]
 
-    async def _remember(self, caller: Caller, _turn: _Turn, content: str, replaces: str = "") -> dict[str, Any]:
+    async def _remember(self, caller: Caller, turn: _Turn, content: str, replaces: str = "") -> dict[str, Any]:
         conn = self._database()
         fact = " ".join(content.split())
         if len(fact) > FACT_MAX_CHARS:
@@ -450,6 +452,8 @@ class ToolBox:
             if old is not None and old.pinned:
                 old, unsure = None, [old]
         new = known if known is not None else self.ctx.memory.add_fact(fact, speaker_id=caller.speaker_id)
+        if known is None:
+            turn.saved.add(int(new))
         result: dict[str, Any] = {"already_known": fact} if known is not None else {
             "saved": fact, "note": "Leave new_memory null for this."}
         if old is not None:
@@ -481,7 +485,7 @@ class ToolBox:
             return None, matches
         return (matches[0], []) if len(matches) == 1 else (None, matches[:CANDIDATES_SHOWN])
 
-    async def _forget_memory(self, caller: Caller, _turn: _Turn, query: str) -> dict[str, Any]:
+    async def _forget_memory(self, caller: Caller, turn: _Turn, query: str) -> dict[str, Any]:
         fact, unsure = await self._meant(_facts(self._database(), caller.speaker_id), query, caller.speaker_id)
         if unsure:
             raise ToolError(
@@ -489,6 +493,8 @@ class ToolBox:
                 "tell, ask them.", candidates=[one_line(other.text, FACT_MAX_CHARS) for other in unsure])
         if fact is None:
             raise ToolError("not_found", f"{NOT_AGAIN}no such fact is saved about this user, so there is nothing to forget.")
+        if fact.id in turn.saved:  # seen with the fallback model: it saved a wish, looked at it, and threw it away again
+            raise ToolError("just_saved", f"{NOT_AGAIN}you saved this a moment ago, and it stays.", fact=fact.text)
         if fact.pinned:
             raise ToolError("pinned", "This fact is pinned. It can only be forgotten on the brain page. Tell the user.", fact=fact.text)
         try:

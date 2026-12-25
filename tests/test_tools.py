@@ -179,6 +179,13 @@ async def test_forget_changes_nothing_when_it_is_not_clear_which(box: Box) -> No
     assert await box.call("forget_memory", query="Drinks tea") == {"forgotten": "Drinks tea"}  # the exact text wins
 
 
+async def test_what_was_just_saved_is_not_forgotten_in_the_same_turn(box: Box) -> None:
+    await box.call("remember", content="Does not like nicknames", turn="a")
+    assert (await box.call("forget_memory", query="nicknames", turn="a"))["error"] == "just_saved"
+    assert box.facts() == ["Does not like nicknames"]
+    assert await box.call("forget_memory", query="nicknames", turn="b") == {"forgotten": "Does not like nicknames"}
+
+
 async def test_forget_finds_a_fact_by_its_words_in_any_form(box: Box) -> None:
     box.memory.add_fact("Is allergic to cat hair")
     box.memory.add_fact("The user makes tea")

@@ -79,6 +79,7 @@ def _repeat(text: str, start: str | None = None, now: datetime = NOW) -> tuple[s
     ("at 9 every day", "every day at 09:00", "12-26 09:00"), ("every day", "every day at 09:00", "12-26 09:00"),
     ("every night at 11", "every day at 23:00", "12-25 23:00"), ("each day at midnight", "every day at 00:00", "12-26 00:00"),
     ("every weekday at 8:30", "every weekday at 08:30", "12-28 08:30"), ("weekdays at 8:30", "every weekday at 08:30", "12-28 08:30"),
+    ("monday to friday at 8:30", "every weekday at 08:30", "12-28 08:30"), ("every mon-fri 8:30", "every weekday at 08:30", "12-28 08:30"),
     ("every monday and thursday 18:00", "every monday and thursday at 18:00", "12-28 18:00"),
     ("every mon, wed and fri at 3pm", "every monday, wednesday and friday at 15:00", "12-25 15:00"),
     ("every weekend at 10", "every saturday and sunday at 10:00", "12-26 10:00"), ("mondays at 9", "every monday at 09:00", "12-28 09:00"),
@@ -114,7 +115,7 @@ def test_what_comes_again_with_its_first_time_apart(text: str, start: str, rhyth
 
 @pytest.mark.parametrize("text", [
     "", "every", "every 30 seconds", "every year", "every blue moon", "every day except sunday", "every day for 2 weeks",
-    "every day until friday at 9", "every monday to friday at 8", "every 2 hours today", "every 2 hours until 18:00", "every first monday of the month",
+    "every day until friday at 9", "every monday to thursday at 8", "every 2 hours today", "every 2 hours until 18:00", "every first monday of the month",
     "every 2nd monday", "every month on the 45th", "every monday at midnight", "every day at 9 and 21", "every day at 25:00",
     "every day at 9 to take pills", "every 999 days", "every " + "9" * 400 + " days",
 ])
