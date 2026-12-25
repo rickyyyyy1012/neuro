@@ -9,18 +9,26 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 import logging
+import time
 from typing import Any
+from urllib.parse import quote
 import uuid
 
 import discord
 
+from core.history import parse_ts
 from core.personality import PERSONALITIES
 from discord_bot.bridge_history import HistoryViews
 from discord_bot.bridge_roleplay import RoleplayThreads
 from discord_bot.bridge_screen import SCREENSHOT_FAILED_NOTE, ScreenTurns, take_screenshot
 from discord_bot.config import DiscordConfig
-from discord_bot.messages import SERVICE_DOWN, posted_for, read_attachments, send, terminal_prefix, voice_prefix
+from discord_bot.messages import (
+    NETWORK_ERRORS, SERVICE_DOWN, described, posted_for, read_attachments, send, terminal_prefix, voice_prefix,
+)
 from discord_bot.rp import ThreadRegistry
 from discord_bot.service_client import ServiceUnavailable
 from discord_bot.voice import VoiceController, VoiceError
@@ -34,12 +42,46 @@ REMEMBERED_REQUESTS = 200
 REMEMBERED_MESSAGES = 20  # user messages the bot can still react to
 REACTION_QUOTE_CHARS = 200  # how much of a reacted-to message is sent along
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
-TYPING_TIMEOUT_S = 60.0  # "typing…" ends by then, also if the answer never comes
+# "typing…" ends by then, also if the answer never comes. The service gives up on a turn after 120 s, and its answer must come
+# first, also for a message behind the five turns that can wait and the one that runs: this is only for a service that hangs.
+TYPING_TIMEOUT_S = 780.0
+SERVICE_LOST_S = 30.0  # how long a service that went away may take to come back before the user hears of it
+UNREAD_S = 15 * 60.0  # how long a message that got no answer waits for the next one of the same person
+LATE_AFTER = timedelta(minutes=10)  # a missed message that is older says so
 ERROR_TEXT = {
     "busy": "Still answering the last messages. Try again in a moment.",
+    "timeout": "That took me too long, so I stopped. Try again.",
     "GeminiRateLimitError": "Rate limited by Gemini. Try again in a bit.",
+    "GeminiBlockedError": "Gemini's filters stopped that one. Try putting it another way.",
+    "GeminiError": "Gemini isn't answering right now. Try again in a moment.",
+    "PromptBudgetExceeded": "That is too much text for me at once. Try a shorter message.",
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
+NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
+KEPT = " I kept what you wrote: I'll read it together with your next message."
+
+
+@dataclass(slots=True)
+class Turn:
+    """What was asked, kept until it is answered: a service that was restarted gets it again."""
+
+    text: str
+    channel: Any
+    speaker: dict[str, Any]
+    extra: dict[str, Any]  # the other arguments of ``ServiceClient.send_chat``
+    typed: bool = False  # a message in Discord, not a command, something said or a timer
+    again: bool = False  # it was sent a second time
+
+
+def _is_after(raw: str, moment: datetime) -> bool:
+    """Whether a time of the chat history is not before ``moment``, which is by Discord's clock."""
+    at = parse_ts(raw)
+    return at is not None and at >= moment - timedelta(minutes=1)
+
+
+def _ago(at: datetime, now: datetime) -> str:
+    minutes = round((now - at).total_seconds() / 60)
+    return f"{minutes} minutes" if minutes < 90 else f"{round(minutes / 60)} hours"
 
 
 class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
@@ -53,6 +95,9 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         self.channels: dict[int, Any] = {}  # the other mapped channels, by id
         self.bot_user_id: int | None = None
         self._pending: OrderedDict[str, Any] = OrderedDict()  # request id of our own turn -> its channel
+        self._turns: dict[str, Turn] = {}  # request id -> what was asked, while it has no answer
+        self._unread: dict[tuple[int, str], tuple[Turn, float]] = {}  # (channel, speaker) -> typed, but not answered, and when
+        self._lost_task: asyncio.Task[None] | None = None  # waits for the service to come back
         self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
         self._typing_tasks: dict[str, asyncio.Task[None]] = {}  # request id -> shows "typing…" in its channel
         self._done_events: dict[str, asyncio.Event] = {}  # request id -> set once the turn is answered
@@ -81,37 +126,80 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         # Remembered before sending: the service can broadcast the turn before send_chat returns.
         request_id = request_id or uuid.uuid4().hex
         self._pending[request_id] = channel
+        turn = Turn(text, channel, speaker, {"chat_id": chat_id or self.config.chat_for(channel.id), **extra},
+                    typed=message is not None and "source" not in extra)
+        if turn.typed:
+            turn = self._joined(self._unread.pop((channel.id, speaker["id"]), None), turn)
+        if extra.get("source") != "watch":  # its picture would be old
+            self._turns[request_id] = turn
         while len(self._pending) > REMEMBERED_REQUESTS:
-            self._pending.popitem(last=False)
+            self._turns.pop(self._pending.popitem(last=False)[0], None)
         if message is not None:
             self._track(request_id, message)
-        self._start_typing(request_id, channel)
+        if await self._ask(request_id, turn):
+            return True
+        self._keep_unread([turn])
+        return False
+
+    async def _ask(self, request_id: str, turn: Turn) -> bool:
+        self._start_typing(request_id, turn.channel)
         sent = await self.service.send_chat(
-            text, chat_id=chat_id or self.config.chat_for(channel.id), request_id=request_id, speaker=speaker,
-            channel_id=channel.id, **extra
+            turn.text, request_id=request_id, speaker=turn.speaker, channel_id=turn.channel.id, **turn.extra
         )
         if sent is None:
-            self._pending.pop(request_id, None)
-            self._stop_typing(request_id)
+            self._forget([request_id])
         return sent is not None
+
+    def _forget(self, request_ids: Iterable[str]) -> list[Turn]:
+        """These are answered, or will not be. Returns what is known of them; what was typed waits for the next message."""
+        turns = []
+        for request_id in request_ids:
+            self._stop_typing(request_id)
+            self._pending.pop(request_id, None)
+            if (turn := self._turns.pop(request_id, None)) is not None:
+                turns.append(turn)
+        return turns
+
+    def _keep_unread(self, turns: Iterable[Turn]) -> bool:
+        """Nobody has read these, so what was typed goes along with the next message. False if nothing was."""
+        kept = False
+        for turn in turns:
+            if turn.typed:
+                key = (turn.channel.id, turn.speaker["id"])
+                self._unread[key] = (self._joined(self._unread.pop(key, None), turn), time.monotonic())
+                kept = True
+        return kept
+
+    @staticmethod
+    def _joined(earlier: tuple[Turn, float] | None, turn: Turn) -> Turn:
+        """``turn`` with what the same person wrote before it, unless that is too old or the same again."""
+        if earlier is None or time.monotonic() - earlier[1] > UNREAD_S:
+            return turn
+        before = earlier[0]
+        text = turn.text if before.text == turn.text else "\n".join(filter(None, (before.text, turn.text)))
+        return replace(turn, text=text, extra={**turn.extra, "image": turn.extra.get("image") or before.extra.get("image")})
 
     def _start_typing(self, request_id: str, channel: Any) -> None:
         self._done_events[request_id] = done = asyncio.Event()
         self._typing_tasks[request_id] = asyncio.create_task(self._typing_for(request_id, channel, done))
 
     async def _typing_for(self, request_id: str, channel: Any, done: asyncio.Event) -> None:
-        """Show "typing…" until ``done`` (discord.py repeats it every 5 s). Never worth more than a log line."""
+        """Show "typing…" until ``done`` (discord.py repeats it every 5 s). Without an answer in time the channel is told."""
+        late = False
         try:
             async with channel.typing():
                 try:
                     await asyncio.wait_for(done.wait(), TYPING_TIMEOUT_S)
-                except asyncio.TimeoutError:  # the answer may still come, so nothing is said in the channel
+                except asyncio.TimeoutError:
                     log.warning("typing timed out for request_id=%s", request_id)
-        except (discord.DiscordException, OSError, asyncio.TimeoutError) as exc:  # Forbidden: no Send Messages here
+                    late = True
+        except (discord.DiscordException, *NETWORK_ERRORS) as exc:  # Forbidden: no Send Messages here
             log.debug("could not show typing (%s)", type(exc).__name__)
         finally:
             self._typing_tasks.pop(request_id, None)
             self._done_events.pop(request_id, None)
+        if late and request_id != self._watch_request:  # the answer may still come, and is posted then
+            await send(channel, NO_ANSWER)
 
     def _stop_typing(self, request_id: str) -> None:
         done, task = self._done_events.pop(request_id, None), self._typing_tasks.pop(request_id, None)
@@ -121,9 +209,43 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             task.cancel()  # it may still be waiting for Discord to accept the first "typing…"
 
     def stop_all_typing(self) -> None:
-        """The service is gone, and with it the answers to what was asked."""
         for request_id in list(self._typing_tasks):
             self._stop_typing(request_id)
+
+    def service_lost(self) -> None:
+        """The service is gone, and with it the answers to what was asked. ``service_back`` asks again."""
+        self.stop_all_typing()
+        if self._turns and self._lost_task is None:
+            self._lost_task = asyncio.create_task(self._give_up_later())
+
+    async def _give_up_later(self) -> None:
+        await asyncio.sleep(SERVICE_LOST_S)
+        self._lost_task = None
+        await self._give_up(list(self._turns))
+
+    async def _give_up(self, request_ids: list[str]) -> None:
+        """Say once in each channel that there will be no answer."""
+        turns = self._forget(request_ids)
+        for channel in {turn.channel.id: turn.channel for turn in turns}.values():
+            kept = self._keep_unread(turn for turn in turns if turn.channel is channel)
+            await send(channel, SERVICE_DOWN + (KEPT if kept else ""))
+
+    async def service_back(self) -> None:
+        """Connected again. A new service knows nothing of what the old one was asked, so it is asked once more."""
+        self.stop_waiting()
+        await self.report_voice()
+        if not self.service.restarted:
+            return  # it is still at it
+        await self._give_up([request_id for request_id, turn in self._turns.items() if turn.again])
+        for request_id, turn in list(self._turns.items()):
+            turn.again = True  # not a third time: it may be what the service cannot stand
+            self._pending[request_id] = turn.channel
+            await self._ask(request_id, turn)
+
+    def stop_waiting(self) -> None:
+        if self._lost_task is not None:
+            self._lost_task.cancel()
+            self._lost_task = None
 
     def listens_to(self, message: Any) -> bool:
         """Whether this is a person's message in a mapped channel or a roleplay thread."""
@@ -131,10 +253,13 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             return False
         return self.roleplays.get(message.channel.id) is not None or self.config.chat_for(message.channel.id) is not None
 
-    async def on_message(self, message: Any, *, said: str = "", attachments: list[Any] | None = None) -> None:
+    async def on_message(
+        self, message: Any, *, said: str = "", attachments: list[Any] | None = None, before: Sequence[str] = ()
+    ) -> None:
         """A message in Discord -> a chat turn.
 
-        For features: ``said`` is added to what was typed, and ``attachments`` replaces those of the message.
+        For features: ``said`` is added to what was typed, ``before`` goes in front of it, and ``attachments`` replaces those
+        of the message.
         """
         if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
             return
@@ -155,15 +280,38 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             image = await take_screenshot()
             if image is None:
                 notes.append(SCREENSHOT_FAILED_NOTE)
-        text = "\n".join(part for part in (typed, said, *notes) if part)
+        text = "\n".join(part for part in (*before, typed, said, *described(message), *notes) if part)
         if not text and image is None:
-            return  # a sticker, an embed, ...
+            return  # nothing that she can read
         reply_to = await self._reply_to(message)
         speaker = self._speaker(message.author)
         chat_id = roleplay["chat_id"] if roleplay is not None else None  # None = the channel's own chat
         if not await self._send_turn(text, message.channel, speaker, message=message, chat_id=chat_id, image=image,
                                      reply_to=reply_to):
-            await send(message.channel, SERVICE_DOWN)
+            await send(message.channel, SERVICE_DOWN + KEPT)
+
+    async def on_missed(self, messages: list[Any], now: datetime | None = None) -> None:
+        """What someone wrote in a channel while the bot was away, oldest first: one turn, unless it was answered after all."""
+        messages = [message for message in messages if not message.is_system()]
+        if not messages or await self._was_answered(messages):
+            return
+        *earlier, last = messages
+        now, first_at = now or datetime.now(timezone.utc), messages[0].created_at
+        before = [f"[written {_ago(first_at, now)} ago, while you were offline]"] if now - first_at > LATE_AFTER else []
+        for message in earlier:
+            before += [message.clean_content.strip(), *described(message)]
+        log.info("answering %d message(s) from while the bot was away", len(messages))
+        await self.on_message(last, before=before, attachments=[a for message in messages for a in message.attachments])
+
+    async def _was_answered(self, messages: list[Any]) -> bool:
+        """Whether the chat has these already. Then only the answer is missing in the channel, for example because it was deleted."""
+        chat = await self._find_chat(self.config.chat_for(messages[0].channel.id) or "")
+        entries = await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None
+        last, since = messages[-1], messages[-1].created_at
+        return any(
+            entry["role"] == "user" and last.clean_content.strip() in entry["content"] and _is_after(entry["ts"], since)
+            for entry in entries or ()
+        )
 
     async def _unarchive(self, thread: Any) -> None:
         """Discord archives a quiet thread; it must be open before we answer in it."""
@@ -171,7 +319,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             return
         try:
             await thread.edit(archived=False)
-        except (discord.DiscordException, OSError, asyncio.TimeoutError) as exc:  # posting reopens it as well
+        except (discord.DiscordException, *NETWORK_ERRORS) as exc:  # posting reopens it as well
             log.warning("could not unarchive a roleplay thread (%s)", type(exc).__name__)
 
     async def on_reaction(self, payload: Any) -> None:
@@ -221,7 +369,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             await message.add_reaction(emoji)
         except discord.HTTPException as exc:  # not an emoji Discord knows, or no permission
             log.warning("could not add a reaction (HTTP %s)", exc.status)
-        except (OSError, asyncio.TimeoutError) as exc:
+        except NETWORK_ERRORS as exc:
             log.warning("could not add a reaction (%s)", type(exc).__name__)
 
     async def _reply_to(self, message: Any) -> dict[str, Any] | None:
@@ -269,11 +417,13 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         if self.channel is None:
             return
         kind = event.get("type")
+        asked: list[Turn] = []
         if kind in ("reply", "error"):
-            self._stop_typing(str(event.get("request_id")))  # before posting: Discord shows a late one for 10 s
-            for request_id in event.get("merged") or ():  # earlier messages that are answered by this one
-                self._stop_typing(str(request_id))
-                self._pending.pop(str(request_id), None)
+            request_id = str(event.get("request_id"))
+            self._stop_typing(request_id)  # before posting: Discord shows a late one for 10 s
+            asked = self._forget(map(str, event.get("merged") or ()))  # earlier messages that are answered by this one
+            if (turn := self._turns.pop(request_id, None)) is not None:
+                asked.append(turn)
         if kind in ("reply", "proactive"):
             target = self._target(event, event.get("input_source"))
             self._pending.pop(str(event.get("request_id")), None)
@@ -307,7 +457,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             if event["request_id"] == self._watch_request:  # nobody asked, so nobody waits for an answer
                 log.warning("a watch capture got no answer (%s)", code)
                 return
-            await send(channel, ERROR_TEXT.get(code, f"That didn't work ({code})."))
+            text = ERROR_TEXT.get(code, f"That didn't work ({code}).")
+            await send(channel, text + (KEPT if self._keep_unread(asked) else ""))
 
     # ----------------------------------------------------------------- voice
 

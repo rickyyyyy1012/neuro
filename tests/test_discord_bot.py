@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timedelta, timezone
+from itertools import count
 import logging
 from pathlib import Path
 import subprocess
@@ -14,22 +16,24 @@ from typing import Any
 import pytest
 
 discord = pytest.importorskip("discord")
+import aiohttp  # noqa: E402
 
 from core.companion_service import CompanionService  # noqa: E402
 from core.config import AppConfig  # noqa: E402
 from core.fakes import FakeBrain, FakeTTS  # noqa: E402
 from core.service_link import ServiceInfo  # noqa: E402
-from discord_bot import bot as bot_module, bridge_screen as screen_part  # noqa: E402
+from discord_bot import bot as bot_module, bridge_screen as screen_part, messages as messages_module  # noqa: E402
 from discord_bot import screen as screen_module  # noqa: E402
 from discord_bot.bot import run  # noqa: E402
 from discord_bot.bridge import Bridge  # noqa: E402
 from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import BotConfigError, DiscordConfig, load_discord_config, resolve_token  # noqa: E402
-from discord_bot.messages import MAX_IMAGE_BYTES, split_message  # noqa: E402
+from discord_bot.messages import MAX_IMAGE_BYTES, TEXT_FILE_CHARS, split_message  # noqa: E402
 from discord_bot.service_client import ServiceClient, ServiceUnavailable, backoff_delay  # noqa: E402
 
 CHANNEL_ID, BOT_ID = 42, 999
 FRIENDS_ID, OWNER_ID = 43, 7
+MESSAGE_IDS = count(100_000)
 TWO_CHANNELS = {str(CHANNEL_ID): "Companion", str(FRIENDS_ID): "Friends"}
 
 
@@ -71,8 +75,10 @@ class FakeChannel:
         self.id = channel_id
         self.mention = f"<#{channel_id}>"
         self.sent: list[str] = []
+        self.nonces: list[str | None] = []  # of every attempt
         self.posted: list[FakePosted] = []
         self.threads: list[tuple[str, Any, FakeChannel]] = []
+        self.past: list[Any] = []  # what ``history`` finds, oldest first
         self.fail_after: int | None = None
         self.error: Exception = _http_error(503, discord.DiscordServerError)
         self.messages: dict[int, Any] = {}  # what fetch_message finds
@@ -83,12 +89,17 @@ class FakeChannel:
     def typing(self) -> FakeTyping:
         return FakeTyping(self)
 
-    async def send(self, text: str) -> Any:
+    async def send(self, text: str, *, nonce: str | None = None) -> Any:
+        self.nonces.append(nonce)
         if self.fail_after is not None and len(self.sent) >= self.fail_after:
             raise self.error
         self.sent.append(text)
         self.posted.append(FakePosted())
         return self.posted[-1]
+
+    async def history(self, *, limit: int) -> Any:
+        for message in self.past[::-1][:limit]:
+            yield message
 
     async def fetch_message(self, message_id: int) -> Any:
         self.fetched.append(message_id)
@@ -105,6 +116,7 @@ class FakeChannel:
 class FakeAttachment:
     def __init__(self, filename: str, content_type: str | None, data: bytes = b"data", size: int | None = None):
         self.filename, self.content_type, self.data = filename, content_type, data
+        self.proxy_url, self.width, self.height = "https://media.discordapp.net/a?ex=1&hm=2", 4000, 2000
         self.size = len(data) if size is None else size
 
     async def read(self) -> bytes:
@@ -114,8 +126,10 @@ class FakeAttachment:
 def _message(text: str = "hi", *, channel: FakeChannel | None = None, author_id: int = OWNER_ID, bot: bool = False,
              name: str = "Ric",
              attachments: tuple[FakeAttachment, ...] = (), webhook_id: int | None = None, system: bool = False,
-             reference: Any = None) -> Any:
+             reference: Any = None, at: datetime | None = None, **extra: Any) -> Any:
     return types.SimpleNamespace(
+        id=next(MESSAGE_IDS), created_at=at or datetime.now(timezone.utc),
+        **{"stickers": [], "poll": None, "message_snapshots": [], **extra},
         author=types.SimpleNamespace(id=author_id, bot=bot, display_name=name), channel=channel or FakeChannel(), clean_content=text,
         attachments=list(attachments), webhook_id=webhook_id, is_system=lambda: system,
         reference=reference,
@@ -135,6 +149,7 @@ class FakeService:
         self.sent: list[dict[str, Any]] = []
         self.responses = responses or {}
         self.up = True
+        self.restarted = False
 
     async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None,
                         reply_to: Any = None, speaker: Any = None, source: str = "discord",
@@ -199,13 +214,18 @@ async def test_ignored_messages() -> None:
         _message(channel=channel, webhook_id=5),
         _message(channel=channel, system=True),  # "started a thread", pins, joins
         _message(channel=FakeChannel(43)),  # another channel, or an import thread
-        _message("  ", channel=channel),  # a sticker
+        _message("  ", channel=channel),  # nothing we know
     ):
         await bridge.on_message(message)
     assert service.sent == []
 
 
-async def test_attachments() -> None:
+async def _no_download(_url: str) -> Any:
+    raise aiohttp.ClientError
+
+
+async def test_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(messages_module, "download", _no_download)
     bridge, channel, service = _bridge()
     png = FakeAttachment("a.png", "image/png", b"\x89PNG")
     await bridge.on_message(_message("look", channel=channel, attachments=(png,)))
@@ -218,15 +238,63 @@ async def test_attachments() -> None:
     others = (
         FakeAttachment("notes.pdf", "application/pdf"),
         FakeAttachment("huge.png", "image/png", size=MAX_IMAGE_BYTES + 1),
-        FakeAttachment("dance.gif", "image/gif"),
         FakeAttachment("mystery", None),
     )
     await bridge.on_message(_message("files", channel=channel, attachments=others))
     assert service.sent[-1]["image"] is None
     assert service.sent[-1]["text"].splitlines() == [
-        "files", "[attachment: notes.pdf]", "[attachment: huge.png]", "[attachment: dance.gif]",
-        "[attachment: mystery]",
+        "files", "[attachment: notes.pdf (you cannot open it)]",
+        "[attachment: huge.png (the download failed, so you cannot see it)]", "[attachment: mystery (you cannot open it)]",
     ]
+
+    await bridge.on_message(_message("both", channel=channel, attachments=(png, jpg)))
+    assert service.sent[-1]["image"] == (b"\x89PNG", "image/png")
+    assert service.sent[-1]["text"] == (
+        "both\n[attachment: b.jpg (another picture, but you can see only the first one of a message)]")
+
+
+@pytest.mark.parametrize(("size", "mime"), [(MAX_IMAGE_BYTES + 1, "image/png"), (10, "image/gif")])
+async def test_a_picture_she_could_not_see_comes_smaller_from_discord(
+    monkeypatch: pytest.MonkeyPatch, size: int, mime: str
+) -> None:
+    asked: list[str] = []
+
+    async def download(url: str) -> tuple[bytes, str]:
+        asked.append(url)
+        return b"small", "image/webp"
+
+    monkeypatch.setattr(messages_module, "download", download)
+    bridge, channel, service = _bridge()
+    await bridge.on_message(_message("look", channel=channel, attachments=(FakeAttachment("a", mime, size=size),)))
+    assert service.sent[0]["image"] == (b"small", "image/webp") and service.sent[0]["text"] == "look"
+    url, = asked
+    assert "ex=1&hm=2" in url and "format=webp" in url and "width=1600&height=800" in url
+
+
+async def test_a_text_file_is_read() -> None:
+    """Discord turns a long paste into message.txt."""
+    bridge, channel, service = _bridge()
+    paste = FakeAttachment("message.txt", "text/plain; charset=utf-8", "\ufeffd\u00e9j\u00e0 vu\n".encode())
+    await bridge.on_message(_message("", channel=channel, attachments=(paste, FakeAttachment("b.py", None, b"x"))))
+    assert service.sent[-1]["text"] == "[attachment: message.txt]\nd\u00e9j\u00e0 vu\n[attachment: b.py (you cannot open it)]"
+    long = FakeAttachment("a.log", "application/octet-stream", b"x" * (TEXT_FILE_CHARS + 5))
+    await bridge.on_message(_message("why", channel=channel, attachments=(long,)))
+    assert service.sent[-1]["text"].endswith("x\n[5 more characters left out]")
+    await bridge.on_message(_message("", channel=channel, attachments=(FakeAttachment("b.txt", "text/plain", size=10**7),)))
+    assert service.sent[-1]["text"] == "[attachment: b.txt (you cannot open it)]"
+
+
+async def test_stickers_polls_and_forwarded_messages_are_not_dropped() -> None:
+    named, texts = types.SimpleNamespace, []
+    bridge, channel, service = _bridge()
+    for extra in (
+        {"stickers": [named(name="wave")]},
+        {"message_snapshots": [named(content="see you at 8", attachments=[named(filename="map.png")])]},
+        {"poll": named(question="Tea?", answers=[named(text="yes"), named(text="no")])},
+    ):
+        await bridge.on_message(_message("", channel=channel, **extra))
+        texts.append(service.sent[-1]["text"])
+    assert texts == ["[sticker: wave]", "[forwarded message: see you at 8 [attachment: map.png]]", "[poll: Tea? | yes | no]"]
 
 
 async def test_service_down_is_said_in_the_channel() -> None:
@@ -959,8 +1027,8 @@ async def test_startup_errors_exit_non_zero(tmp_path: Path, monkeypatch: pytest.
     assert "rejected the bot token" in caplog.text and "sup3rs3cret" not in caplog.text
 
 
-async def test_ready_without_a_service_exits_non_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                      caplog: pytest.LogCaptureFixture) -> None:
+async def test_ready_without_a_service_waits_for_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    caplog: pytest.LogCaptureFixture) -> None:
     async def nobody(_config: AppConfig) -> None:
         return None
 
@@ -969,13 +1037,14 @@ async def test_ready_without_a_service_exits_non_zero(tmp_path: Path, monkeypatc
 
     async def gateway(self: Any, token: str) -> None:
         await self.on_ready()
+        assert self.bridge.channel is not None and not self._service_task.done()
 
     monkeypatch.setattr(bot_module, "ServiceClient", lambda config: ServiceClient(config, find=nobody))
     monkeypatch.setattr(NeuroBot, "fetch_channel", fetch_channel)
     monkeypatch.setattr(NeuroBot, "start", gateway)
     monkeypatch.setenv("DISCORD_TOKEN", "t")
-    assert await run(_config_file(tmp_path, "guild_id = 1\nchat_channel_id = 2")) == 1
-    assert "start `python -m core.companion_service` first" in caplog.text
+    assert await run(_config_file(tmp_path, "guild_id = 1\nchat_channel_id = 2")) == 0
+    assert "start `python -m core.companion_service`. Waiting" in caplog.text
 
 
 def test_owner_name_defaults_to_ricky(tmp_path: Path) -> None:

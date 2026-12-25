@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import sys
+
+import pytest
+
 from core.personality import DEFAULT, PERSONALITIES, Personality
 
 for _name in set(PERSONALITIES) - {DEFAULT}:
@@ -13,3 +17,10 @@ PERSONALITIES["sunny"] = Personality(
 - When the user is sad or serious, be gentle.""",
     switched="The sun is out.",
 )
+
+
+@pytest.fixture(autouse=True)
+def _discord_failures_are_final(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What Discord refuses in a test is not tried again for minutes. A test of that sets its own pauses."""
+    if (messages := sys.modules.get("discord_bot.messages")) is not None:
+        monkeypatch.setattr(messages, "SEND_RETRIES_S", ())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from itertools import count
 import logging
 from pathlib import Path
 import sys
@@ -73,7 +74,7 @@ class FakeChannel:
     async def __aexit__(self, *_exc: Any) -> None:
         self.typing_now -= 1
 
-    async def send(self, text: str) -> Any:
+    async def send(self, text: str, **_kw: Any) -> Any:
         if self.refuses:
             raise OSError
         self.sent.append(text)
@@ -137,11 +138,15 @@ def _notes(bot: Any) -> VoiceNotes:
     return bot._message_listeners[0].__self__
 
 
+MESSAGE_IDS = count(1)
+
+
 def _message(*attachments: FakeAttachment, text: str = "", channel: FakeChannel | None = None,
              author_id: int = OWNER_ID, is_bot: bool = False, system: bool = False) -> Any:
     return SimpleNamespace(
         author=SimpleNamespace(id=author_id, bot=is_bot, display_name="Ric"), webhook_id=None, reference=None,
         channel=channel or FakeChannel(), clean_content=text, attachments=list(attachments), is_system=lambda: system,
+        id=next(MESSAGE_IDS), stickers=[], poll=None, message_snapshots=[],
     )
 
 
@@ -196,7 +201,7 @@ def test_the_supported_files(tmp_path: Path, extension: str) -> None:
 
 
 @pytest.mark.parametrize("attachment", [
-    FakeAttachment(size=10 * MB + 1), FakeAttachment(data=b""), FakeAttachment("notes.txt"), FakeAttachment("ogg"),
+    FakeAttachment(size=10 * MB + 1), FakeAttachment(data=b""), FakeAttachment("notes.pdf"), FakeAttachment("ogg"),
 ])
 async def test_other_files_stay_a_note_in_the_text(
     tmp_path: Path, model: FakeModel, attachment: FakeAttachment
@@ -204,7 +209,7 @@ async def test_other_files_stay_a_note_in_the_text(
     bot, message = _bot(tmp_path), _message(attachment)
     assert not await _notes(bot).on_message(message)
     await bot.on_message(message)
-    assert [turn["text"] for turn in bot.service.sent] == [f"[attachment: {attachment.filename}]"]
+    assert [turn["text"] for turn in bot.service.sent] == [f"[attachment: {attachment.filename} (you cannot open it)]"]
     assert model.calls == [] and message.channel.sent == []
     bot.bridge.stop_all_typing()
 
@@ -227,7 +232,7 @@ async def test_disabled(tmp_path: Path, model: FakeModel) -> None:
     app.voice_notes.enabled = False
     bot = _bot(tmp_path, app=app)
     await bot.on_message(_message(FakeAttachment()))
-    assert [turn["text"] for turn in bot.service.sent] == ["[attachment: voice-message.ogg]"] and model.calls == []
+    assert [turn["text"] for turn in bot.service.sent] == ["[attachment: voice-message.ogg (you cannot open it)]"] and model.calls == []
     bot.bridge.stop_all_typing()
 
 
@@ -243,10 +248,10 @@ async def test_a_failure_is_said_once_and_the_rest_still_gets_its_turn(
     await bot.on_message(alone)
     assert alone.channel.sent == [NOT_HEARD] and bot.service.sent == []
 
-    with_text = _message(*files, FakeAttachment("notes.txt"), text="hi")
+    with_text = _message(*files, FakeAttachment("notes.pdf"), text="hi")
     await bot.on_message(with_text)
     assert with_text.channel.sent == [NOT_HEARD]
-    assert [turn["text"] for turn in bot.service.sent] == ["hi\n[attachment: notes.txt]"]
+    assert [turn["text"] for turn in bot.service.sent] == ["hi\n[attachment: notes.pdf (you cannot open it)]"]
     bot.bridge.stop_all_typing()
 
 
