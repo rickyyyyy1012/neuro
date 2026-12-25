@@ -35,7 +35,7 @@ ANSWER_TIMEOUT_S = 60.0  # one answer, with its retries
 TURN_TIMEOUT_S = 90.0  # all answers of a turn with tools; must end well before the service gives up on the turn
 BACKGROUND_TIMEOUT_S = 120.0  # one request that writes a lot, while nobody waits
 BACKGROUND_ANSWER_TIMEOUT_S = 300.0  # and with its retries
-BACKGROUND_SOURCES = frozenset({"consolidation", "reflection", "summary", "diary", "brief"})
+BACKGROUND_SOURCES = frozenset({"consolidation", "reflection", "summary", "diary", "brief", "episode"})
 
 # A request takes about 2 s, but one in ten waits much longer at Google. By then the other model is asked too, and the first
 # answer counts. By the log of 500 turns that costs one more request in eight turns, and makes the slowest 1% 10 s instead of 18 s.

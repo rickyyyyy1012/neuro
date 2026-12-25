@@ -170,6 +170,7 @@ def build_system_instruction(
     personality: str = DEFAULT,
     switched: bool = False,
     openers: Sequence[str] = (),
+    episodes: str = "",
 ) -> str:
     """Persona + current mood + time + rolling summary (if any) + who is talking (if given).
 
@@ -179,6 +180,7 @@ def build_system_instruction(
     ``worn`` are phrases she uses too often (``core.brain.worn_phrases``), ``openers`` how her last replies began.
     ``personality`` is one of ``core.personality.PERSONALITIES``; ``switched`` means that some of her
     replies in the prompt are in the voice of another one.
+    ``episodes`` are notes on earlier conversations (``core.features.episodes``), for the owner's turns only.
 
     ``now`` must be timezone-aware local time. ``last_reply_at`` is when this chat's last assistant
     message was stored; None (no such message) leaves the gap line out.
@@ -195,6 +197,11 @@ def build_system_instruction(
     ]
     if summary.strip():
         parts.append(f"[Memory Summary]\n{summary.strip()}")
+    if episodes:
+        parts.append(
+            "[Earlier conversations]\nYour own notes on what you two talked about, so that you know what the user refers to. Never say "
+            "that you do not remember something that is here, and do not make up what is not.\n" + episodes
+        )
     if notes:
         parts.append(f"[Notes to self]\n{notes}")
     if owner_notes:

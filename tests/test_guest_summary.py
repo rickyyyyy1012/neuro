@@ -12,7 +12,9 @@ import pytest
 
 from core.config import AppConfig
 from core.features._registry import FeatureContext
+from core.features.brain_ui import apply_action
 from core.features.guest_summary import INPUT_MAX_CHARS, SUMMARY_CHARS, fit, setup
+from core.learned import SUMMARY_MAX_CHARS
 from core.memory import MemoryStore
 from providers.gemini import GeminiError, TextAnswer
 
@@ -135,8 +137,30 @@ async def test_a_long_answer_is_cut(world: World) -> None:
     world.talk("42", 3)
     world.model.text = "word " * 1000
     await world.feature.tick(NOW)
-    assert len(world.learned.summary("42")) <= SUMMARY_CHARS and world.learned.summary("42").endswith("word…")
-    assert fit("a\n b") == "a b" and len(fit("x" * 2000)) == SUMMARY_CHARS
+    assert SUMMARY_MAX_CHARS - 10 < len(world.learned.summary("42")) <= SUMMARY_MAX_CHARS and world.learned.summary("42").endswith("word…")
+    assert fit("a\n b") == "a b" and len(fit("x" * 3000)) == SUMMARY_MAX_CHARS
+
+
+async def test_one_that_is_a_little_too_long_keeps_its_end(world: World) -> None:
+    """The model does not count well, and the newest is at the end."""
+    world.talk("42", 3)
+    world.model.text = "word " * (SUMMARY_CHARS // 4) + "moves on 1 March."
+    await world.feature.tick(NOW)
+    assert world.learned.summary("42").endswith("moves on 1 March.")
+
+
+async def test_the_model_gets_the_days_and_what_to_leave_out(world: World) -> None:
+    fact = world.memory.add_fact("The user smokes.")
+    world.memory.add_fact("The user has a cat.")
+    apply_action(world.memory.connection, "forget", fact)
+    world.talk("owner", 2)
+    world.learned.log_turn("owner", "exam on friday", "ok", "2026-12-22T21:30:00+01:00")
+    world.talk("42", 3)
+    await world.feature.tick(NOW)
+    await world.feature.tick(NOW)
+    (_, guest, _), (_, owner, _) = world.model.calls
+    assert "\nUser: message 0\n" in owner and "(Tuesday 2026-12-22 21:30) User: exam on friday\n" in owner
+    assert "Forgotten on purpose:\n- The user smokes.\n\n" in owner and "cat" not in owner and "smokes" not in guest
 
 
 async def test_the_owners_summary_is_the_file_that_was_there_before(world: World) -> None:
