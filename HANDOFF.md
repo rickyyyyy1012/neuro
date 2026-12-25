@@ -86,7 +86,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `persona.with_tools` swaps the "Reply with JSON only" line: with the original, the model said "Got it" without calling the tool. Check
   live again after changing `TOOLS_PROMPT`.
 - **Errors:** a 429 goes to the other model, never to the same one. A 5xx or a lost connection goes to the other model at once, then after a pause
-  back to the first. Invalid JSON is tried once more, with twice the tokens if it was cut off; what Gemini's filters stop goes to the other
+  back to the first. Invalid JSON is tried once more, with twice the tokens if it was cut off, and so is an empty reply (in the brain); what Gemini's filters stop goes to the other
   model, then `GeminiBlockedError`.
 - **Slow answers:** after 7 s (`HEDGE_AFTER_S`) the other model is asked too, while the user waits. The first answer counts, the other is logged as
   `unused`. Limits: 30 s a request, 60 s an answer, 90 s a turn with tools (`TURN_TIMEOUT_S` in the provider: keep it below the service's 120 s).

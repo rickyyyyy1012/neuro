@@ -51,6 +51,7 @@ LATE_AFTER = timedelta(minutes=10)  # a missed message that is older says so
 ERROR_TEXT = {
     "busy": "Still answering the last messages. Try again in a moment.",
     "timeout": "That took me too long, so I stopped. Try again.",
+    "BrainValidationError": "I lost my train of thought there. Say it again?",
     "GeminiRateLimitError": "Rate limited by Gemini. Try again in a bit.",
     "GeminiBlockedError": "Gemini's filters stopped that one. Try putting it another way.",
     "GeminiError": "Gemini isn't answering right now. Try again in a moment.",
