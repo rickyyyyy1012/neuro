@@ -824,15 +824,17 @@ class CompanionService:
                 if kind != "chat":
                     await self._send(ws, {"type": "error", "error": "unknown_type"})
                     continue
-                is_watch = self._input_source(kind_tag, data) == "watch"
-                if self._busy.locked() and (is_watch or self._full((ws, data))):
+                source = self._input_source(kind_tag, data)
+                is_watch, is_reaction = source == "watch", source == "discord-reaction"
+                if self._busy.locked() and not is_reaction and (is_watch or self._full((ws, data))):
                     await self._send(ws, _error_event("busy", data))
                     continue
                 now = self.clock()
                 self._last_chat_at = now
                 if not is_watch:  # a timer, not a sign that the user is there
                     self._last_user_message_at = now
-                task = asyncio.create_task(self._handle_chat(ws, data))
+                # A reaction needs no model, so it takes no place in the queue, where it would stand between two messages.
+                task = asyncio.create_task(self._run_chat(ws, data) if is_reaction else self._handle_chat(ws, data))
                 tasks.add(task)
                 task.add_done_callback(tasks.discard)
                 await asyncio.sleep(0)  # let the task take the lock before the next message
