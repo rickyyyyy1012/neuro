@@ -1,11 +1,13 @@
 """generate_json resilience (mocked SDK, no network): lenient parsing, one retry on invalid
-JSON and on 5xx (the fallback, then the default), never on 429, and a response snippet in the final error."""
+JSON and on 5xx (the fallback, then the default), the other model on 429, and a response snippet in the final error."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -13,7 +15,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from core.config import AppConfig, CompanionSection, ModelSection, load_config
-from providers.gemini import GeminiError, GeminiProvider, GeminiRateLimitError, parse_json_object
+from core.telemetry import DailyUsage
+from providers.gemini import GeminiBlockedError, GeminiError, GeminiProvider, GeminiRateLimitError, parse_json_object
 
 GOOD = {"reply": "hey", "mood_delta": {"energy": 0.1, "mischief": 0.0},
         "new_memory": None}
@@ -121,14 +124,182 @@ async def test_parsed_dict_wins_over_text(tmp_path: Path) -> None:
     assert await provider.generate_json("S", CONTENTS, None) == GOOD
 
 
-async def test_429_never_retried(tmp_path: Path) -> None:
+DEFAULT, FALLBACK = "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"
+
+
+async def test_429_from_both_models_asks_each_only_once(tmp_path: Path) -> None:
     provider, client, _ = _provider(tmp_path, _RL("429 RESOURCE_EXHAUSTED"))
     with pytest.raises(GeminiRateLimitError):
         await provider.generate_json("S", CONTENTS, None)
-    assert client.models.generate_content.call_count == 1
+    assert _models(client) == [DEFAULT, FALLBACK]
 
 
-DEFAULT, FALLBACK = "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"
+async def test_429_without_a_fallback_is_not_retried(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, _RL("429 RESOURCE_EXHAUSTED"))
+    provider._config.model.fallback = ""  # noqa: SLF001
+    with pytest.raises(GeminiRateLimitError):
+        await provider.generate_json("S", CONTENTS, None)
+    assert _models(client) == [DEFAULT]
+
+
+async def test_429_goes_to_the_model_that_has_requests_left_and_stays_there(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, [_RL("429"), _ServerError("503"), _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == [DEFAULT, FALLBACK, FALLBACK]
+    assert [e["error"] for e in _log(log)] == ["rate_limited_429 (retrying)", "_ServerError 503 (retrying)", None]
+
+
+async def test_a_5xx_that_mentions_429_is_a_5xx(tmp_path: Path) -> None:
+    provider, _client, _ = _provider(tmp_path, [_ServerError("503, request 14290"), _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+
+
+class TransportError(Exception):
+    """httpx's base class; its RemoteProtocolError is a connection that the server closed."""
+
+
+class RemoteProtocolError(TransportError):
+    pass
+
+
+async def test_a_lost_connection_is_tried_twice_more(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr("providers.gemini.NETWORK_PAUSE_S", 0)
+    lost = RemoteProtocolError("Server disconnected without sending a response.")
+    provider, client, _ = _provider(tmp_path, [lost, lost, _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == [DEFAULT, FALLBACK, DEFAULT]
+
+
+# ------------------------------------------------------------ an answer that is cut off or refused
+
+
+def _response(text: str | None, reason: str, **more: Any) -> SimpleNamespace:
+    return SimpleNamespace(parsed=None, text=text, candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name=reason))], **more)
+
+
+def _limits(client: MagicMock) -> list[int]:
+    return [call.kwargs["config"].max_output_tokens for call in client.models.generate_content.call_args_list]
+
+
+async def test_a_cut_off_answer_gets_twice_the_tokens(tmp_path: Path) -> None:
+    provider, client, log = _provider(tmp_path, [_response('{"reply": "so', "MAX_TOKENS"), _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None, max_output_tokens=500) == GOOD
+    assert _limits(client) == [500, 1000] and _models(client) == [DEFAULT, DEFAULT]
+    assert [e.get("finish") for e in _log(log)] == ["MAX_TOKENS", None]
+
+
+async def test_a_cut_off_text_is_better_than_none(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, [_response("Dear di", "MAX_TOKENS"), _response("Dear diary, to", "MAX_TOKENS")])
+    assert (await provider.generate_text("S", CONTENTS, source="diary", max_output_tokens=500)).text == "Dear diary, to"
+    assert _limits(client) == [500, 1000]
+
+
+@pytest.mark.parametrize("refusal", [
+    _response(None, "SAFETY"),
+    SimpleNamespace(parsed=None, text=None, prompt_feedback=SimpleNamespace(block_reason=SimpleNamespace(name="OTHER"))),
+])
+async def test_a_refusal_asks_the_other_model_and_then_says_so(tmp_path: Path, refusal: Any) -> None:
+    provider, client, _ = _provider(tmp_path, [refusal, _text(json.dumps(GOOD))])
+    assert await provider.generate_json("S", CONTENTS, None) == GOOD
+    assert _models(client) == [DEFAULT, FALLBACK]
+    provider, _client, _ = _provider(tmp_path, [refusal, refusal])
+    with pytest.raises(GeminiBlockedError, match="filters"):
+        await provider.generate_json("S", CONTENTS, None)
+
+
+async def test_the_log_has_what_google_counted(tmp_path: Path) -> None:
+    usage = SimpleNamespace(prompt_token_count=1500, cached_content_token_count=None, thoughts_token_count=300, candidates_token_count=40)
+    provider, _client, log = _provider(tmp_path, [_response(json.dumps(GOOD), "STOP", usage_metadata=usage)])
+    await provider.generate_json("S", CONTENTS, None, thinking_level="medium")
+    [entry] = _log(log)
+    assert entry["tokens"] == {"prompt": 1500, "thoughts": 300, "output": 40} and entry["thinking"] == "MEDIUM"
+    assert not {"finish", "attempt", "hedge", "unused"} & set(entry)
+
+
+# ------------------------------------------------------------ slow answers
+
+
+class SlowClient:
+    """Each model answers after its own time: a dict, or an exception."""
+
+    def __init__(self, **answers: tuple[float, Any]) -> None:
+        self.answers, self.asked, self.models = {"d": answers["default"], "f": answers["fallback"]}, [], self
+
+    def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
+        self.asked.append(model)
+        seconds, result = self.answers[model]
+        time.sleep(seconds)
+        if isinstance(result, Exception):
+            raise result
+        return _text(json.dumps(result))
+
+
+def _slow(tmp_path: Path, monkeypatch: Any, **answers: tuple[float, Any]) -> tuple[GeminiProvider, SlowClient, Path]:
+    monkeypatch.setattr("providers.gemini.HEDGE_AFTER_S", 0.05)
+    client, log = SlowClient(**answers), tmp_path / "requests.jsonl"
+    return GeminiProvider(AppConfig(model=ModelSection(default="d", fallback="f")), client=client, log_path=log), client, log
+
+
+async def _settled(provider: GeminiProvider) -> None:
+    while provider._overtaken:  # noqa: SLF001
+        await asyncio.sleep(0.01)
+
+
+async def test_a_slow_answer_is_overtaken_by_the_other_model(tmp_path: Path, monkeypatch: Any) -> None:
+    provider, client, log = _slow(tmp_path, monkeypatch, default=(0.5, {"n": 1}), fallback=(0, {"n": 2}))
+    assert await provider.generate_json("S", CONTENTS, None) == {"n": 2}
+    await _settled(provider)
+    assert client.asked == ["d", "f"]
+    won, lost = _log(log)
+    assert (won["model"], won["ok"], won["hedge"], won.get("unused")) == ("f", True, True, None)
+    assert (lost["model"], lost["ok"], lost.get("hedge"), lost["unused"]) == ("d", True, None, True)
+    assert lost["latency_ms"] >= 450 > won["latency_ms"]
+    assert DailyUsage(log).today() == {"d": 1, "f": 1}  # Google counts both
+
+
+async def test_the_first_answer_counts_even_if_the_other_model_was_asked(tmp_path: Path, monkeypatch: Any) -> None:
+    provider, client, _ = _slow(tmp_path, monkeypatch, default=(0.15, {"n": 1}), fallback=(0.6, {"n": 2}))
+    assert await provider.generate_json("S", CONTENTS, None) == {"n": 1}
+    await _settled(provider)
+    assert client.asked == ["d", "f"]
+
+
+@pytest.mark.parametrize("error", [_ServerError("503"), _RL("429"), ValueError("odd")])
+async def test_a_failure_waits_for_the_other_one(tmp_path: Path, monkeypatch: Any, error: Exception) -> None:
+    provider, client, _ = _slow(tmp_path, monkeypatch, default=(0.3, {"n": 1}), fallback=(0, error))
+    assert await provider.generate_json("S", CONTENTS, None) == {"n": 1}
+    assert client.asked == ["d", "f"]
+
+
+@pytest.mark.parametrize("source", ["proactive", "consolidation"])
+async def test_nobody_waits_so_only_one_model_is_asked(tmp_path: Path, monkeypatch: Any, source: str) -> None:
+    provider, client, _ = _slow(tmp_path, monkeypatch, default=(0.2, {"n": 1}), fallback=(0, {"n": 2}))
+    assert await provider.generate_json("S", CONTENTS, None, source=source) == {"n": 1}
+    assert client.asked == ["d"]
+
+
+async def test_no_second_request_if_the_other_model_is_used_up(tmp_path: Path, monkeypatch: Any) -> None:
+    provider, client, log = _slow(tmp_path, monkeypatch, default=(0.2, {"n": 1}), fallback=(0, {"n": 2}))
+    _use(log, "f", 500)
+    assert await provider.generate_json("S", CONTENTS, None) == {"n": 1}
+    assert client.asked == ["d"]
+
+
+async def test_an_answer_that_never_comes_is_given_up(tmp_path: Path, monkeypatch: Any) -> None:
+    provider, _client, log = _slow(tmp_path, monkeypatch, default=(0.6, {"n": 1}), fallback=(0.6, {"n": 2}))
+    monkeypatch.setattr("providers.gemini.ANSWER_TIMEOUT_S", 0.2)
+    with pytest.raises(GeminiError, match="did not answer"):
+        await provider.generate_json("S", CONTENTS, None)
+    await _settled(provider)
+    assert [e["unused"] for e in _log(log)] == [True, True]
+
+
+async def test_every_request_has_a_time_limit(tmp_path: Path) -> None:
+    provider, client, _ = _provider(tmp_path, [_text(json.dumps(GOOD))] * 2)
+    for source in ("chat", "reflection"):
+        await provider.generate_json("S", CONTENTS, None, source=source)
+    limits = [call.kwargs["config"].http_options.timeout for call in client.models.generate_content.call_args_list]
+    assert limits == [30_000, 120_000]
 
 
 async def test_5xx_goes_to_the_fallback_at_once(tmp_path: Path) -> None:

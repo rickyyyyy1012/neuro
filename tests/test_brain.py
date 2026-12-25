@@ -521,11 +521,11 @@ async def test_generate_json_call_shape_and_telemetry_source(tmp_path: Path) -> 
     client.models.generate_content_stream.assert_not_called()
 
 
-async def test_generate_json_429_no_retry(tmp_path: Path) -> None:
+async def test_generate_json_429_asks_each_model_once(tmp_path: Path) -> None:
     provider, client, log = _provider(tmp_path, _RL("429 RESOURCE_EXHAUSTED"))
     with pytest.raises(GeminiRateLimitError):
         await provider.generate_json("S", [{"role": "user", "parts": [{"text": "x"}]}], None, source="chat")
-    assert client.models.generate_content.call_count == 1
+    assert client.models.generate_content.call_count == 2
     entry = json.loads(log.read_text().splitlines()[-1])
     assert entry["ok"] is False and entry["error"] == "rate_limited_429" and entry["source"] == "chat"
 
