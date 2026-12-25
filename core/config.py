@@ -61,7 +61,7 @@ class MemorySection:
     enabled: bool = True
     recent_buffer_size: int = 20
     summarize_every_n_turns: int = 15
-    retrieval_top_k: int = 5
+    retrieval_top_k: int = 8
     embedding_model: str = "all-MiniLM-L6-v2"
     # Edited by hand only, so ``to_dict`` leaves it out.
     model_cache_dir: str = ""  # where fastembed keeps the model; "" = $FASTEMBED_CACHE_PATH, else the temp folder
@@ -439,7 +439,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             enabled=bool(memory_raw.get("enabled", True)),
             recent_buffer_size=int(memory_raw.get("recent_buffer_size", 20)),
             summarize_every_n_turns=int(memory_raw.get("summarize_every_n_turns", 15)),
-            retrieval_top_k=int(memory_raw.get("retrieval_top_k", 5)),
+            retrieval_top_k=int(memory_raw.get("retrieval_top_k", 8)),
             embedding_model=str(memory_raw.get("embedding_model", "all-MiniLM-L6-v2")),
             model_cache_dir=str(memory_raw.get("model_cache_dir", "")).strip(),
             summaries=SummariesSection(

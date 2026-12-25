@@ -51,7 +51,7 @@ class SpyMemory:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    def retrieve(self, _query: str, speaker_id: str) -> list[dict[str, str]]:
+    def retrieve(self, _query: str, speaker_id: str, context: Any = ()) -> list[dict[str, str]]:
         self.calls.append("retrieve")
         return [{"kind": "fact", "content": "likes espresso"}]
 

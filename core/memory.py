@@ -9,9 +9,9 @@ Layers:
 A search finds facts first, then facts that the nightly pass linked to them, and old messages only in the places that
 are left. What is hardly like the query is not found at all, so small talk brings up nothing.
 
-An entry's worth in a search is similarity x importance x freshness (``relevance``). The nightly pass
-(``core/features/consolidation.py``) sets the importance, and marks an entry that another one replaces with
-``superseded_by``: such an entry stays in the database but is not found any more.
+A search ranks by similarity. Importance and age only decide between entries that are about as similar (``relevance``), or what was
+said once and long ago could not be found again. The nightly pass (``core/features/consolidation.py``) sets the importance, and marks an
+entry that another one replaces with ``superseded_by``: such an entry stays in the database but is not found any more.
 
 The points of the owner's old conversations (``core/features/episodes.py``) are entries of kind ``episode``, with a search of their
 own, so that they never take the place of a fact.
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence, Set
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 import json
 from pathlib import Path
 import re
@@ -35,11 +35,18 @@ import threading
 from typing import Any
 
 from core.config import AppConfig
+from core.history import parse_ts
 from core.learned import Learned
 
 DEFAULT_EMBEDDING_DIM = 384
 DEFAULT_IMPORTANCE = 1.5  # of 1 to 5
 FRESHNESS_PER_DAY = 0.97
+IMPORTANCE_BONUS = 0.01  # similarity that one step of importance is worth
+FRESHNESS_BONUS = 0.02  # similarity that a new entry has over a very old one
+# "should i take him to the vet" says nothing without the message before it. What was said just before counts this much.
+CONTEXT_WEIGHT = 0.7
+MAX_VECTORS_KEPT = 8
+CONTEXT_MAX_CHARS = 100  # the end of it: that is where a question stands, and 200 take 15 ms to embed instead of 9
 CANDIDATES_PER_RESULT = 8  # how many of the closest entries are ranked for each one returned
 MAX_KNN = 4096  # sqlite-vec's limit for k
 # How like the query an entry must be (1 = the same). Measured with all-MiniLM-L6-v2 on real facts: "lol" and "what's up" reach
@@ -60,6 +67,7 @@ _THIRD_PERSON = (
     (re.compile(r"\b(?:my|mine)\b", re.IGNORECASE), "the user's"),
     (re.compile(r"\b(?:i|me)\b", re.IGNORECASE), "the user"),
 )
+_SAVED_RE = re.compile(r"\s*\(saved \d{4}-\d\d-\d\d\)$")
 # A slash command, or the answer that was stored right after it (``CompanionBrain.record_turns``).
 _NOT_A_COMMAND = """
     AND NOT (role = 'user' AND content LIKE '/%')
@@ -183,16 +191,16 @@ def _add_learning(conn: sqlite3.Connection, backup_path: Path) -> None:
         raise
 
 
-def relevance(distance: float, importance: float | None, seen_at: str | None, now: datetime) -> float:
-    """What an entry is worth in a search. ``seen_at`` is when it was last used, or else made."""
+def relevance(similarity: float, importance: float | None, made_at: str | None, now: datetime) -> float:
+    """What an entry is worth in a search: its similarity, and at most 0.07 for its importance and age."""
     try:
-        seen = datetime.fromisoformat(str(seen_at))
-        seen = seen if seen.tzinfo is not None else seen.replace(tzinfo=timezone.utc)
-        days = max(0.0, (now - seen).total_seconds() / 86400)
+        made = datetime.fromisoformat(str(made_at))
+        made = made if made.tzinfo is not None else made.replace(tzinfo=timezone.utc)
+        days = max(0.0, (now - made).total_seconds() / 86400)
     except ValueError:
         days = 0.0
     weight = DEFAULT_IMPORTANCE if importance is None else float(importance)
-    return max(0.0, 1.0 - distance) * weight * FRESHNESS_PER_DAY**days
+    return similarity + IMPORTANCE_BONUS * weight + FRESHNESS_BONUS * FRESHNESS_PER_DAY**days
 
 
 def third_person(text: str) -> str:
@@ -200,6 +208,17 @@ def third_person(text: str) -> str:
     for pattern, replacement in _THIRD_PERSON:
         text = pattern.sub(replacement, text)
     return text
+
+
+def with_day(fact: str, saved_at: object, tz: tzinfo | None) -> str:
+    """A fact for the prompt. Two can disagree until the nightly pass, or for good, and only the day tells which one still holds."""
+    at = parse_ts(saved_at)
+    return f"{fact} (saved {at.astimezone(tz):%Y-%m-%d})" if at else fact
+
+
+def without_day(text: str) -> str:
+    """A fact as it is stored, from one that the model copied out of its prompt."""
+    return _SAVED_RE.sub("", text)
 
 
 def _log_embedder(name: str, dim: int) -> None:
@@ -281,7 +300,7 @@ class MemoryStore:
         self._embedding_dim = embedding_dim
         self._conn: sqlite3.Connection | None = None
         self._last_summarized_turn_count: int = 0
-        self._last_query: tuple[str, list[bytes]] | None = None
+        self._vectors: dict[str, bytes] = {}  # see _vector
         # See forgotten_episode_points: a forgotten fact's id -> the points that say the same, of those up to an id
         self._hidden: dict[int, set[str]] = {}
         self._points_compared = 0
@@ -532,13 +551,13 @@ class MemoryStore:
         return self.summary_path.read_text(encoding="utf-8").strip()
 
     def retrieve(
-        self, query: str, top_k: int | None = None, speaker_id: str | None = None
+        self, query: str, top_k: int | None = None, speaker_id: str | None = None, *, context: Sequence[str] = ()
     ) -> list[dict[str, Any]]:
         """Up to ``top_k`` entries for a query: facts by ``relevance``, facts linked to them, then old messages.
 
         Only what is similar enough is returned, so often there is nothing. Slash commands, their answers and what is in
-        the recent buffer are left out. What is returned counts as used now, which keeps it fresh. Only ``speaker_id``'s
-        entries are searched; None searches everyone's.
+        the recent buffer are left out. Only ``speaker_id``'s entries are searched; None searches everyone's.
+        ``context``: what was said just before the query. It finds facts too, but those like the query itself come first.
         """
         if not self.enabled or self._conn is None or not query.strip():
             return []
@@ -548,7 +567,11 @@ class MemoryStore:
 
         now = self._now()
         vectors = self._query_vectors(query)
-        results = self._closest(vectors, "fact", requested_k, speaker_id, now)
+        before = [third_person(text) for text in context if text.strip()]
+        said_before = [
+            (self._vector(text if text in self._vectors else text[-CONTEXT_MAX_CHARS:]), CONTEXT_WEIGHT) for text in before
+        ]
+        results = self._closest([*vectors, *said_before], "fact", requested_k, speaker_id, now)
         results += self._linked([item["id"] for item in results], min(MAX_LINKED, requested_k - len(results)), speaker_id)
         if len(results) < requested_k:
             recent = {item["id"] for item in self.read_recent() if isinstance(item.get("id"), int)}
@@ -556,18 +579,26 @@ class MemoryStore:
         self._mark_retrieved([item["id"] for item in results], now)
         return results
 
-    def _query_vectors(self, query: str) -> list[bytes]:
-        """As it was said, and in the third person if that is something else. A turn asks twice, for facts and for episodes."""
-        if self._last_query is None or self._last_query[0] != query:
-            texts = dict.fromkeys((query, third_person(query)))
-            self._last_query = (query, [_serialize_vector(self.embed(text)) for text in texts])
-        return self._last_query[1]
+    def _vector(self, text: str) -> bytes:
+        """The last few are kept: a turn searches for facts and for episodes, and in the next turn this one's text is context."""
+        vector = self._vectors.pop(text, None) or _serialize_vector(self.embed(text))
+        self._vectors[text] = vector
+        while len(self._vectors) > MAX_VECTORS_KEPT:
+            del self._vectors[next(iter(self._vectors))]
+        return vector
+
+    def _query_vectors(self, query: str) -> list[tuple[bytes, float]]:
+        """As it was said, and in the third person if that is something else, each with its weight."""
+        return [(self._vector(text), 1.0) for text in dict.fromkeys((query, third_person(query)))]
 
     def _closest(
-        self, vectors: Sequence[bytes], kind: str, limit: int, speaker_id: str | None, now: datetime,
+        self, vectors: Sequence[tuple[bytes, float]], kind: str, limit: int, speaker_id: str | None, now: datetime,
         excluded: Set[int] = frozenset(),
     ) -> list[dict[str, Any]]:
-        """The best ``limit`` entries of a kind that are similar enough to one of ``vectors``, by ``relevance``."""
+        """The best ``limit`` entries of a kind that are similar enough to one of ``vectors``, by ``relevance``.
+
+        Each vector has a weight, which its similarities are multiplied with.
+        """
         assert self._conn is not None
         is_turn = kind == "turn"
         min_similarity = MIN_SIMILARITY[kind]
@@ -577,10 +608,10 @@ class MemoryStore:
         only += f" AND length(content) >= {MIN_TURN_CHARS} {_NOT_A_COMMAND}" if is_turn else ""
         k = min(limit * CANDIDATES_PER_RESULT + len(excluded), MAX_KNN)
         found: dict[int, dict[str, Any]] = {}
-        for vector in vectors:
+        for vector, weight in vectors:
             rows = self._conn.execute(
                 f"""
-                SELECT e.id, e.ts, e.role, e.kind, e.content, v.distance, e.importance, e.last_retrieved
+                SELECT e.id, e.ts, e.role, e.kind, e.content, v.distance, e.importance
                 FROM memory_vectors v
                 JOIN memory_entries e ON e.id = v.entry_id
                 WHERE v.embedding MATCH ? AND k = ?
@@ -589,14 +620,16 @@ class MemoryStore:
                 """,
                 (vector, k, kind, *([] if speaker_id is None else [speaker_id])),
             ).fetchall()
-            for entry_id, ts, role, _kind, content, distance, importance, last_retrieved in rows:
-                if entry_id in excluded or 1.0 - distance < min_similarity:
+            for entry_id, ts, role, _kind, content, distance, importance in rows:
+                similarity = weight * (1.0 - distance)
+                if entry_id in excluded or similarity < min_similarity:
                     continue
-                if entry_id in found and found[entry_id]["distance"] <= distance:
+                score = relevance(similarity, importance, ts, now)
+                if entry_id in found and found[entry_id]["score"] >= score:
                     continue
                 found[entry_id] = {
                     "id": entry_id, "ts": ts, "role": role, "kind": kind, "content": content, "distance": distance,
-                    "score": relevance(distance, importance, last_retrieved or ts, now),
+                    "score": score,
                 }
         return sorted(found.values(), key=lambda item: (-item["score"], item["distance"]))[:limit]
 

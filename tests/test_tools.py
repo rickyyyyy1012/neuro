@@ -177,6 +177,7 @@ async def test_forget_changes_nothing_when_it_is_not_clear_which(box: Box) -> No
     assert (await box.call("forget_memory", query="at"))["error"] == "not_found"  # too short to look for
     assert len(box.facts()) == 2
     assert await box.call("forget_memory", query="Drinks tea") == {"forgotten": "Drinks tea"}  # the exact text wins
+    assert (await box.call("forget_memory", query="Drinks tea at work (saved 2026-12-24)")) == {"forgotten": "Drinks tea at work"}  # as in the prompt
 
 
 async def test_what_was_just_saved_is_not_forgotten_in_the_same_turn(box: Box) -> None:

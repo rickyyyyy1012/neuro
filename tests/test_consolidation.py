@@ -15,7 +15,7 @@ from core.config import AppConfig
 from core.features import consolidation
 from core.features._registry import FeatureContext
 from core.features.brain_ui import apply_action, read_memory, setup as setup_brain_ui
-from core.features.consolidation import INPUT_MAX_CHARS, MAX_NEW_FACTS, Consolidation, setup
+from core.features.consolidation import INPUT_MAX_CHARS, MAX_NEW_FACTS, Consolidation, read_facts, setup
 from core.memory import MemoryStore
 from providers.gemini import GeminiError
 
@@ -143,6 +143,39 @@ async def test_every_kind_of_output_is_applied(world: World) -> None:
     assert {item["id"] for item in world.memory.retrieve("anything", 10)} == {a, new, other}
     (_system, _text, kw), = world.model.calls
     assert kw == {"source": "consolidation", "max_output_tokens": 8192}
+
+
+async def test_a_merge_must_not_lose_a_name_or_a_number(world: World) -> None:
+    ids = world.facts(
+        "Marco has a sister.", "Marco's sister Lena turns 17 on March 14.", "Rick likes tea.", "Marco likes tea.", "Marco has a cat.",
+        "Rick runs.", "Rick swims.", "Enjoys coffee.", "Likes coffee.",
+    )
+    sister, lena, rick, marco, *_, enjoys, likes = ids
+    entry = await world.run(merges=[{"keep": sister, "drop": lena}, {"keep": marco, "drop": rick}, {"keep": likes, "drop": enjoys}])
+    assert world.get(lena, "superseded_by") is None and entry["ignored"] == {"merges": 1}
+    assert world.get(rick, "superseded_by") == str(marco)  # two names of one person
+    entry = await world.run(NIGHT + timedelta(days=1), merges=[])
+    world.facts("Marco sings.")
+    await world.run(NIGHT + timedelta(days=1), merges=[{"keep": lena, "drop": sister}])
+    assert world.get(sister, "superseded_by") == str(lena)
+
+
+async def test_an_older_fact_never_replaces_a_newer_one(world: World) -> None:
+    old, new = world.facts("The exam is on Monday.", "The exam is on Friday.")
+    entry = await world.run(supersedes=[{"old": new, "new": old, "reason": "mixed up"}])
+    assert world.get(new, "superseded_by") is None and entry["ignored"] == {"supersedes": 1}
+
+
+def test_a_new_fact_is_sent_with_the_known_ones_that_are_most_like_it(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(consolidation, "MAX_KNOWN_FACTS", 10)
+    monkeypatch.setattr(world.memory, "_embedder", lambda text: [1.0, 0.0] if "Rome" in text else [0.0, 1.0])
+    rome, theirs = world.facts("Lives in Rome")[0], world.facts("Lives in Rome too", speaker="42")[0]
+    for number in range(40):
+        world.set(world.facts(f"Important {number}")[0], importance=5.0)
+    world.memory.connection.execute("UPDATE memory_entries SET consolidated_at = 'x', importance = COALESCE(importance, 1)")
+    moved, = world.facts("Moved away from Rome")
+    sent = [fact.id for fact in read_facts(world.memory.connection)]
+    assert sent[0] == moved and rome in sent and theirs not in sent and len(sent) == 11
 
 
 async def test_the_dashboard_reads_the_result(world: World) -> None:
