@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 
-import { ApiError, createApi } from "./api";
+import { ApiError, createApi, readProblem } from "./api";
 import type { ServiceInfo } from "./native";
 
 const send = vi.hoisted(() => vi.fn());
@@ -37,7 +37,7 @@ test("an answer that breaks off is an error, not null", async () => {
 
 test("an error without JSON keeps its status", async () => {
   send.mockResolvedValue(broken(404));
-  expect(await failure(api.messages("x"))).toEqual(["http_404", 404, "http 404"]);
+  expect(await failure(api.messages("x"))).toEqual(["http_404", 404, "Neuro's service answered with an error (404)."]);
 });
 
 test("the service's own errors, also those in a 200", async () => {
@@ -45,4 +45,12 @@ test("the service's own errors, also those in a 200", async () => {
   expect(await failure(api.facts("all"))).toEqual(["database_unreadable", 200, "database unreadable"]);
   send.mockResolvedValue(Response.json({ error: "invalid_settings", message: "tts.model must not be empty" }, { status: 400 }));
   expect(await failure(api.saveSettings({}))).toEqual(["invalid_settings", 400, "tts.model must not be empty"]);
+});
+
+test("a service that answers with an error is not said to be silent", () => {
+  const known = { memory_off: "Switched off." };
+  expect(readProblem(new ApiError("unreachable", 0), known)).toBe("Neuro's service does not answer.");
+  expect(readProblem(new ApiError("memory_off", 200), known)).toBe("Switched off.");
+  expect(readProblem(new ApiError("http_404", 404), known)).toContain("Restart her service"); // it is from before an update
+  expect(readProblem(new ApiError("http_500", 500), known)).toContain("could not read this");
 });

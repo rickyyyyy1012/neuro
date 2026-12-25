@@ -98,6 +98,13 @@ export const searchFacts = (facts: Fact[], query: string) =>
   withEveryWord(facts, query, (fact) => [fact.content, ...factLabels(fact)]);
 export const searchTalks = (talks: Talk[], query: string) => withEveryWord(talks, query, ({ points }) => points);
 
+/** The list as it was read again, with those that were forgotten a moment ago still in their places, so that it can be undone. */
+export function withForgotten(next: Talk[], old: Talk[], gone: ReadonlySet<string>): Talk[] {
+  const there = new Set(next.map(({ id }) => id));
+  const start = (talk: Talk) => parseTime(talk.start) ?? 0;
+  return [...next, ...old.filter(({ id }) => gone.has(id) && !there.has(id))].sort((a, b) => start(b) - start(a));
+}
+
 /** `importance`: what to sort a fact by instead of its own, so that it stays in its place after a change. */
 export function sortFacts(facts: Fact[], sort: FactSort, importance?: ReadonlyMap<string, number>): Fact[] {
   const newest = (fact: Fact) => parseTime(fact.created_at) ?? 0;

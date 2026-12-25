@@ -7,6 +7,8 @@
 .memory .tools select { flex: none; width: auto; max-width: 260px; }
 
 .memory .count { margin: 10px 0 8px; font-size: 13px; color: var(--quiet); }
+.memory .also { padding: 0; background: none; border: 0; color: var(--soft); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; cursor: pointer; }
+.memory .also:hover { color: var(--text); text-decoration-color: currentColor; }
 .memory .notice { display: flex; align-items: center; gap: 12px; max-width: 1120px; margin-bottom: 8px; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 8px; }
 .memory .notice .btn { margin-left: auto; padding: 3px 12px; }
 
