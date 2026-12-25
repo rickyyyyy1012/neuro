@@ -1,5 +1,5 @@
 /** Texts, numbers and orders for the memory and the status page. */
-import type { Fact, Status } from "./types";
+import type { Fact, Status, Talk } from "./types";
 
 const LOCALE = "en-GB"; // English, with a 24-hour clock
 const SECOND = 1000;
@@ -84,15 +84,19 @@ export function factLabels({ category, topics }: Pick<Fact, "category" | "topics
   return [...new Set([category, ...topics].filter((label): label is string => !!label && label !== "pinned"))];
 }
 
-/** Those that contain every word of the query, in the text or in a label. */
-export function searchFacts(facts: Fact[], query: string): Fact[] {
+function withEveryWord<T>(items: T[], query: string, texts: (item: T) => string[]): T[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return facts;
-  return facts.filter((fact) => {
-    const text = [fact.content, ...factLabels(fact)].join("\n").toLowerCase();
+  if (!words.length) return items;
+  return items.filter((item) => {
+    const text = texts(item).join("\n").toLowerCase();
     return words.every((word) => text.includes(word));
   });
 }
+
+/** Those that contain every word of the query, in the text or in a label. */
+export const searchFacts = (facts: Fact[], query: string) =>
+  withEveryWord(facts, query, (fact) => [fact.content, ...factLabels(fact)]);
+export const searchTalks = (talks: Talk[], query: string) => withEveryWord(talks, query, ({ points }) => points);
 
 /** `importance`: what to sort a fact by instead of its own, so that it stays in its place after a change. */
 export function sortFacts(facts: Fact[], sort: FactSort, importance?: ReadonlyMap<string, number>): Fact[] {

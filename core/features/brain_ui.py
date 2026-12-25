@@ -237,6 +237,25 @@ class ActionError(Exception):
         self.code, self.status = code, status
 
 
+async def read_change(request: web.Request, enabled: bool) -> dict[str, Any]:
+    """The body of a request that changes the memory, once it is certain that it comes from one of our own pages."""
+    if not enabled:
+        raise ActionError("actions_disabled", 403)
+    # The service takes the token from the address too, which any other site could link or post a form to. Without it
+    # there, it was the header that the service has checked. Another site can send neither that nor JSON.
+    if "token" in request.query:
+        raise ActionError("token_in_address", 400)
+    if request.content_type != "application/json":
+        raise ActionError("json_required", 400)
+    try:
+        body = await request.json()
+    except (ValueError, LookupError, RecursionError):  # LookupError: an unknown charset
+        raise ActionError("bad_body", 400) from None
+    if not isinstance(body, dict):
+        raise ActionError("bad_body", 400)
+    return body
+
+
 def apply_action(conn: sqlite3.Connection, action: str, entry_id: int) -> None:
     """Pin, boost, forget or restore one fact, in a transaction. No row is ever deleted.
 
@@ -538,20 +557,7 @@ class BrainUI:
         return web.json_response({"ok": True}, headers=COMMON_HEADERS)
 
     async def _read_action(self, request: web.Request) -> tuple[str, int]:
-        if not self.ctx.config.brain_ui.actions_enabled:
-            raise ActionError("actions_disabled", 403)
-        # The service takes the token from the address too, which any other site could link or post a form to. Without it
-        # there, it was the header that the service has checked. Another site can send neither that nor JSON.
-        if "token" in request.query:
-            raise ActionError("token_in_address", 400)
-        if request.content_type != "application/json":
-            raise ActionError("json_required", 400)
-        try:
-            body = await request.json()
-        except (ValueError, LookupError, RecursionError):  # LookupError: an unknown charset
-            raise ActionError("bad_body", 400) from None
-        if not isinstance(body, dict):
-            raise ActionError("bad_body", 400)
+        body = await read_change(request, self.ctx.config.brain_ui.actions_enabled)
         action, node_id = body.get("action"), body.get("node_id")
         if action not in ACTIONS:
             raise ActionError("unknown_action", 400)

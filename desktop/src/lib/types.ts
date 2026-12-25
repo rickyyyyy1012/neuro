@@ -120,6 +120,20 @@ export interface FactList {
 
 export type FactAction = "pin" | "boost" | "forget" | "restore";
 
+/** Neuro's notes on one conversation. */
+export interface Talk {
+  id: string;
+  start: string;
+  end: string | null;
+  exchanges: number;
+  points: string[];
+}
+
+export interface TalkList {
+  episodes: Talk[];
+  actions_enabled: boolean;
+}
+
 // ----------------------------------------------------------------- backups
 
 export interface BackupInfo {

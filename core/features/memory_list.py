@@ -8,7 +8,14 @@
 - ``actions_enabled``: whether ``POST /brain/action`` would change a fact now.
 - ``200 {"error": "database_unreadable"}`` if ``vectors.db`` is locked or damaged; 400 ``invalid_speaker``, ``invalid_state``.
 
-It only reads, through a read-only connection of its own, like the brain page.
+The list only reads, through a read-only connection of its own, like the brain page.
+
+``GET /memory/episodes`` -> ``{"episodes": [{"id", "start", "end", "exchanges", "points"}], "actions_enabled"}``: her notes on the
+conversations with the owner (``core/features/episodes.py``), the newest first, without what is forgotten. ``{"error": "memory_off"}``
+if she has no memory, because then nobody knows what is forgotten.
+
+``POST /memory/episodes`` with ``{"action": "forget" | "restore", "id"}`` hides the notes on one conversation, or shows them again. Their
+rows in ``vectors.db`` are marked as a forgotten fact is, and nothing is deleted. Rules and errors as for ``POST /brain/action``.
 """
 
 from __future__ import annotations
@@ -24,9 +31,11 @@ from aiohttp import web
 
 from core.features._registry import FeatureContext, Route
 from core.features.brain_ui import (
-    COMMON_HEADERS, SQLITE_TIMEOUT_S, Fact, _columns, _iso, build_people, newest_first, read_facts, read_memory, read_only_uri,
+    COMMON_HEADERS, SQLITE_TIMEOUT_S, ActionError, Fact, _columns, _iso, build_people, newest_first, read_change, read_facts, read_memory,
+    read_only_uri,
 )
 from core.features.consolidation import PINNED
+from core.history import parse_ts
 from core.learned import valid_speaker
 from core.memory import OWNER
 
@@ -63,13 +72,25 @@ def fact_item(fact: Fact) -> dict[str, Any]:
     }
 
 
+def _points(episode: dict[str, Any]) -> list[str]:
+    points = episode.get("points")
+    return [point for point in points if isinstance(point, str)] if isinstance(points, list) else []
+
+
+def _episode_id(episode: dict[str, Any]) -> str:
+    return f"{episode.get('chat_id')} {episode.get('start')}"
+
+
 class MemoryList:
     def __init__(self, ctx: FeatureContext) -> None:
         self.ctx = ctx
         self.path = Path(ctx.memory_dir) / "vectors.db"
 
     def routes(self) -> list[Route]:
-        return [Route("GET", "/memory/list", self.listing)]
+        return [
+            Route("GET", "/memory/list", self.listing), Route("GET", "/memory/episodes", self.episodes),
+            Route("POST", "/memory/episodes", self.change_episode),
+        ]
 
     async def listing(self, request: web.Request) -> web.Response:
         speaker_id, state = request.query.get("speaker_id", EVERYBODY), request.query.get("state", STATES[0])
@@ -95,6 +116,47 @@ class MemoryList:
             ],
             "actions_enabled": self._actions_enabled(),
         }
+
+    async def episodes(self, _request: web.Request) -> web.Response:
+        memory = self.ctx.memory
+        if memory is None or not memory.enabled or memory.connection is None:
+            return web.json_response({"error": "memory_off"}, headers=COMMON_HEADERS)
+        try:
+            hidden = memory.forgotten_episode_points()
+        except sqlite3.Error as exc:
+            print(f"memory list: vectors.db not readable ({type(exc).__name__})", file=sys.stderr)
+            return web.json_response({"error": "database_unreadable"}, headers=COMMON_HEADERS)
+        shown = []
+        for episode in memory.learned.episodes():
+            start, points = parse_ts(episode.get("start")), [point for point in _points(episode) if point not in hidden]
+            if start is not None and points:
+                shown.append((start, {
+                    "id": _episode_id(episode), "start": episode["start"], "end": episode.get("end"),
+                    "exchanges": episode.get("exchanges", 0), "points": points,
+                }))
+        shown.sort(key=lambda item: item[0], reverse=True)
+        return web.json_response(
+            {"episodes": [item for _, item in shown], "actions_enabled": self._actions_enabled()}, headers=COMMON_HEADERS)
+
+    async def change_episode(self, request: web.Request) -> web.Response:
+        try:
+            body = await read_change(request, self.ctx.config.brain_ui.actions_enabled)
+            if body.get("action") not in ("forget", "restore"):
+                raise ActionError("unknown_action", 400)
+            memory = self.ctx.memory
+            if memory is None or not memory.enabled or memory.connection is None:
+                raise ActionError("memory_unavailable", 503)
+            points = next((_points(item) for item in memory.learned.episodes() if _episode_id(item) == body.get("id")), [])
+            if not points:
+                raise ActionError("not_found", 404)
+            if not memory.hide_episode_points(points, body["action"] == "forget"):
+                raise ActionError("not_ready", 409)  # they get into the database within a minute
+        except ActionError as exc:
+            return web.json_response({"error": exc.code}, status=exc.status, headers=COMMON_HEADERS)
+        except sqlite3.Error as exc:
+            print(f"memory list: not changed ({type(exc).__name__})", file=sys.stderr)
+            return web.json_response({"error": "database_unwritable"}, status=503, headers=COMMON_HEADERS)
+        return web.json_response({"ok": True}, headers=COMMON_HEADERS)
 
     def _actions_enabled(self) -> bool:
         page, memory = self.ctx.config.brain_ui, self.ctx.memory

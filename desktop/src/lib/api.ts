@@ -3,7 +3,7 @@ import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
 
 import { browserDev, type ServiceInfo } from "./native";
 import type {
-  BackupChanges, BackupContents, BackupFile, BackupInfo, BackupSide, ChatInfo, FactAction, FactList, HistoryMessage, KeyName, KeyState, Settings, SettingsPatch, SettingsSaved, Status,
+  BackupChanges, BackupContents, BackupFile, BackupInfo, BackupSide, ChatInfo, FactAction, FactList, HistoryMessage, KeyName, KeyState, Settings, SettingsPatch, SettingsSaved, Status, TalkList,
 } from "./types";
 
 const TIMEOUT_MS = 15_000;
@@ -67,6 +67,8 @@ export function createApi(info: ServiceInfo) {
     facts: (speaker: string, forgotten = false) =>
       get<FactList>(`/memory/list?speaker_id=${encodeURIComponent(speaker)}&state=${forgotten ? "forgotten" : "active"}`),
     factAction: (action: FactAction, nodeId: string) => post<{ ok: true }>("/brain/action", { action, node_id: nodeId }),
+    talks: () => get<TalkList>("/memory/episodes"),
+    talkAction: (action: "forget" | "restore", id: string) => post<{ ok: true }>("/memory/episodes", { action, id }),
     backups: () => get<{ backups: BackupInfo[] }>("/backups"),
     backup: (name: string) => get<BackupContents>(`/backups/${encodeURIComponent(name)}`),
     backupChanges: (name: string) => get<BackupChanges>(`/backups/${encodeURIComponent(name)}/changes`),

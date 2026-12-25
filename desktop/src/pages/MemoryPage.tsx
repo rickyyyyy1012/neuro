@@ -8,6 +8,7 @@ import {
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { Fact, FactAction, FactList } from "../lib/types";
+import MemoryTalks from "./MemoryTalks";
 import "./memory.css";
 
 const UNDO_MS = 12_000; // as on the brain page
@@ -26,6 +27,7 @@ const memories = (value: number) => count(value, "memory", "memories");
 export default function MemoryPage() {
   const { info, api, connected } = useService();
   const toast = useToast();
+  const [talks, setTalks] = useState(false); // her notes on conversations, instead of the memories
   const [forgotten, setForgotten] = useState(false);
   const [list, setList] = useState<FactList | null>(null);
   const [failed, setFailed] = useState(""); // why the list could not be read
@@ -64,6 +66,7 @@ export default function MemoryPage() {
   }, [connected]); // only when the service is back
 
   const show = (state: boolean) => {
+    setTalks(false);
     if (state === forgotten) return;
     setForgotten(state);
     setList(null);
@@ -129,15 +132,20 @@ export default function MemoryPage() {
   const hits = shown.filter((fact) => !undoable.has(fact.node_id)).length;
   const now = Date.now();
 
+  const header = (
+    <header>
+      <h1>Memory</h1>
+      <div className="choice" role="group" aria-label="Which memories">
+        <button aria-pressed={!talks && !forgotten} onClick={() => show(false)}>Remembered</button>
+        <button aria-pressed={!talks && forgotten} onClick={() => show(true)}>Forgotten</button>
+        <button aria-pressed={talks} onClick={() => setTalks(true)}>Conversations</button>
+      </div>
+    </header>
+  );
+  if (talks) return <div className="page memory">{header}<MemoryTalks /></div>;
   return (
     <div className="page memory">
-      <header>
-        <h1>Memory</h1>
-        <div className="choice" role="group" aria-label="Which memories">
-          <button aria-pressed={!forgotten} onClick={() => show(false)}>Remembered</button>
-          <button aria-pressed={forgotten} onClick={() => show(true)}>Forgotten</button>
-        </div>
-      </header>
+      {header}
 
       <div className="tools">
         <input ref={search} className="input" type="search" aria-label="Search memories" placeholder="Search text and topics"

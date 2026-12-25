@@ -6,6 +6,7 @@
     summaries/<speaker_id>.jsonl     their messages since then, the owner's too, waiting to be summarised
     curiosity.json                   {speaker_id: [questions Neuro would like to ask]}
     reflections/                     the owner only, see core/features/reflection.py
+    liked.json                       exchanges in which the owner liked her reply, see core/liked.py
     episodes.jsonl                   the owner only: one line per conversation, see core/features/episodes.py
     episodes_waiting.jsonl           the exchanges that no line of it covers yet
 
@@ -32,10 +33,13 @@ MAX_QUESTIONS = 5  # per speaker
 QUESTION_MAX_CHARS = 200
 MAX_LESSONS = 12
 LESSON_MAX_CHARS = 160
+LESSON_STARTS = ("Do ", "Don't ", "Don\u2019t ")
+MAX_LIKED = 20
 IMPRESSION = "Impression: "  # how a fact begins that Neuro concluded by herself
 TURN_MAX_CHARS = 1000  # of one message that waits to be summarised
 _SPEAKER_RE = re.compile(r"owner|[0-9]{1,20}")
 _WORD_RE = re.compile(r"\w{4,}")
+_DO_RE = re.compile(r"(?:do not|don['’]t|do)\s+")
 
 
 def valid_speaker(speaker_id: str) -> bool:
@@ -49,6 +53,32 @@ def is_asked(question: str, reply: str) -> bool:
         return False
     wanted = set(_WORD_RE.findall(question.lower()))
     return bool(wanted) and 2 * len(wanted & set(_WORD_RE.findall(reply.lower()))) >= len(wanted)
+
+
+def read_lesson(raw: Any) -> str:
+    """A lesson from the model on one line, "" if it is none. The sentence says itself which way it is meant: with a separate yes or no
+    the model mixed the two up."""
+    lesson = " ".join(raw.split()) if isinstance(raw, str) else ""
+    return lesson if lesson.startswith(LESSON_STARTS) and len(lesson) <= LESSON_MAX_CHARS else ""
+
+
+def _spoken(text: str) -> str:
+    """Only the words, with a space around each, so that they can be found in another text whatever the punctuation."""
+    words = re.findall(r"\w+", re.sub("['’]", "", text.casefold()))
+    return f" {' '.join(words)} "
+
+
+def read_correction(raw: Any, said: str) -> str:
+    """The lesson in the model's ``correction``, "" if there is none, or if the words it goes back to are not in what was ``said``."""
+    if not isinstance(raw, dict):
+        return ""
+    words = _spoken(str(raw.get("their_words") or ""))
+    return read_lesson(raw.get("lesson")) if words.strip() and words in _spoken(said) else ""
+
+
+def _about(lesson: str) -> str:
+    """What a lesson is about, whichever way it is meant."""
+    return _DO_RE.sub("", lesson.casefold(), count=1).rstrip(".")
 
 
 def _write(path: Path, text: str) -> None:
@@ -202,9 +232,10 @@ class Learned:
         return [line for raw in lines if (line := " ".join(raw.split()).removeprefix("- "))][-MAX_LESSONS:]
 
     def change_lessons(self, new: Sequence[str], dropped: Sequence[str]) -> None:
-        """Beyond ``MAX_LESSONS`` the oldest go."""
-        kept = [lesson for lesson in self.lessons() if lesson not in dropped]
-        kept += [lesson for lesson in new if lesson not in kept]
+        """A new one takes the place of an old one that says the same or the opposite. Beyond ``MAX_LESSONS`` the oldest go."""
+        again = {_about(lesson) for lesson in new}
+        kept = [lesson for lesson in self.lessons() if lesson not in dropped and _about(lesson) not in again]
+        kept += dict.fromkeys(new)
         _write(self.dir / "reflections" / "lessons.md", "".join(f"- {lesson}\n" for lesson in kept[-MAX_LESSONS:]))
 
     def write_reflection(self, day: str, text: str) -> None:
@@ -212,6 +243,28 @@ class Learned:
         path = self.dir / "reflections" / f"{day}.md"
         before = path.read_text(encoding="utf-8") if path.exists() else f"# {day}\n\n"
         _write(path, before + text.strip() + "\n")
+
+    # -------------------------------------------------------------- liked
+
+    def liked(self) -> list[dict[str, str]]:
+        """``[{"ts", "personality", "user", "neuro"}]``, the newest first. What is damaged is left out."""
+        try:
+            raw: Any = json.loads((self.dir / "liked.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        keys = ("ts", "personality", "user", "neuro")
+        return [
+            {key: item[key] for key in keys} for item in (raw if isinstance(raw, list) else [])
+            if isinstance(item, dict) and all(isinstance(item.get(key), str) for key in keys)
+        ]
+
+    def like(self, exchange: dict[str, str], *, good: bool) -> None:
+        """Keep this exchange as the newest of at most ``MAX_LIKED``, or with ``good`` False keep it no longer."""
+        before = self.liked()
+        others = [item for item in before if item["ts"] != exchange["ts"]]
+        if good or len(others) < len(before):
+            kept = [exchange, *others][:MAX_LIKED] if good else others
+            _write(self.dir / "liked.json", json.dumps(kept, ensure_ascii=False, indent=1))
 
     # ----------------------------------------------------------- episodes
 

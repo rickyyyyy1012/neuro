@@ -15,6 +15,7 @@ what the user says now is like one of their points.
 - Roleplays, slash commands and screen watching are not in there, and of an answer from the web only that there was one.
 - What the owner made Neuro forget is not written down again, and a point that says the same as a forgotten fact is not shown, for as
   long as the fact is forgotten (``MemoryStore.forgotten_episode_points``). Nothing is deleted: restoring the fact brings it back.
+- The owner sees the notes in the desktop app, and can hide a conversation there (``core/features/memory_list.py``).
 - Without ``episodes.jsonl``, the first start takes the last few conversations from the chat history. Older ones are left out.
 
 ``[memory.summaries] enabled`` switches this off too. ``logs/episodes.log`` has one JSON line per call, with counts only.
