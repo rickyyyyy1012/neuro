@@ -12,7 +12,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import tomllib
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -185,6 +187,15 @@ async def test_what_does_not_belong_together_gets_turns_of_its_own_in_order(othe
     assert [e["reply"].removeprefix("you said: ") for e in events] == ["first", "a", "b", "c"]
 
 
+async def test_many_short_messages_from_one_person_are_not_too_many() -> None:
+    """They are one turn, so none of them has to be sent again."""
+    most = service_module.MAX_WAITING_PIECES
+    events, _ = await _while_busy([{"text": str(n)} for n in range(most + 1)])
+    assert [e["request_id"] for e in events if e.get("error") == "busy"] == [f"r{most + 1}"]
+    [_first, merged] = [e for e in events if e["type"] == "reply"]
+    assert merged["reply"] == "you said: " + "\n".join(map(str, range(most))) and len(merged["merged"]) == most - 1
+
+
 async def test_too_many_waiting_and_a_watch_are_busy() -> None:
     texts = [{"text": str(n), "chat_id": f"c{n}"} for n in range(service_module.MAX_WAITING_CHATS + 1)]
     events, _ = await _while_busy([{"text": "look", "source": "watch"}, *texts])
@@ -207,6 +218,113 @@ async def test_an_error_names_all_the_messages_it_is_about() -> None:
             assert (await ws.receive_json(timeout=5))["type"] == "reply"
             error = await ws.receive_json(timeout=5)
             assert (error["error"], error["request_id"], error["merged"]) == ("RuntimeError", "r2", ["r1"])
+    finally:
+        await server.stop()
+
+
+async def test_a_turn_that_hangs_does_not_silence_her(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    class Hanging(FakeBrain):
+        async def companion_turn(self, user_text: str, **kwargs: Any) -> Any:
+            if user_text == "hang":
+                await asyncio.Event().wait()
+            return await super().companion_turn(user_text, **kwargs)
+
+    monkeypatch.setattr(service_module, "TURN_TIMEOUT_S", 0.2)
+    server, base = await _start(brain=Hanging())
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            await ws.send_json({"type": "chat", "text": "hang", "request_id": "r1"})
+            await _until(server._busy.locked)  # noqa: SLF001
+            await ws.send_json({"type": "chat", "text": "still there?", "request_id": "r2"})
+            assert await ws.receive_json(timeout=5) == {"type": "error", "error": "timeout", "request_id": "r1"}
+            assert (await ws.receive_json(timeout=5))["reply"] == "you said: still there?"
+        assert not server._busy.locked()  # noqa: SLF001
+    finally:
+        await server.stop()
+    assert "a turn failed (timeout)" in capsys.readouterr().err
+
+
+async def test_the_first_message_waits_for_what_is_still_loading_and_nothing_else_does(capsys: pytest.CaptureFixture[str]) -> None:
+    loaded, may_end = [], threading.Event()
+
+    def broken() -> None:
+        raise ImportError("no such module")
+
+    server, base = await _start()
+    server.warming = asyncio.ensure_future(
+        asyncio.to_thread(service_module.warm_up, broken, may_end.wait, lambda: loaded.append("model")))
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            await ws.send_json({"type": "chat", "text": "hi"})
+            await _until(server._busy.locked)  # noqa: SLF001
+            async with s.get(f"{base}/health") as r:
+                assert r.status == 200 and not loaded and not server.brain.calls
+            may_end.set()
+            assert (await ws.receive_json(timeout=5))["reply"] == "you said: hi" and loaded == ["model"]
+    finally:
+        may_end.set()
+        await server.stop()
+    assert "ImportError" in capsys.readouterr().err
+
+
+def test_only_a_connection_that_is_gone_is_kept_out_of_the_log() -> None:
+    shown: list[dict[str, Any]] = []
+    loop: Any = SimpleNamespace(default_exception_handler=shown.append)
+    message = "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)"
+    service_module.ignore_lost_connections(loop, {"message": message, "exception": ConnectionResetError(10054, "gone")})
+    assert not shown
+    others = [{"message": message, "exception": OSError("x")}, {"message": "Task failed", "exception": ConnectionResetError()}, {"message": "?"}]
+    for context in others:
+        service_module.ignore_lost_connections(loop, context)
+    assert shown == others
+
+
+async def test_a_failed_turn_is_in_the_log_without_what_was_said(capsys: pytest.CaptureFixture[str]) -> None:
+    class Broken(FakeBrain):
+        async def companion_turn(self, user_text: str, **kwargs: Any) -> Any:
+            raise KeyError(user_text)
+
+    server, base = await _start(brain=Broken())
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            await ws.send_json({"type": "chat", "text": "a secret"})
+            assert (await ws.receive_json(timeout=5))["error"] == "KeyError"
+    finally:
+        await server.stop()
+    logged = capsys.readouterr().err
+    assert "a turn failed (KeyError in test_companion_service.py:" in logged and "secret" not in logged
+
+
+async def test_a_client_that_leaves_in_its_turn_does_not_stop_the_next_one() -> None:
+    server, base = await _start(brain=FakeBrain(delay_s=0.2))
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other:
+            async with s.ws_connect(f"{base}/ws", params=q) as leaving:
+                for text in ("one", "two"):
+                    await leaving.send_json({"type": "chat", "text": text, "chat_id": text})
+                await _until(lambda: len(server._waiting) == 1)  # noqa: SLF001
+            await other.send_json({"type": "chat", "text": "three"})
+            replies = [(await other.receive_json(timeout=5))["reply"] for _ in range(3)]
+            assert replies == ["you said: one", "you said: two", "you said: three"]  # what was asked is still answered
+        await _until(lambda: not server._busy.locked())  # noqa: SLF001
+    finally:
+        await server.stop()
+
+
+async def test_a_client_that_does_not_read_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its connection is open but full. Without a limit the turn would wait for it, and everybody else for the turn."""
+    monkeypatch.setattr(service_module, "SEND_TIMEOUT_S", 0.2)
+    server, base = await _start()
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as stuck, \
+                s.ws_connect(f"{base}/ws", params=q, max_msg_size=0) as ws:
+            for number in range(12):  # it takes a few MB until nothing more goes in
+                await ws.send_json({"type": "chat", "text": f"{number}" + "x" * 1_000_000})
+                assert (await ws.receive_json(timeout=5))["user_text"].startswith(str(number))
+            await _until(lambda: len(server._sockets) == 1)  # noqa: SLF001
+            assert stuck is not None and not server._busy.locked()  # noqa: SLF001
     finally:
         await server.stop()
 
@@ -1019,7 +1137,7 @@ async def test_one_listener_leaving_does_not_end_it_for_the_other() -> None:
         await server.stop()
 
 
-async def test_leaving_in_the_middle_of_the_audio_cancels_it() -> None:
+async def test_leaving_in_the_middle_of_the_audio_cancels_it(caplog: pytest.LogCaptureFixture) -> None:
     tts = FakeTTS(asyncio.Event(), early=True)
     server, url, params = await _tts_server(tts)
     try:
@@ -1029,6 +1147,7 @@ async def test_leaving_in_the_middle_of_the_audio_cancels_it() -> None:
             await _until(lambda: tts.cancelled and not server._speeches)  # noqa: SLF001
     finally:
         await server.stop()
+    assert not caplog.records  # aiohttp would log a traceback
 
 
 async def test_a_failure_is_a_502_before_the_audio_and_a_broken_connection_in_it() -> None:

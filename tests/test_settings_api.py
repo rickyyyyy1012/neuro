@@ -445,12 +445,21 @@ async def test_a_setting_that_was_edited_in_the_file_is_used_after_it_is_saved(p
         assert answer["hot_reloaded"] == ["companion.max_reply_chars"] and load_config(path).companion.max_reply_chars == 90
 
 
+async def test_a_save_changes_its_line_and_nothing_else(path: Path) -> None:
+    path.write_text(CONFIG.replace("max_reply_chars = 300", "max_reply_chars = 300 # short"), encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+    async with serving(load_config(path), path) as client:
+        status, _answer = await client.post("settings", {"companion": {"max_reply_chars": 50}, "tools": {"max_rounds": 2}})
+    assert status == 200
+    assert path.read_text(encoding="utf-8") == before.replace("= 300 # short", "= 50 # short") + "\n[tools]\nmax_rounds = 2\n"
+
+
 async def test_a_file_that_cannot_be_written(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(_source: Any, _target: Any) -> None:
         raise PermissionError(13, "Permission denied")
 
     config, before = load_config(path), path.read_bytes()
-    monkeypatch.setattr(schema.os, "replace", refuse)
+    monkeypatch.setattr("core.config.os.replace", refuse)
     async with serving(config, path) as client:
         status, answer = await client.post("settings", {"companion": {"max_reply_chars": 50}})
     assert status == 503 and answer["error"] == "config_unwritable" and "Permission denied" in answer["message"]
@@ -490,7 +499,7 @@ def test_f1_never_leaves_an_empty_file(path: Path, monkeypatch: pytest.MonkeyPat
         raise OSError("disk full")
 
     config = load_config(path)
-    monkeypatch.setattr("core.config.tomli_w.dump", fail)
+    monkeypatch.setattr("core.config.os.fsync", fail)
     with pytest.raises(OSError):
         save_config(config, path)
     assert [file.name for file in path.parent.iterdir()] == [path.name] and path.read_text(encoding="utf-8") == CONFIG

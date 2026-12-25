@@ -70,8 +70,8 @@ WS messages, server -> client:
   A chat message that comes while another one is answered waits for its turn. Plain messages that one person sent to one
   chat meanwhile become one turn, with their texts on lines of their own: it has the ``request_id`` of the last, and
   ``merged`` (also in an error) lists those of the others. ``watch`` never waits, because its picture would be old.
-- ``{"type": "error", "error", "detail"?, "request_id"?, "merged"?}`` (to the sender only). ``busy``: too many are waiting. ``detail`` is our own
-  Gemini error text, e.g. the invalid-JSON snippet.
+- ``{"type": "error", "error", "detail"?, "request_id"?, "merged"?}`` (to the sender only). ``busy``: too many are waiting. ``timeout``: the turn
+  took over two minutes and was given up. ``detail`` is our own Gemini error text, e.g. the invalid-JSON snippet.
 
 Proactive scheduler: the activity signal is chat. The last message from any client (typed, said in a
 call, or a reaction; not ``watch``, which is a timer) decides whether the IdleController is awake,
@@ -159,6 +159,9 @@ MAX_REPLIES = 64
 MAX_IMAGE_BYTES = 6 * 1024 * 1024
 MAX_BODY_BYTES = 16 * 1024 * 1024  # of a POST: a document for /doc add
 MAX_WAITING_CHATS = 5  # messages that wait while another one is answered; more get ``busy``
+MAX_WAITING_PIECES = 15  # the same for one that will share a turn with the last of them, so that nobody waits longer for it
+TURN_TIMEOUT_S = 120.0  # everybody waits for a turn, so one that hangs must end. The slowest good answer so far took 52 s
+SEND_TIMEOUT_S = 5.0  # a client that takes nothing for this long is dropped
 MERGED_SOURCES = ("terminal", "discord", "discord-voice")  # what a person says in pieces
 ALLOWED_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp"}
 DISCONNECT_POLL_S = 0.05
@@ -258,6 +261,12 @@ def _short_error(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _place(exc: BaseException) -> str:
+    """Where it was raised, for the log. The text of an exception can hold what the user said."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    return f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "?"
+
+
 def _error_detail(exc: BaseException) -> str | None:
     """Our own Gemini error messages (e.g. the invalid-JSON snippet) are safe to show; nothing else."""
     if type(exc).__name__.startswith("Gemini") and str(exc):
@@ -328,6 +337,25 @@ def _channel_id(data: dict[str, Any]) -> int | None:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
+def warm_up(*loads: Callable[[], Any]) -> None:
+    """Load what the first message would wait for: over a second of imports, and the embedding model. For a thread.
+
+    A failure is no matter here: whoever needs it meets it again, and tells the user.
+    """
+    for load in loads:
+        try:
+            load()
+        except Exception as exc:  # noqa: BLE001
+            print(f"companion service: something is not loaded yet ({_short_error(exc)})", file=sys.stderr)
+
+
+def ignore_lost_connections(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """On Windows asyncio logs a traceback if a client was gone before its connection was closed here. That is nothing."""
+    gone = isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError))
+    if not (gone and "_call_connection_lost" in str(context.get("message"))):
+        loop.default_exception_handler(context)
+
+
 class CompanionService:
     def __init__(
         self,
@@ -362,6 +390,7 @@ class CompanionService:
         self._voices: dict[str, str] = {}  # reply id -> the voice of a roleplay character, if one says it
         self._speeches: dict[str, Speech] = {}  # reply id -> its audio, finished or being made
         self._sockets: set[web.WebSocketResponse] = set()
+        self._transports: dict[web.WebSocketResponse, asyncio.Transport | None] = {}
         self._kinds: dict[web.WebSocketResponse, str] = {}  # socket -> CLIENT_KINDS entry
         # Discord voice, as reported by the bot; belongs to the socket that reported it
         self.bot_in_voice = False
@@ -380,6 +409,7 @@ class CompanionService:
         self.backup_root = backup_root  # folder holding memory/ and history/; None (tests, --fake) = no backups
         self._backup_retry_at = 0.0
         self.features = features  # from load_features(); none in tests and with --fake
+        self.warming: asyncio.Future[Any] | None = None  # ``warm_up`` at work; a turn waits for it, the event loop does not
         # last-client watchdog
         self.shutdown_on_last_client = shutdown_on_last_client
         self.orphaned = asyncio.Event()
@@ -505,11 +535,24 @@ class CompanionService:
         if event.get("speak"):
             self._speech(event["id"])  # start now: the bot asks for it in a moment
         for ws in list(self._sockets):
-            if not ws.closed and (only is None or self._kinds.get(ws) == only):
-                try:
-                    await ws.send_json(event)
-                except (ConnectionError, RuntimeError):
-                    pass  # a socket closing mid-broadcast must not stop the others
+            if only is None or self._kinds.get(ws) == only:
+                await self._send(ws, event)
+
+    async def _send(self, ws: web.WebSocketResponse, event: dict[str, Any]) -> None:
+        """Never raises, and never waits for long: a client that is closing, or takes nothing any more, must not stop a turn."""
+        if ws.closed:
+            return
+        try:
+            async with asyncio.timeout(SEND_TIMEOUT_S):
+                await ws.send_json(event)
+        except TimeoutError:
+            print(f"companion service: dropped a client that does not read ({self._kinds.get(ws)})", file=sys.stderr)
+            self._sockets.discard(ws)
+            transport = self._transports.get(ws)
+            if transport is not None:
+                transport.abort()  # ends its handler, which does the rest
+        except (ConnectionError, RuntimeError):
+            pass
 
     def discord_connected(self) -> bool:
         return "discord" in self._kinds.values()
@@ -750,6 +793,7 @@ class CompanionService:
         ws = web.WebSocketResponse(max_msg_size=MAX_IMAGE_BYTES * 2)
         await ws.prepare(request)
         self._sockets.add(ws)
+        self._transports[ws] = request.transport
         self._kinds[ws] = kind_tag = client_kind(request.query.get("client"))
         self._ever_connected = True
         self._empty_since = None
@@ -761,7 +805,7 @@ class CompanionService:
                 try:
                     data = json.loads(msg.data)
                 except ValueError:
-                    await ws.send_json({"type": "error", "error": "invalid_json"})
+                    await self._send(ws, {"type": "error", "error": "invalid_json"})
                     continue
                 kind = data.get("type") if isinstance(data, dict) else None
                 if kind == "voice_state":
@@ -769,11 +813,11 @@ class CompanionService:
                         self._set_voice_state(ws, data)
                     continue
                 if kind != "chat":
-                    await ws.send_json({"type": "error", "error": "unknown_type"})
+                    await self._send(ws, {"type": "error", "error": "unknown_type"})
                     continue
                 is_watch = self._input_source(kind_tag, data) == "watch"
-                if self._busy.locked() and (is_watch or len(self._waiting) >= MAX_WAITING_CHATS):
-                    await ws.send_json(_error_event("busy", data))
+                if self._busy.locked() and (is_watch or self._full((ws, data))):
+                    await self._send(ws, _error_event("busy", data))
                     continue
                 now = self.clock()
                 self._last_chat_at = now
@@ -786,6 +830,7 @@ class CompanionService:
         finally:
             self._sockets.discard(ws)
             self._kinds.pop(ws, None)
+            self._transports.pop(ws, None)
             if ws is self._voice_ws:
                 self._set_voice_state(None, {})
             if not self._sockets:
@@ -805,6 +850,10 @@ class CompanionService:
                 await self._run_chat(ws, self._take(entry))
         finally:
             self._busy.release()
+
+    def _full(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> bool:
+        shares = bool(self._waiting) and self._belong_together(self._waiting[-1], entry)
+        return len(self._waiting) >= (MAX_WAITING_PIECES if shares else MAX_WAITING_CHATS)
 
     def _take(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> dict[str, Any]:
         """The message whose turn it is, together with those right behind it that belong to the same thought."""
@@ -837,7 +886,7 @@ class CompanionService:
         try:
             image = self._decode_image(data)
         except ValueError as exc:
-            await ws.send_json(_error_event(str(exc), data))
+            await self._send(ws, _error_event(str(exc), data))
             return
         text = str(data.get("text") or "")
         kind = self._kinds.get(ws, "other")
@@ -851,14 +900,19 @@ class CompanionService:
         await self._announce_user_message(
             input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
         )
+        limit = asyncio.timeout(TURN_TIMEOUT_S)
         try:
-            result = await self.brain.companion_turn(
-                text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
-                speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
-            )
+            async with limit:
+                if self.warming is not None:
+                    await asyncio.wait({self.warming})
+                result = await self.brain.companion_turn(
+                    text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
+                    speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
+                )
         except Exception as exc:  # noqa: BLE001
-            if not ws.closed:
-                await ws.send_json(_error_event(_short_error(exc), data, exc))
+            code = "timeout" if limit.expired() else _short_error(exc)
+            print(f"companion service: a turn failed ({code if limit.expired() else f'{code} in {_place(exc)}'})", file=sys.stderr)
+            await self._send(ws, _error_event(code, data, exc))
             return
         finally:
             self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
@@ -944,6 +998,8 @@ class CompanionService:
         speech.listeners += 1
         try:
             return await self._send_speech(request, speech)
+        except ConnectionResetError:  # the client went away: nobody gets this
+            return web.Response()
         finally:
             speech.listeners -= 1
             if not speech.listeners and not speech.complete:  # nobody listens any more, or it failed: the next one starts again
@@ -999,7 +1055,8 @@ class CompanionService:
         seed = self.seed_source() if self.seed_source else DEFAULT_PROACTIVE_SEED
         async with self._busy:
             try:
-                result = await self.brain.proactive_turn(seed)
+                async with asyncio.timeout(TURN_TIMEOUT_S):
+                    result = await self.brain.proactive_turn(seed)
             except Exception as exc:  # noqa: BLE001
                 return web.json_response({"type": "error", "error": _short_error(exc)}, status=502)
         event = self._event(result, "proactive", input_source="proactive")
@@ -1036,7 +1093,8 @@ class CompanionService:
             return None
         async with self._busy:
             try:
-                result = await self.brain.proactive_turn(seed_text)
+                async with asyncio.timeout(TURN_TIMEOUT_S):
+                    result = await self.brain.proactive_turn(seed_text)
             except Exception as exc:  # noqa: BLE001
                 print(f"companion service: proactive turn failed ({_short_error(exc)})", file=sys.stderr)
                 return None
@@ -1131,6 +1189,10 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
 
     config = load_config(args.config)
     memory_dir = Path(config.paths.memory_dir)
+    asyncio.get_running_loop().set_exception_handler(ignore_lost_connections)
+    # Before numpy is imported: for each processor OpenBLAS sets aside 30 MB, for matrices far larger than any here.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    ahead: list[Callable[[], Any]] = []
     closers: list[Callable[[], Any]] = []
     quota = QuotaGuard(config)
     features: list[Any] = []
@@ -1161,6 +1223,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         brain.tools = ToolBox(context)
         idle = IdleController(config, state_path=memory_dir / "idle_state.json", start=time.time())
         closers += [tts.close, memory.close]
+        ahead = [lambda: brain.schema, lambda: model._get_client(), memory.preload]  # noqa: SLF001
 
     def seed() -> str:
         candidates = idle.available_seeds()
@@ -1188,6 +1251,8 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         life = "until its last client leaves" if transient else "until Ctrl+C"
         print(f"companion service on http://{config.service.host}:{port} ({mode}), runs {life}", file=sys.stderr)
         print(ready_line(port, server.token), flush=True)
+        if ahead:
+            server.warming = asyncio.ensure_future(asyncio.to_thread(warm_up, *ahead))
         await server.orphaned.wait()
         print("companion service: no client left, shutting down", file=sys.stderr)
         return 0

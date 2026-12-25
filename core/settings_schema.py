@@ -16,19 +16,15 @@ dataclass cannot say: the texts for the user, the allowed values, and who has to
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-import contextlib
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import reduce
 import math
-import os
 from pathlib import Path
 import re
 import tomllib
 from typing import Any, get_type_hints
 
-import tomli_w
-
-from core.config import AppConfig, _parse
+from core.config import AppConfig, _parse, write_toml
 from core.features.daily_brief import parse_time
 
 # ``ui/`` has these too. It needs Textual, which the service does not have; the tests compare them.
@@ -561,7 +557,7 @@ def read_file(path: Path) -> tuple[dict[str, Any], AppConfig]:
 def write_file(path: Path, raw: dict[str, Any], changes: Mapping[str, Value]) -> AppConfig:
     """Save ``raw`` with the changes, all or nothing, and return what the service would load now.
 
-    Everything else in the file stays as it is, except for its comments: tomli-w does not write any, as with F1.
+    Everything else in the file stays as it is, its comments too.
     """
     for name, value in changes.items():
         table = raw
@@ -569,20 +565,12 @@ def write_file(path: Path, raw: dict[str, Any], changes: Mapping[str, Value]) ->
             table = table.setdefault(part, {})
         table[SETTINGS[name].key] = value
     config = _parse(raw)
-    tmp = path.with_name(path.name + ".tmp")
     try:
-        with tmp.open("wb") as f:
-            tomli_w.dump(raw, f)
-            f.flush()
-            os.fsync(f.fileno())  # else a power cut could leave an empty file, without the user's ids
-        os.replace(tmp, path)
+        write_toml(path, raw)
     except OSError as exc:
         raise ConfigFileError(
             "config_unwritable", f"{path.name} could not be written ({exc.strerror or type(exc).__name__}). Nothing was changed."
         ) from exc
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
     return config
 
 
