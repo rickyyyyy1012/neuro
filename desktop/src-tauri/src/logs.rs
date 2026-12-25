@@ -24,6 +24,13 @@ pub fn open(path: &Path) -> io::Result<File> {
     Ok(log)
 }
 
+/// A line of our own at the end. No matter if it fails: the user is told in another way too.
+pub fn note(path: &Path, text: &str) {
+    if let Ok(mut log) = OpenOptions::new().append(true).open(path) {
+        let _ = writeln!(log, "--- {} {text}", local_time());
+    }
+}
+
 fn local_time() -> String {
     let mut now = SYSTEMTIME::default();
     // SAFETY: it only writes to the struct that it is given.
