@@ -22,6 +22,9 @@ another voice than the usual one ``"personality": "<name>"`` (``core.personality
 
 A roleplay chat has two more metadata fields, ``"mode": "roleplay"`` and ``"scenario": "..."``; a chat
 without ``mode`` is a normal one.
+
+What was read is kept in memory until the file changes, because a turn looks at its chat several times. A line that is
+damaged, or was cut off by a crash, is skipped and costs no other message.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 DEFAULT_HISTORY_DIR = Path("history")
@@ -44,9 +48,11 @@ ROLEPLAY_TITLE_MAX_CHARS = 100  # Discord's limit for a thread name
 SCENARIO_MAX_CHARS = 2000
 SCENARIO_PREVIEW_CHARS = 120
 _LAST_FILE = "last.json"
+_CHATS_KEPT = 16  # in memory, with all their messages
 _ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}(?:-\d+)?$")
 
 Clock = Callable[[], datetime]
+_Stamp = tuple[int, int]  # when a file was changed, and its size
 
 
 def _default_clock() -> datetime:
@@ -87,6 +93,8 @@ class ChatHistory:
     def __init__(self, base_dir: Path | str = DEFAULT_HISTORY_DIR, *, clock: Clock | None = None) -> None:
         self.base_dir = Path(base_dir)
         self._clock = clock or _default_clock
+        self._lines: dict[str, tuple[_Stamp, list[dict[str, Any]]]] = {}  # the last used ones, the newest at the end
+        self._infos: dict[str, tuple[_Stamp, ChatInfo]] = {}
 
     # ----------------------------------------------------------------- paths
 
@@ -107,35 +115,34 @@ class ChatHistory:
 
     # ------------------------------------------------------------------- io
 
-    def _read_lines(self, chat_id: str) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = []
-        with self._path(chat_id).open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(obj, dict):
-                    items.append(obj)
-        return items
+    def _stamp(self, chat_id: str) -> _Stamp:
+        info = self._path(chat_id).stat()
+        return info.st_mtime_ns, info.st_size
 
-    def _write_lines(self, chat_id: str, items: Sequence[dict[str, Any]]) -> None:
-        path = self._path(chat_id)
-        tmp = path.with_suffix(".jsonl.tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            for item in items:
-                f.write(json.dumps(item, ensure_ascii=False) + "\n")
-        os.replace(tmp, path)
+    def _read_lines(self, chat_id: str) -> list[dict[str, Any]]:
+        """The readable lines of a chat, metadata included. They are kept for the next caller: do not change them."""
+        stamp = self._stamp(chat_id)  # before reading: what is added meanwhile makes it out of date, not wrong
+        kept = self._lines.pop(chat_id, None)
+        if kept is None or kept[0] != stamp:
+            items, damaged = _parse(self._path(chat_id).read_bytes())
+            if damaged:
+                print(f"history warning: skipped {damaged} damaged line(s) of chat {chat_id}", file=sys.stderr)
+            kept = (stamp, items)
+        self._lines[chat_id] = kept
+        while len(self._lines) > _CHATS_KEPT:
+            del self._lines[next(iter(self._lines))]
+        return kept[1]
+
+    def _forget_lines(self, chat_id: str) -> None:
+        self._lines.pop(chat_id, None)
+        self._infos.pop(chat_id, None)
 
     # ------------------------------------------------------------------ api
 
     def get_meta(self, chat_id: str) -> dict[str, Any]:
         """The chat's metadata line, or ``{}`` if there is no such chat or no readable metadata."""
         try:
-            with self._path(chat_id).open("r", encoding="utf-8") as f:
+            with self._path(chat_id).open("rb") as f:
                 meta = json.loads(f.readline())
         except (OSError, ValueError):  # ValueError: not a chat id, not JSON, or not UTF-8
             return {}
@@ -177,17 +184,29 @@ class ChatHistory:
         if role not in ("user", "assistant"):
             raise ValueError(f"role must be 'user' or 'assistant', got {role!r}")
         path = self._path(chat_id)
-        if not path.exists():
-            raise FileNotFoundError(chat_id)
         entry = {"ts": self._now().isoformat(), "role": role, "content": content}
         if character:
             entry["as"] = character
         if personality:
             entry["personality"] = personality
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        line = _to_line(entry)
+        with path.open("r+b") as f:  # FileNotFoundError if there is no such chat
+            size = f.seek(0, os.SEEK_END)
+            if size:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # a crash cut the last line off: this message must not become part of it
+                    line = b"\n" + line
+            f.write(line)
+        self._keep_appended(chat_id, entry, size, size + len(line))
         if role == "user" and self.get_meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
             self.set_title(chat_id, default_title(content))
+
+    def _keep_appended(self, chat_id: str, entry: dict[str, Any], size_before: int, size_now: int) -> None:
+        """Add a new message to what is kept of its chat, so that the next turn need not read everything again."""
+        kept = self._lines.pop(chat_id, None)
+        stamp = self._stamp(chat_id)
+        if kept is not None and kept[0][1] == size_before and stamp[1] == size_now:
+            self._lines[chat_id] = (stamp, [*kept[1], entry])
 
     def load_messages(self, chat_id: str) -> list[dict[str, str]]:
         """Return ``[{"role", "content"}]`` in order (metadata and timestamps dropped)."""
@@ -207,33 +226,36 @@ class ChatHistory:
         ]
 
     def set_title(self, chat_id: str, title: str) -> None:
-        title = " ".join(title.split()) or DEFAULT_TITLE
-        items = self._read_lines(chat_id)
-        if items and items[0].get("type") == "meta":
-            items[0] = {**items[0], "title": title}
-        else:
-            items.insert(0, {"type": "meta", "id": chat_id, "title": title, "created_at": self._now().isoformat()})
-        self._write_lines(chat_id, items)
-
-    def update_title(self, chat_id: str, new_title: str) -> None:
-        """Rewrite the metadata line only: the message lines are kept byte for byte (``set_title`` re-encodes them)."""
-        meta = self.get_meta(chat_id)
-        if not meta:
-            self.set_title(chat_id, new_title)
-            return
+        """Rewrite the metadata line only: the message lines are kept byte for byte."""
         path = self._path(chat_id)
-        _old, newline, messages = path.read_bytes().partition(b"\n")
-        meta["title"] = " ".join(new_title.split()) or DEFAULT_TITLE
+        raw = path.read_bytes()
+        meta = self.get_meta(chat_id)
+        if meta:
+            _old, _newline, raw = raw.partition(b"\n")
+        else:
+            meta = {"type": "meta", "id": chat_id, "created_at": self._now().isoformat()}
+        meta["title"] = " ".join(title.split()) or DEFAULT_TITLE
         tmp = path.with_suffix(".jsonl.tmp")
-        tmp.write_bytes(json.dumps(meta, ensure_ascii=False).encode("utf-8") + newline + messages)
+        tmp.write_bytes(_to_line(meta) + raw)
         os.replace(tmp, path)
+        self._forget_lines(chat_id)
+
+    update_title = set_title  # as the service calls it
 
     def delete_chat(self, chat_id: str) -> None:
         self._path(chat_id).unlink(missing_ok=True)
+        self._forget_lines(chat_id)
         if self._read_last() == chat_id:
             (self.base_dir / _LAST_FILE).unlink(missing_ok=True)
 
     def get_chat(self, chat_id: str) -> ChatInfo:
+        stamp = self._stamp(chat_id)
+        known = self._infos.get(chat_id)
+        if known is None or known[0] != stamp:
+            known = self._infos[chat_id] = (stamp, self._describe(chat_id))
+        return known[1]
+
+    def _describe(self, chat_id: str) -> ChatInfo:
         items = self._read_lines(chat_id)
         meta = items[0] if items and items[0].get("type") == "meta" else {}
         messages = [i for i in items if i.get("type") != "meta"]
@@ -293,6 +315,29 @@ class ChatHistory:
             return remembered
         chats = self.list_chats()
         return chats[0].id if chats else None
+
+
+def _to_line(item: dict[str, Any]) -> bytes:
+    # "replace": half of an emoji, which a cut-off model reply can end with, is not worth losing the message.
+    return json.dumps(item, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+
+
+def _parse(raw: bytes) -> tuple[list[dict[str, Any]], int]:
+    """The JSON objects in ``raw``, one a line, and how many lines are something else."""
+    items: list[dict[str, Any]] = []
+    damaged = 0
+    for line in raw.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:  # not JSON, or not UTF-8
+            item = None
+        if isinstance(item, dict):
+            items.append(item)
+        else:
+            damaged += 1
+    return items, damaged
 
 
 def parse_ts(raw: object) -> datetime | None:

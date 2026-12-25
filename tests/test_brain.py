@@ -476,7 +476,7 @@ async def test_corrupt_history_file_allows_reply(tmp_path: Path, capsys: pytest.
     path = tmp_path / "history" / f"{chat_id}.jsonl"
     path.write_bytes(b"\xff\xfe not utf-8\n")
     assert (await brain.companion_turn("yo", chat_id=chat_id)).reply == "[laugh] hi"
-    assert "could not read chat history (UnicodeDecodeError)" in capsys.readouterr().err
+    assert "skipped 1 damaged line" in capsys.readouterr().err
     assert b"[laugh] hi" in path.read_bytes()  # still appended, nothing overwritten
 
 
