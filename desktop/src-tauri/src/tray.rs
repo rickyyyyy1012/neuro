@@ -10,11 +10,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::supervisor::{Part, ServiceInfo, State, Supervisor};
-use crate::{MAIN, client, popup, show_window};
+use crate::{MAIN, client, exit, popup, show_window};
 
 const ID: &str = "tray";
 const NOT_RUNNING: &str = "service not running";
-/// The status line is made anew when the mouse comes to the icon. This is for the keyboard, which nothing tells of.
+/// The status line is made anew when the mouse comes to the icon. This is only for a menu that is opened in another way.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
 
 /// `changes` gets something whenever the service has changed, and through `look` when somebody may open the menu: then
@@ -44,7 +44,7 @@ pub fn create(app: &AppHandle, look: Sender<()>, changes: Receiver<()>) -> tauri
             TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
                 show_window(tray.app_handle());
             }
-            TrayIconEvent::Enter { .. } => {
+            TrayIconEvent::Enter { .. } | TrayIconEvent::Click { button: MouseButton::Right, .. } => {
                 let _ = look.send(());
             }
             _ => {}
@@ -92,7 +92,7 @@ fn quit(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
         app.state::<Supervisor>().quit();
-        app.exit(0);
+        exit(&app);
     });
 }
 
