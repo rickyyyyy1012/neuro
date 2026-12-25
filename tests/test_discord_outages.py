@@ -143,7 +143,6 @@ async def test_a_restarted_service_is_asked_again() -> None:
 
 async def test_a_question_is_not_asked_a_third_time() -> None:
     bridge, channel, service = _bridge()
-    service.restarted = True
     service.send_voice_state = _nothing  # type: ignore[attr-defined]
     await bridge.on_message(_message("boom", channel=channel))
     for _ in range(2):
@@ -151,6 +150,19 @@ async def test_a_question_is_not_asked_a_third_time() -> None:
         await bridge.service_back()
     assert [sent["text"] for sent in service.sent] == ["boom", "boom"]
     assert service.sent[0]["request_id"] == service.sent[1]["request_id"] and channel.sent == [SERVICE_DOWN + KEPT]
+
+
+async def test_a_service_that_goes_again_at_once_is_mentioned_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bridge_module, "SERVICE_LOST_S", 0.01)
+    bridge, channel, service = _bridge()
+    service.send_voice_state = _nothing  # type: ignore[attr-defined]
+    await bridge.on_message(_message("hi", channel=channel))
+    bridge.service_lost()
+    service.up = False
+    await bridge.service_back()
+    bridge.service_lost()
+    await _until(lambda: channel.sent)
+    assert channel.sent == [SERVICE_DOWN + KEPT]
 
 
 async def test_a_service_that_stays_away_is_mentioned_once(monkeypatch: pytest.MonkeyPatch) -> None:

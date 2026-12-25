@@ -74,7 +74,8 @@ WS messages, server -> client:
   because its picture would be old.
   If the message that is answered was typed in Discord too, and nothing has come of it yet (no tool was used), then its turn
   starts over with the new one in it, so that three quick messages get one answer. That is why the ``user_message`` of a
-  Discord turn comes only just before its reply.
+  Discord turn comes only just before its reply. What the bot asked is also dropped when its connection ends: it asks
+  again when it is back.
 - ``{"type": "error", "error", "detail"?, "request_id"?, "merged"?}`` (to the sender only). ``busy``: too many are waiting. ``timeout``: the turn
   took over two minutes and was given up. ``detail`` is our own Gemini error text, e.g. the invalid-JSON snippet.
 
@@ -842,6 +843,10 @@ class CompanionService:
             self._sockets.discard(ws)
             self._kinds.pop(ws, None)
             self._transports.pop(ws, None)
+            if kind_tag == "discord":  # it asks again when it is back: an answer now would be lost, or be one of two
+                self._waiting = [entry for entry in self._waiting if entry[0] is not ws]
+                if self._thinking is not None and self._thinking[0][0] is ws:
+                    self._break_off()
             if ws is self._voice_ws:
                 self._set_voice_state(None, {})
             if not self._sockets:
@@ -852,20 +857,24 @@ class CompanionService:
         entry = (ws, data)
         self._waiting.append(entry)
         if self._thinking is not None and self._belong_together(self._thinking[0], self._waiting[0]):
-            if getattr(self.brain, "can_start_over", True):
-                self._thinking[1].cancel()
+            self._break_off()
         try:
             await self._busy.acquire()
         except BaseException:
             self._waiting = [other for other in self._waiting if other is not entry]
             raise
         try:
-            if any(other is entry for other in self._waiting):  # else it went along with an earlier one
+            if any(other is entry for other in self._waiting):  # else it went along with an earlier one, or its bot has gone
                 data, restarts = self._take(entry), 0
-                while not await self._run_chat(ws, data, may_restart=restarts < MAX_RESTARTS):
+                while not await self._run_chat(ws, data, may_restart=restarts < MAX_RESTARTS) and ws in self._sockets:
                     data, restarts = self._with_more((ws, data)), restarts + 1
         finally:
             self._busy.release()
+
+    def _break_off(self) -> None:
+        """Stop the turn that the model thinks about, unless something has come of it already."""
+        if self._thinking is not None and getattr(self.brain, "can_start_over", True):
+            self._thinking[1].cancel()
 
     def _full(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> bool:
         shares = bool(self._waiting) and self._belong_together(self._waiting[-1], entry)
@@ -902,7 +911,7 @@ class CompanionService:
         return plain and one_picture and key(one) == key(other) and key(one)[1] in MERGED_SOURCES
 
     async def _run_chat(self, ws: web.WebSocketResponse, data: dict[str, Any], *, may_restart: bool = False) -> bool:
-        """One turn. False if it was broken off, because more came that belongs to it."""
+        """One turn. False if it was broken off, because more came that belongs to it, or the bot that asked has gone."""
         try:
             image = self._decode_image(data)
         except ValueError as exc:

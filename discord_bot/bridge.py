@@ -65,7 +65,7 @@ KEPT = " I kept what you wrote: I'll read it together with your next message."
 
 @dataclass(slots=True)
 class Turn:
-    """What was asked, kept until it is answered: a service that was restarted gets it again."""
+    """What was asked, kept until it is answered: after a lost connection the service gets it again."""
 
     text: str
     channel: Any
@@ -140,6 +140,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             self._track(request_id, message)
         if await self._ask(request_id, turn):
             return True
+        self._forget([request_id])
         self._keep_unread([turn])
         return False
 
@@ -148,8 +149,6 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         sent = await self.service.send_chat(
             turn.text, request_id=request_id, speaker=turn.speaker, channel_id=turn.channel.id, **turn.extra
         )
-        if sent is None:
-            self._forget([request_id])
         return sent is not None
 
     def _forget(self, request_ids: Iterable[str]) -> list[Turn]:
@@ -234,16 +233,14 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             await send(channel, SERVICE_DOWN + (KEPT if kept else ""))
 
     async def service_back(self) -> None:
-        """Connected again. A new service knows nothing of what the old one was asked, so it is asked once more."""
+        """Connected again. The service drops what it was asked when the connection ends, so it is asked once more."""
         self.stop_waiting()
         await self.report_voice()
-        if not self.service.restarted:
-            return  # it is still at it
         await self._give_up([request_id for request_id, turn in self._turns.items() if turn.again])
         for request_id, turn in list(self._turns.items()):
             turn.again = True  # not a third time: it may be what the service cannot stand
             self._pending[request_id] = turn.channel
-            await self._ask(request_id, turn)
+            await self._ask(request_id, turn)  # if it is gone again already, ``service_lost`` comes next
 
     def stop_waiting(self) -> None:
         if self._lost_task is not None:
