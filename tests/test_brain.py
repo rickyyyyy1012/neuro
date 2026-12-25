@@ -20,6 +20,7 @@ from core.brain import (
     build_contents,
     build_schema,
     enforce_cues,
+    last_openers,
     last_reply_at,
     parse_and_validate,
     speaker_key,
@@ -562,15 +563,18 @@ def test_persona_emoji_and_react_rules() -> None:
     assert "- react: one emoji" in COMPANION_SYSTEM_PROMPT
 
 
-def test_worn_phrases_are_openers_and_what_was_said_twice() -> None:
+def test_worn_phrases_are_a_habit_and_not_plain_english() -> None:
     def said(*replies: str) -> list[dict[str, str]]:
         return [m for r in replies for m in ({"role": "user", "content": "hi"}, {"role": "assistant", "content": r})]
 
     history = said("Oh, look at that thing.", "One two three.", "[sigh] Famous last words, Sam.", "Four five six.", "Well, famous last words ✨",
                    "Seven!")
     history += [{"role": "user", "content": "/status"}, {"role": "assistant", "content": "Requests today: 5"}]
-    assert worn_phrases(history) == ["four five six", "well famous last", "seven", "famous last words"]
-    assert worn_phrases([]) == []
+    assert last_openers(history) == ["four five six", "well famous last", "seven"]
+    assert worn_phrases(history) == []  # twice is no habit
+    history += said("Famous last words again.", "Do you want to know.", "Yes, you want to.", "If you want to.")
+    assert worn_phrases(history) == ["famous last words"]  # "you want to" are words that everybody needs
+    assert worn_phrases([]) == last_openers([]) == []
 
 
 async def test_worn_phrases_are_in_the_prompt_but_not_in_a_roleplay(tmp_path: Path) -> None:

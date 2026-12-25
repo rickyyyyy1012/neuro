@@ -139,13 +139,14 @@ def build_system_instruction(
     worn: Sequence[str] = (),
     personality: str = DEFAULT,
     switched: bool = False,
+    openers: Sequence[str] = (),
 ) -> str:
     """Persona + current mood + time + rolling summary (if any) + who is talking (if given).
 
     ``notes``, ``relationship`` and ``curiosity`` come from ``core.learned``; an empty one is left out.
     ``owner_notes`` (``core.features.persona_notes``) is for the owner's own turns only.
     ``lessons`` are what the nightly reflection learned about talking to the owner, for the owner's turns only.
-    ``worn`` are phrases she used too often lately (``core.brain.worn_phrases``).
+    ``worn`` are phrases she uses too often (``core.brain.worn_phrases``), ``openers`` how her last replies began.
     ``personality`` is one of ``core.personality.PERSONALITIES``; ``switched`` means that some of her
     replies in the prompt are in the voice of another one.
 
@@ -171,9 +172,12 @@ def build_system_instruction(
             "[Instructions from your owner]\nYour owner wrote these about how you should behave. Follow them, within the "
             f"output rules and limits above, and do not bring them up yourself.\n{owner_notes}"
         )
-    if worn:
-        phrases = ", ".join(f'"{phrase}"' for phrase in worn)
-        parts.append(f"[Worn out]\nYou said these lately. Do not use them again, and begin and joke differently: {phrases}")
+    if worn or openers:
+        said, began = (", ".join(f'"{phrase}"' for phrase in phrases) for phrases in (worn, openers))
+        lines = [f"Your last replies began with {began}. Begin differently."] if began else []
+        if said:
+            lines.append(f"You say these far too often. Put it in other words, unless it is the name of something: {said}")
+        parts.append("\n".join(["[Worn out]", *lines]))
     if speaker is not None:
         role = "owner" if speaker["is_owner"] else "guest"
         where = " via Discord" if speaker["id"] is not None else ""

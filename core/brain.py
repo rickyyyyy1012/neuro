@@ -46,9 +46,18 @@ TITLE_PROMPT = (
 # A timer, or an emoji on a message: nobody asked for anything, so these turns get no tools.
 SOURCES_WITHOUT_TOOLS = ("watch", "discord-reaction")
 WORN_REPLIES = 150  # how many of her last replies are searched for phrases she repeats
-WORN_OPENERS = 3  # and how many of them for the words they begin with
+WORN_TIMES = 3  # in how many of them a phrase must be
 WORN_WORDS = 3
-MAX_WORN = 12
+MAX_WORN = 9
+OPENERS = 3  # how many of her last replies are looked at for the words they begin with
+# "i want to" is no habit, only English
+PLAIN_WORDS = frozenset("""
+a an the i i'm i'll i've i'd me my you you're you'll you've your we we're us our it it's its that that's this these those he she they
+them their there there's here what what's how why when where who which is are was were be been do does did don't doesn't didn't not no
+yes can can't could will won't would should have has had haven't get got getting go going gonna want need make made know think see look
+take try let let's keep give say said tell to of in on at for with from by up out off about into over and or but if so then than as
+just like still even more most too very really well now again all some any one thing things way lot bit sure okay ok maybe much back
+""".split())
 UNPROMPTED_SHOWN = 3
 UNPROMPTED_CHARS = 120
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
@@ -165,11 +174,8 @@ def _strip_cues(text: str) -> str:
     return _CUE_TAG.sub("", text).strip()
 
 
-def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
-    """How her last replies began, then what she said in more than one of them, the most frequent first.
-
-    The model sees only the last few messages, so it cannot know what it says all the time. Answers to slash commands are not hers.
-    """
+def _her_words(history_messages: Sequence[dict[str, str]]) -> list[list[str]]:
+    """The words of each of her replies. Answers to slash commands are not hers."""
     replies: list[list[str]] = []
     asked = ""
     for message in history_messages:
@@ -178,20 +184,31 @@ def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
             asked = text
         elif not asked.startswith("/"):
             replies.append(re.findall(r"\w+(?:'\w+)*", strip_emoji(_strip_cues(text)).lower()))
-    replies = replies[-WORN_REPLIES:]
-    openers = [" ".join(words[:WORN_WORDS]) for words in replies[-WORN_OPENERS:] if words]
+    return [words for words in replies if words]
+
+
+def last_openers(history_messages: Sequence[dict[str, str]]) -> list[str]:
+    """The words that her last replies began with."""
+    return list(dict.fromkeys(" ".join(words[:WORN_WORDS]) for words in _her_words(history_messages)[-OPENERS:]))
+
+
+def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
+    """What she says all the time, the most frequent first. The model sees only the last few messages, so it cannot know."""
+    replies = _her_words(history_messages)[-WORN_REPLIES:]
     times: Counter[str] = Counter()
     last: dict[str, int] = {}
     found: list[str] = []
     for n, words in enumerate(replies):
         for run in {" ".join(words[i:i + WORN_WORDS]) for i in range(len(words) - WORN_WORDS + 1)}:
+            if PLAIN_WORDS.issuperset(run.split()):
+                continue
             times[run] += 1
             last[run] = n
-    for run in sorted((run for run in times if times[run] > 1), key=lambda run: (-times[run], -last[run], run)):
+    for run in sorted((run for run in times if times[run] >= WORN_TIMES), key=lambda run: (-times[run], -last[run], run)):
         # "last words try" adds nothing to "famous last words"
         if not any(run.split()[1:] == old.split()[:-1] or run.split()[:-1] == old.split()[1:] for old in found):
             found.append(run)
-    return list(dict.fromkeys(openers + found))[:MAX_WORN]
+    return found[:MAX_WORN]
 
 
 def unprompted(history_messages: Sequence[dict[str, str]]) -> list[str]:
@@ -516,6 +533,7 @@ class CompanionBrain:
             lessons=learned.lessons() if learned and memory_of == OWNER and self.config.reflection.enabled else (),
             owner_notes=notes_block(learned.dir) if learned and memory_of == OWNER else "",
             worn=() if in_roleplay else worn_phrases(history_messages),
+            openers=() if in_roleplay else last_openers(history_messages),
             personality=personality, switched=to_owner and in_another_voice(history_messages, personality),
         )
         cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
