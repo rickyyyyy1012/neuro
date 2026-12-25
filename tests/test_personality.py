@@ -35,7 +35,7 @@ RAW = {"reply": "hi", "mood_delta": {"energy": 0.1, "mischief": 0.1}, "new_memor
 def test_the_default_is_the_prompt_she_always_had() -> None:
     assert COMPANION_SYSTEM_PROMPT.startswith("You are Neuro, a sharp-tongued, playful AI companion: dry, teasing, and warm underneath.\n\n- Reply")
     assert "\n- Dry wit over slapstick; deadpan lands best." in COMPANION_SYSTEM_PROMPT
-    assert "drop the jokes and be kind.\n- Memories and the summary" in COMPANION_SYSTEM_PROMPT
+    assert "drop the jokes and be kind.\n- Before a reply with a sum" in COMPANION_SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize("name", PERSONALITIES)
