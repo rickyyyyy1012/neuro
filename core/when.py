@@ -1,11 +1,14 @@
-"""Times as people and the model write them. ``parse_due``: when a reminder comes. ``parse_period``: when something was said.
+"""Times as people and the model write them. ``parse_due``: when a reminder comes. ``parse_repeat``: when one comes again and again.
+``parse_period``: when something was said.
 
-Both take an aware ``now`` and return times in UTC. A clock time, a day and a week go by the clock on the wall, so "tomorrow 10:00"
+All take an aware ``now`` and return times in UTC. A clock time, a day and a week go by the clock on the wall, so "tomorrow 10:00"
 and "1d" stay right when the clocks change; hours and minutes are counted. ``tz`` is for tests: None is the zone of this PC.
 """
 
 from __future__ import annotations
 
+from calendar import monthrange
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 import re
 
@@ -108,6 +111,12 @@ def _due(text: str, now: datetime, tz: tzinfo | None) -> datetime | None:
     if re.fullmatch(r"\d{4}-\d\d-\d\d[t ]\d\d:\d\d(:\d\d(\.\d+)?)?(z|[+-]\d\d:?\d\d)?", text):
         exact = datetime.fromisoformat(text.upper())
         return exact.astimezone(timezone.utc) if exact.tzinfo else _utc(exact, tz)
+    wall = _wall(text, local)
+    return _utc(wall, tz) if wall else None
+
+
+def _wall(text: str, local: datetime) -> datetime | None:
+    """What the clock on the wall shows at a day, a time or both."""
     day, rest = _day(text, local.date(), ahead=True) or (None, text)
     rest = re.sub(r"\bmidnight\b", "24:00", rest)
     part = next((name for name in _PARTS if re.search(rf"\b{name}\b", rest)), None)
@@ -138,7 +147,165 @@ def _due(text: str, now: datetime, tz: tzinfo | None) -> datetime | None:
         due += timedelta(days=1)
     elif due <= local and any(_name(word, _WEEKDAYS) is not None for word in re.findall("[a-z]+", text)):
         due += timedelta(days=7)
-    return _utc(due, tz)
+    return due
+
+
+# ------------------------------------------------------------------- again and again
+
+_WORKDAYS = frozenset(range(5))
+_DAY_GROUPS = {"weekday": _WORKDAYS, "workday": _WORKDAYS, "weekend": frozenset((5, 6))}
+_LONGEST = timedelta(days=366)
+_ORDINAL = re.compile(r"\b(?:on )?(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)(?: day)?(?: or last day)?|last day)\b")
+_SAME_WORDS = tuple((re.compile(pattern), words) for pattern, words in (
+    (r"^(?:on )?(?=[a-z]+days\b|weekends\b)", "every "), (r"\beach\b", "every"), (r"\bdaily\b", "every day"), (r"\bhourly\b", "every hour"), (r"\bweekly\b", "every week"),
+    (r"\bmonthly\b", "every month"), (r"\bevery other\b", "every 2"), (r"\bevery half(?: an?)? hour\b", "every 30 minutes"),
+    (r"\bevery (?=(?:minute|hour|day|week|month)\b)", "every 1 "),
+    (rf"\bevery (?=(?:{'|'.join(_PARTS)})\b)", "every 1 day "),
+    (r"\bevery ((?:\d{1,2}(?:st|nd|rd|th)|last)(?: day)?) of the month\b", r"every 1 month on the \1"),
+    (r"\b(\d{1,2}(?:st|nd|rd|th)|last day) of every 1 month\b", r"\1 every 1 month"),
+))
+
+
+@dataclass(frozen=True, slots=True)
+class Repeat:
+    """A rhythm: every so many minutes, or at ``at`` every so many days, on some weekdays, or on one day of each month.
+
+    ``str`` gives words that ``parse_repeat`` reads back. A month without that day has it on its last one, and the next month is right
+    again. A time that the clocks skip in spring comes an hour later that day, one that they show twice in autumn comes the first time.
+    """
+
+    minutes: int = 0
+    days: int = 0
+    weekdays: frozenset[int] = frozenset()
+    month_day: int = 0
+    at: time = DEFAULT_TIME
+
+    def __str__(self) -> str:
+        if self.minutes:
+            number, unit = (self.minutes // 60, "hour") if self.minutes % 60 == 0 else (self.minutes, "minute")
+            return f"every {unit}" if number == 1 else f"every {number} {unit}s"
+        if self.month_day:
+            ending = {1: "st", 2: "nd", 3: "rd", 21: "st", 22: "nd", 23: "rd"}.get(self.month_day, "th")
+            day = "last day" if self.month_day == 31 else f"{self.month_day}{ending}" + (" or last day" if self.month_day > 28 else "")
+            words = f"month on the {day}"
+        elif self.weekdays == _WORKDAYS:
+            words = "weekday"
+        elif self.weekdays:
+            *names, last = [_WEEKDAYS[i] for i in sorted(self.weekdays)]
+            words = f"{', '.join(names)} and {last}" if names else last
+        else:
+            words = "day" if self.days == 1 else f"{self.days // 7} weeks" if self.days % 7 == 0 else f"{self.days} days"
+        return f"every {words} at {self.at:%H:%M}"
+
+    def on_or_after(self, day: date, tz: tzinfo | None = None) -> datetime:
+        while (self.weekdays and day.weekday() not in self.weekdays) or (
+                self.month_day and day.day != min(self.month_day, monthrange(day.year, day.month)[1])):
+            day += timedelta(days=1)
+        return _utc(datetime.combine(day, self.at), tz)
+
+    def last_and_next(self, due: datetime, now: datetime, *, tz: tzinfo | None = None) -> tuple[datetime, datetime]:
+        """``due`` is one of the series, and not after ``now``: the last one up to ``now``, and the first one after it."""
+        if self.minutes:
+            step = timedelta(minutes=self.minutes)
+            due += (now - due) // step * step
+            return due, due + step
+        while (following := self.on_or_after(due.astimezone(tz).date() + timedelta(days=self.days or 1), tz)) <= now:
+            due = following
+        return due, following
+
+
+def parse_repeat(text: str, now: datetime, *, start: str | None = None, tz: tzinfo | None = None) -> tuple[Repeat, datetime] | None:
+    """``every day at 9``, ``every weekday 8:30``, ``every mon and thu 18:00``, ``every 2 hours``, ``every month on the 1st at 10``.
+
+    The rhythm, and when it comes for the first time, which is after ``now``. ``start`` is that time in words, if it is said apart from the
+    rhythm: the time of day and the day it counts from are taken from there. None if it is not a rhythm, or if anything else is in it.
+    """
+    try:
+        text = _clean(text)
+        if start is not None:
+            start = re.sub(r"^(?:(?:in|on|for) |now$)", "", _clean(start))
+        for pattern, words in _SAME_WORDS:
+            text = pattern.sub(words, text)
+        before, every, rhythm = text.partition("every ")
+        if not every and start is not None:
+            return parse_repeat(f"every {text}", now, start=start, tz=tz) if text else None
+        return _repeat(rhythm, before, start or "", now, tz) if every else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _weekdays(word: str) -> frozenset[int] | None:
+    for name in (word, word.removesuffix("s")):
+        if name in _DAY_GROUPS:
+            return _DAY_GROUPS[name]
+        if (day := _name(name, _WEEKDAYS)) is not None:
+            return frozenset((day,))
+    return None
+
+
+def _repeat(rhythm: str, before: str, start: str, now: datetime, tz: tzinfo | None) -> tuple[Repeat, datetime] | None:
+    today = (local := now.astimezone(tz).replace(tzinfo=None)).date()
+    minutes, days, month_day, weekdays = 0.0, 0, 0, frozenset[int]()
+    while (match := _AMOUNT.match(rhythm)) and (unit := _UNITS.get(match[2])) in ("minutes", "hours"):
+        minutes += float(match[1]) * (60 if unit == "hours" else 1)
+        rhythm = rhythm[match.end():]
+    if monthly := not minutes and re.match(r"1 month\b", rhythm) is not None:
+        rhythm = rhythm.removeprefix("1 month")
+    elif not minutes and (match := re.match(r"(\d{1,3}) ?(d|days?|w|weeks?)\b", rhythm)):
+        days = int(match[1]) * (7 if match[2][0] == "w" else 1)
+        rhythm = rhythm[match.end():]
+    if not minutes and not monthly and days in (0, 7):
+        named = re.sub("^ on ", "", rhythm)
+        while (match := re.match(r"(?:[,&/\s]|\band\b)*([a-z]+)\b", named)) and (some := _weekdays(match[1])):
+            weekdays |= some
+            days, rhythm = 0, (named := named[match.end():])
+        if len(weekdays) == 7:
+            days, weekdays = 1, frozenset()
+    if not (minutes or monthly or weekdays or 0 < days <= _LONGEST.days):
+        return None
+
+    # What is left says when: a time, a first day, or both.
+    rest = f"{before} {rhythm}"
+    if monthly:
+        if match := _ORDINAL.search(rest) or _ORDINAL.search(start):
+            month_day = int(match[1] or 31)
+            rest, start = _ORDINAL.sub(" ", rest, count=1), _ORDINAL.sub(" ", start, count=1)
+        if month_day > 31 or any(_name(word, _WEEKDAYS) is not None for word in re.findall("[a-z]+", f"{rest} {start}")):
+            return None  # the first monday of a month is not possible
+    if minutes and rest.strip() and not re.search(r"\b(from|starting|beginning|at)\b", rest):
+        return None  # "every 2 hours today" would go on for ever
+    rest = re.sub(r"\bfrom(?: at)?\b", "at", re.sub(r"\b(?:starting|beginning)\b", " ", rest))
+    rest, start = (" ".join(part.split()).strip(" ,") for part in (rest, start))
+
+    def begin(when: str) -> datetime | None:
+        """On the wall. Without a day it is a time of today, also if that has passed."""
+        if _amounts(when) or re.match(r"\d{4}-", when) or _day(when, today, ahead=True):
+            if (wall := _wall(when, local)) is None and (due := _due(when, now, tz)):
+                wall = due.astimezone(tz).replace(tzinfo=None)
+            return wall
+        wall = _wall(f"today {when}", local)
+        # "every monday at midnight" may mean the night before it or the one after: better ask.
+        return None if wall and (weekdays or month_day) and wall.date() != today else wall
+
+    given = [part for part in (start, rest) if part]
+    begins = [begin(part) for part in given]
+    if None in begins:
+        return None
+    first = (begin(" ".join(given)) if len(given) == 2 else None) or (begins[0] if begins else None)
+    if first and abs(first - local) > _LONGEST:
+        return None
+    if minutes:
+        repeat = Repeat(minutes=max(1, round(minutes)))
+        if repeat.minutes > _LONGEST / timedelta(minutes=1):
+            return None
+        due = _utc(first, tz) if first else now.astimezone(timezone.utc) + timedelta(minutes=repeat.minutes)
+    else:
+        day, at = (first.date(), first.time().replace(second=0, microsecond=0)) if first else (today, DEFAULT_TIME)
+        if days == 7:
+            days, weekdays = 0, frozenset((day.weekday(),))
+        repeat = Repeat(days=days, weekdays=weekdays, month_day=(month_day or day.day) if monthly else 0, at=at)
+        due = repeat.on_or_after(day, tz)
+    return repeat, due if due > now else repeat.last_and_next(due, now, tz=tz)[1]
 
 
 def parse_period(text: str, now: datetime, *, tz: tzinfo | None = None) -> tuple[datetime, datetime] | None:
