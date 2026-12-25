@@ -306,6 +306,7 @@ class Episodes:
                 if point not in known:
                     memory.add_episode_point(point, str(episode.get("end")))
                     known.add(point)
+                    await asyncio.sleep(0)  # some ms each, and there can be hundreds after the database was lost
         self._indexed = len(every)
 
     def _next(self, learned: Learned, now: datetime) -> list[Exchange]:

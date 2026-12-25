@@ -186,27 +186,33 @@ def _strip_cues(text: str) -> str:
     return _CUE_TAG.sub("", text).strip()
 
 
-def _her_words(history_messages: Sequence[dict[str, str]]) -> list[list[str]]:
-    """The words of each of her replies. Answers to slash commands are not hers."""
-    replies: list[list[str]] = []
+def _her_words(history_messages: Sequence[dict[str, str]], last: int) -> list[list[str]]:
+    """The words of each of her ``last`` replies. Answers to slash commands are not hers."""
+    replies: list[str] = []
     asked = ""
     for message in history_messages:
         text = str(message.get("content", ""))
         if message.get("role") != "assistant":
             asked = text
         elif not asked.startswith("/"):
-            replies.append(re.findall(r"\w+(?:'\w+)*", strip_emoji(_strip_cues(text)).lower()))
-    return [words for words in replies if words]
+            replies.append(text)
+    found: list[list[str]] = []
+    for text in reversed(replies):
+        if len(found) == last:
+            break
+        if words := re.findall(r"\w+(?:'\w+)*", strip_emoji(_strip_cues(text)).lower()):
+            found.append(words)
+    return found[::-1]
 
 
 def last_openers(history_messages: Sequence[dict[str, str]]) -> list[str]:
     """The words that her last replies began with."""
-    return list(dict.fromkeys(" ".join(words[:WORN_WORDS]) for words in _her_words(history_messages)[-OPENERS:]))
+    return list(dict.fromkeys(" ".join(words[:WORN_WORDS]) for words in _her_words(history_messages, OPENERS)))
 
 
 def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
     """What she says all the time, the most frequent first. The model sees only the last few messages, so it cannot know."""
-    replies = _her_words(history_messages)[-WORN_REPLIES:]
+    replies = _her_words(history_messages, WORN_REPLIES)
     times: Counter[str] = Counter()
     last: dict[str, int] = {}
     found: list[str] = []
@@ -220,7 +226,9 @@ def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
         # "last words try" adds nothing to "famous last words"
         if not any(run.split()[1:] == old.split()[:-1] or run.split()[:-1] == old.split()[1:] for old in found):
             found.append(run)
-    return found[:MAX_WORN]
+            if len(found) == MAX_WORN:
+                break
+    return found
 
 
 def unprompted(history_messages: Sequence[dict[str, str]]) -> list[str]:
