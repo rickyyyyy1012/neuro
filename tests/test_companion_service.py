@@ -12,7 +12,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import tomllib
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -231,6 +233,41 @@ async def test_a_turn_that_hangs_does_not_silence_her(monkeypatch: pytest.Monkey
     finally:
         await server.stop()
     assert "a turn failed (timeout)" in capsys.readouterr().err
+
+
+async def test_the_first_message_waits_for_what_is_still_loading_and_nothing_else_does(capsys: pytest.CaptureFixture[str]) -> None:
+    loaded, may_end = [], threading.Event()
+
+    def broken() -> None:
+        raise ImportError("no such module")
+
+    server, base = await _start()
+    server.warming = asyncio.ensure_future(
+        asyncio.to_thread(service_module.warm_up, broken, may_end.wait, lambda: loaded.append("model")))
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            await ws.send_json({"type": "chat", "text": "hi"})
+            await _until(server._busy.locked)  # noqa: SLF001
+            async with s.get(f"{base}/health") as r:
+                assert r.status == 200 and not loaded and not server.brain.calls
+            may_end.set()
+            assert (await ws.receive_json(timeout=5))["reply"] == "you said: hi" and loaded == ["model"]
+    finally:
+        may_end.set()
+        await server.stop()
+    assert "ImportError" in capsys.readouterr().err
+
+
+def test_only_a_connection_that_is_gone_is_kept_out_of_the_log() -> None:
+    shown: list[dict[str, Any]] = []
+    loop: Any = SimpleNamespace(default_exception_handler=shown.append)
+    message = "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)"
+    service_module.ignore_lost_connections(loop, {"message": message, "exception": ConnectionResetError(10054, "gone")})
+    assert not shown
+    others = [{"message": message, "exception": OSError("x")}, {"message": "Task failed", "exception": ConnectionResetError()}, {"message": "?"}]
+    for context in others:
+        service_module.ignore_lost_connections(loop, context)
+    assert shown == others
 
 
 async def test_a_failed_turn_is_in_the_log_without_what_was_said(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1091,7 +1128,7 @@ async def test_one_listener_leaving_does_not_end_it_for_the_other() -> None:
         await server.stop()
 
 
-async def test_leaving_in_the_middle_of_the_audio_cancels_it() -> None:
+async def test_leaving_in_the_middle_of_the_audio_cancels_it(caplog: pytest.LogCaptureFixture) -> None:
     tts = FakeTTS(asyncio.Event(), early=True)
     server, url, params = await _tts_server(tts)
     try:
@@ -1101,6 +1138,7 @@ async def test_leaving_in_the_middle_of_the_audio_cancels_it() -> None:
             await _until(lambda: tts.cancelled and not server._speeches)  # noqa: SLF001
     finally:
         await server.stop()
+    assert not caplog.records  # aiohttp would log a traceback
 
 
 async def test_a_failure_is_a_502_before_the_audio_and_a_broken_connection_in_it() -> None:

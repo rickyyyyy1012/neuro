@@ -336,6 +336,25 @@ def _channel_id(data: dict[str, Any]) -> int | None:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
+def warm_up(*loads: Callable[[], Any]) -> None:
+    """Load what the first message would wait for: over a second of imports, and the embedding model. For a thread.
+
+    A failure is no matter here: whoever needs it meets it again, and tells the user.
+    """
+    for load in loads:
+        try:
+            load()
+        except Exception as exc:  # noqa: BLE001
+            print(f"companion service: something is not loaded yet ({_short_error(exc)})", file=sys.stderr)
+
+
+def ignore_lost_connections(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """On Windows asyncio logs a traceback if a client was gone before its connection was closed here. That is nothing."""
+    gone = isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError))
+    if not (gone and "_call_connection_lost" in str(context.get("message"))):
+        loop.default_exception_handler(context)
+
+
 class CompanionService:
     def __init__(
         self,
@@ -389,6 +408,7 @@ class CompanionService:
         self.backup_root = backup_root  # folder holding memory/ and history/; None (tests, --fake) = no backups
         self._backup_retry_at = 0.0
         self.features = features  # from load_features(); none in tests and with --fake
+        self.warming: asyncio.Future[Any] | None = None  # ``warm_up`` at work; a turn waits for it, the event loop does not
         # last-client watchdog
         self.shutdown_on_last_client = shutdown_on_last_client
         self.orphaned = asyncio.Event()
@@ -878,6 +898,8 @@ class CompanionService:
         limit = asyncio.timeout(TURN_TIMEOUT_S)
         try:
             async with limit:
+                if self.warming is not None:
+                    await asyncio.wait({self.warming})
                 result = await self.brain.companion_turn(
                     text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
                     speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
@@ -971,6 +993,8 @@ class CompanionService:
         speech.listeners += 1
         try:
             return await self._send_speech(request, speech)
+        except ConnectionResetError:  # the client went away: nobody gets this
+            return web.Response()
         finally:
             speech.listeners -= 1
             if not speech.listeners and not speech.complete:  # nobody listens any more, or it failed: the next one starts again
@@ -1160,6 +1184,10 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
 
     config = load_config(args.config)
     memory_dir = Path(config.paths.memory_dir)
+    asyncio.get_running_loop().set_exception_handler(ignore_lost_connections)
+    # Before numpy is imported: for each processor OpenBLAS sets aside 30 MB, for matrices far larger than any here.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    ahead: list[Callable[[], Any]] = []
     closers: list[Callable[[], Any]] = []
     quota = QuotaGuard(config)
     features: list[Any] = []
@@ -1190,6 +1218,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         brain.tools = ToolBox(context)
         idle = IdleController(config, state_path=memory_dir / "idle_state.json", start=time.time())
         closers += [tts.close, memory.close]
+        ahead = [lambda: brain.schema, lambda: model._get_client(), memory.preload]  # noqa: SLF001
 
     def seed() -> str:
         candidates = idle.available_seeds()
@@ -1217,6 +1246,8 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
         life = "until its last client leaves" if transient else "until Ctrl+C"
         print(f"companion service on http://{config.service.host}:{port} ({mode}), runs {life}", file=sys.stderr)
         print(ready_line(port, server.token), flush=True)
+        if ahead:
+            server.warming = asyncio.ensure_future(asyncio.to_thread(warm_up, *ahead))
         await server.orphaned.wait()
         print("companion service: no client left, shutting down", file=sys.stderr)
         return 0
