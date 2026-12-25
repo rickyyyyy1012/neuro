@@ -58,6 +58,7 @@ ERROR_TEXT = {
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
 UNHEARD = ("busy", "timeout")  # errors before or without the brain, which keeps what it could not answer by itself
+HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded")  # the brain does not keep these: the next message would fail too
 NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
 KEPT = " I kept what you wrote: I'll read it together with your next message."
 
@@ -461,7 +462,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             text = ERROR_TEXT.get(code, f"That didn't work ({code}).")
             if code in UNHEARD:
                 self._keep_unread(asked)
-            await send(channel, text + (KEPT if any(turn.typed for turn in asked) else ""))
+            kept = code not in HOPELESS and any(turn.typed for turn in asked)
+            await send(channel, text + (KEPT if kept else ""))
 
     # ----------------------------------------------------------------- voice
 
