@@ -22,6 +22,8 @@ const PROBLEMS: Partial<Record<string, string>> = {
   busy: "Neuro still has other messages to answer. Try again in a moment.",
   timeout: "Neuro took too long to answer, so she stopped. Gemini may be slow right now. Try again.",
   GeminiRateLimitError: "Gemini's limit is reached. Try again in a bit.",
+  GeminiBlockedError: "Gemini's filters stopped this one. Try putting it another way.",
+  PromptBudgetExceeded: "That is too much text at once. Try a shorter message.",
   MissingAPIKeyError: "There is no Gemini key yet. Add one in Settings.",
 };
 const VIA: Record<InputSource, string | undefined> = {
@@ -323,8 +325,12 @@ function load(state: ChatState, messages: HistoryMessage[], askedAt: number): Ch
 /** Whether the history, loaded just now, already ends with this turn, whose event comes only after it was stored. */
 function isLoaded(state: ChatState, turn: Entry[]): boolean {
   if (!turn.length || !state.history || state.live.some(ofOpenChat)) return false;
-  const end = state.history.slice(-turn.length);
-  return end.length === turn.length && end.every((old, i) => isStoredAs(turn[i], old));
+  const endsWith = (after: number) => {
+    const end = state.history!.slice(-turn.length - after);
+    return end.length === turn.length + after && turn.every((entry, i) => isStoredAs(entry, end[i]));
+  };
+  // The message of a Discord turn has an event of its own, but is stored with its answer.
+  return endsWith(0) || (turn.at(-1)!.role === "user" && endsWith(1));
 }
 
 /** Adds what belongs together, all of one chat. */

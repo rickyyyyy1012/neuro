@@ -247,6 +247,15 @@ describe("history and events", () => {
     expect(shown(start(loaded(turn, NOW - 500), reply({ input_source: "discord", chat_id: "Companion" })))).toEqual(["u: hi", "n: hello"]);
   });
 
+  it("do not show a Discord message twice that was loaded with its answer before its event came", () => {
+    const events = [fromDiscord(), reply({ input_source: "discord", request_id: "d1" })];
+    const turn = [message("user", "hi"), message("assistant", "hello")];
+    expect(shown(start(loaded(turn), ...events))).toEqual(["u: hi", "n: hello"]);
+    expect(shown(start(loaded([message("user", "hi")]), fromDiscord({ source: "discord-reaction" })))).toEqual(["u: hi"]);
+    expect(shown(start(loaded([message("user", "hi"), message("assistant", "what?")]), ...events))) // said again
+      .toEqual(["u: hi", "n: what?", "u: hi", "n: hello"]);
+  });
+
   it("keep a turn that the history was read too early for", () => {
     expect(shown(start(reply(), loaded([message("user", "old", NOW - 99_000)], NOW - 500)))).toEqual(["u: old", "u: hi", "n: hello"]);
   });
@@ -399,6 +408,7 @@ describe("texts", () => {
     expect(problemText({ error: "GeminiError", detail: "invalid JSON" })).toBe("Neuro could not answer: invalid JSON");
     expect(problemText({ error: "RuntimeError" })).toBe("Neuro could not answer: RuntimeError");
     expect(problemText({ error: "timeout", detail: "120 s" })).toContain("took too long");
+    expect(problemText({ error: "GeminiBlockedError", detail: "Gemini's filters stopped this (SAFETY)" })).toContain("another way");
   });
 
   it("makes a sentence of a reaction only", () => {
