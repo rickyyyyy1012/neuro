@@ -4,20 +4,33 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import PurePath
 import re
 from typing import Any
+import uuid
 
+import aiohttp
 import discord
+from yarl import URL
 
 log = logging.getLogger("discord_bot")
 
 MESSAGE_LIMIT = 2000  # Discord's cap for one message
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp")
+MAX_IMAGE_SIDE = 1600  # pixels of a picture that Discord makes smaller for us
+TEXT_MIMES = ("application/json", "application/xml", "application/javascript", "application/toml", "application/x-yaml")
+TEXT_SUFFIXES = (".txt", ".md", ".log", ".csv", ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".py", ".js", ".ts", ".tsx",
+                 ".rs", ".c", ".h", ".cpp", ".cs", ".java", ".html", ".css", ".xml", ".sql", ".sh", ".ps1", ".bat")
+MAX_TEXT_FILE_BYTES = 512 * 1024
+TEXT_FILE_CHARS = 8000  # of a text file, about 2,000 tokens: it stays in the prompt for as long as the message does
+DOWNLOAD_TIMEOUT_S = 20.0
 THREAD_TYPES = (
     discord.ChannelType.public_thread, discord.ChannelType.private_thread, discord.ChannelType.news_thread
 )
 NO_THREAD = "I couldn't create a thread here. Check my Create Public Threads permission."
+NETWORK_ERRORS = (OSError, asyncio.TimeoutError, aiohttp.ClientError, discord.DiscordServerError)  # may work a moment later
+SEND_RETRIES_S = (1.0, 2.0, 5.0, 10.0, *[20.0] * 9)  # pauses; an outage of over 3 minutes costs the message
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
 
 
@@ -34,20 +47,35 @@ def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
     return [*pieces, text] if text else pieces
 
 
+async def _post(target: Any, piece: str) -> Any:
+    """Post one message, and again while the network or Discord is away: the answer exists only here.
+
+    Discord drops a second message with the same ``nonce`` within a few minutes, so one that did arrive is not there twice.
+    """
+    nonce = uuid.uuid4().hex[:25]  # Discord's limit
+    for pause in SEND_RETRIES_S:
+        try:
+            return await target.send(piece, nonce=nonce)
+        except NETWORK_ERRORS as exc:
+            log.warning("could not post a message (%s), trying again in %g s", type(exc).__name__, pause)
+            await asyncio.sleep(pause)
+    return await target.send(piece, nonce=nonce)
+
+
 async def send(target: Any, text: str, posted: list[Any] | None = None) -> bool:
-    """Post to a channel or thread. A Discord failure is logged and returns False.
+    """Post to a channel or thread. A Discord failure that does not go away is logged and returns False.
 
     The messages that were posted are added to ``posted``.
     """
     try:
         for piece in split_message(text):
-            message = await target.send(piece)
+            message = await _post(target, piece)
             if posted is not None:
                 posted.append(message)
     except discord.HTTPException as exc:  # includes Forbidden (403) and server errors (5xx)
         log.error("Discord refused a message (HTTP %s)", exc.status)
         return False
-    except (OSError, asyncio.TimeoutError) as exc:
+    except (OSError, asyncio.TimeoutError, aiohttp.ClientError) as exc:
         log.error("could not reach Discord (%s)", type(exc).__name__)
         return False
     return True
@@ -58,20 +86,81 @@ def image_mime(attachment: Any) -> str | None:
     return mime if mime in IMAGE_MIMES else None
 
 
+def _is_picture(attachment: Any) -> bool:
+    return str(attachment.content_type or "").lower().startswith("image/")
+
+
+def _is_text(attachment: Any) -> bool:
+    kind = str(attachment.content_type or "").split(";")[0].strip().lower()
+    return kind.startswith("text/") or kind in TEXT_MIMES or PurePath(attachment.filename).suffix.lower() in TEXT_SUFFIXES
+
+
+async def _picture(attachment: Any) -> tuple[bytes, str] | None:
+    """A picture that the model can see. One that is too large, or in another format, comes smaller from Discord."""
+    mime = image_mime(attachment)
+    if mime and attachment.size <= MAX_IMAGE_BYTES:
+        return await attachment.read(), mime
+    width, height = attachment.width or 0, attachment.height or 0
+    if not attachment.proxy_url or not width or not height:
+        return None
+    scale = min(1.0, MAX_IMAGE_SIDE / max(width, height))
+    url = URL(attachment.proxy_url).update_query(
+        format="webp", width=str(max(1, round(width * scale))), height=str(max(1, round(height * scale)))
+    )
+    data, mime = await download(str(url))
+    return (data, mime) if mime in IMAGE_MIMES and len(data) <= MAX_IMAGE_BYTES else None
+
+
+async def download(url: str) -> tuple[bytes, str]:
+    """A file from Discord's servers, and its type."""
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=DOWNLOAD_TIMEOUT_S)) as http:
+        async with http.get(url, raise_for_status=True) as response:
+            return await response.read(), response.content_type
+
+
+async def _text_of(attachment: Any) -> str:
+    text = (await attachment.read()).decode("utf-8-sig", errors="replace").strip()
+    left_out = len(text) - TEXT_FILE_CHARS
+    return text[:TEXT_FILE_CHARS] + (f"\n[{left_out} more characters left out]" if left_out > 0 else "")
+
+
 async def read_attachments(attachments: list[Any]) -> tuple[tuple[bytes, str] | None, list[str]]:
-    """The first usable image (a turn carries one), and a text note for everything else."""
+    """The first usable image (a turn carries one), the text of the first text file, and a note for everything else.
+
+    The notes say what she cannot see, so that she does not make it up.
+    """
     image: tuple[bytes, str] | None = None
     notes: list[str] = []
+    has_text = False
     for attachment in attachments:
-        mime = image_mime(attachment)
-        if mime and image is None and attachment.size <= MAX_IMAGE_BYTES:
-            try:
-                image = (await attachment.read(), mime)
+        name, why = attachment.filename, "you cannot open it"
+        try:
+            if _is_picture(attachment):
+                why = "a picture you cannot see"
+                if image is not None:
+                    why = "another picture, but you can see only the first one of a message"
+                elif (image := await _picture(attachment)) is not None:
+                    continue
+            elif _is_text(attachment) and not has_text and attachment.size <= MAX_TEXT_FILE_BYTES:
+                notes.append(f"[attachment: {name}]\n{await _text_of(attachment)}")
+                has_text = True
                 continue
-            except (discord.DiscordException, OSError) as exc:
-                log.error("could not download an attachment (%s)", type(exc).__name__)
-        notes.append(f"[attachment: {attachment.filename}]")
+        except (discord.DiscordException, *NETWORK_ERRORS) as exc:
+            log.error("could not download an attachment (%s)", type(exc).__name__)
+            why = "the download failed, so you cannot see it"
+        notes.append(f"[attachment: {name} ({why})]")
     return image, notes
+
+
+def described(message: Any) -> list[str]:
+    """What a message has besides words and files, as text: stickers, a poll, a forwarded message."""
+    parts = [f"[sticker: {sticker.name}]" for sticker in message.stickers]
+    if message.poll is not None:
+        parts.append(f"[poll: {message.poll.question} | " + " | ".join(answer.text for answer in message.poll.answers) + "]")
+    for forwarded in message.message_snapshots:
+        files = "".join(f" [attachment: {attachment.filename}]" for attachment in forwarded.attachments)
+        parts.append(f"[forwarded message: {forwarded.content}{files}]")
+    return parts
 
 
 def terminal_prefix(owner_name: str) -> str:

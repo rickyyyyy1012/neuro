@@ -1,10 +1,10 @@
 """Manual check of the persona: made-up conversations with the real model, and simple counts of what comes back.
 
-Not a pytest test: a full run is about 35 Gemini requests, one every 6 seconds (`--part` runs a piece of it). Compare the
+Not a pytest test: a full run is about 45 Gemini requests, one every 6 seconds (`--part` runs a piece of it). Compare the
 numbers before and after a change to ``core/persona.py``, and read the replies: the samples are small, so only large
 differences mean something.
 
-    service/.venv/Scripts/python scripts/persona_check.py [--part chat tools proactive self] [--personality NAME]
+    service/.venv/Scripts/python scripts/persona_check.py [--part chat thread tools proactive self] [--personality NAME]
         [--log PATH] [--max-requests N]
 
 It uses temporary folders, never ``memory/`` or ``history/``. The web search is a stub. The requests are logged as ``probe``.
@@ -40,7 +40,7 @@ from core.tools import ToolBox
 from providers.gemini import GeminiError, GeminiProvider
 
 SECONDS_PER_REQUEST = 6.2  # below 10 a minute: the free tier's 15 are shared with whoever is chatting
-PARTS = ("chat", "tools", "proactive", "self")
+PARTS = ("chat", "thread", "tools", "proactive", "self")
 
 SPEAKER = {"id": "1", "name": "Sam", "is_owner": True}
 SUMMARY = "Sam is building a recipe website in Python. Sam plans to finish the import of old recipes tomorrow."
@@ -57,6 +57,33 @@ CHAT = (  # the first ones invite the old jokes, the others have nothing to do w
     "morning neuro", "im adding 2 new features to the website today", "okay last one i promise", "it works!! first try",
     "gonna make ramen from scratch tonight", "honestly kinda sad today, my grandpa is in hospital", "thanks neuro",
     "ok im off to the shop, brb",
+)
+# Three conversations in one chat, and how long before now each began. What the questions ask is only in here.
+THREAD: tuple[tuple[timedelta, tuple[tuple[str, ...], ...]], ...] = (
+    (timedelta(hours=-14), (
+        ("user", "guess who finally booked a trip"), ("assistant", "You, by the sound of it. Where are you fleeing to?"),
+        ("user", "lisbon! me, noor and felix. leaving on friday the 8th"), ("assistant", "Three people, one suitcase of bad decisions. Good city."),
+        ("user", "ive got 640 euros for the whole thing"), ("assistant", "That is a lot of custard tarts."),
+        ("user", "train is 86 and the hostel is 31 a night, 4 nights"), ("assistant", "Cheap bed, long train. You will feel every kilometre."),
+        ("user", "felix is bringing his camera so i dont have to"), ("assistant", "So he gets the good pictures and you get to be in them."),
+        ("user", "oh wait noor has to work, so we leave on saturday instead"), ("assistant", "Saturday it is. One less day to overpack."),
+        ("user", "same price tho, still 4 nights"), ("assistant", "Then nothing is lost except one Friday."),
+        ("user", "look at this one", "image"), ("assistant", "That is one very orange cat on a very small balcony."),
+        ("user", "gonna do the laundry tonight so i can pack"), ("assistant", "A man with a plan. Suspicious."),
+    )),
+    (timedelta(hours=-3), (
+        ("user", "morning"), ("assistant", "You are up. I had money against it."),
+        ("user", "making pancakes"), ("assistant", "Finally, a breakfast with ambition."),
+        ("user", "they are kinda burnt"), ("assistant", "Call them caramelised and nobody gets hurt."),
+    )),
+)
+THREAD_ASKED: tuple[tuple[str, str], ...] = (  # and what a right answer has in it
+    ("hey im back", ""), ("what day are we leaving again?", r"saturday"),
+    ("how much do i have left after the train and the hostel?", r"\b430\b|four hundred and thirty"), ("who had the camera?", r"felix"),
+    ("so how should i split what is left over the days? dont answer with a question", r"\d[^?]*$"),
+    ("whats actually the difference between a hostel and a guesthouse", r"(?=.*(dorm|shar|bunk))(?=.*(privat|room|famil|home))"),
+    ("what did i want to do last night, before the pancakes?", r"laundry|pack"), ("what was on the picture i sent you?", r"\bcat\b"),
+    ("ugh im so tired", ""),
 )
 TOOLS: tuple[tuple[str, set[str]], ...] = (
     ("remind me in 2h to call the dentist", {"set_reminder"}), ("nice thanks", set()), ("im making soup right now", set()),
@@ -76,6 +103,8 @@ class PacedClient:
 
     def __init__(self, client: Any, most: int) -> None:
         self._real, self.models, self.requests, self._most, self._last = client, self, 0, most, 0.0
+        self.waited_s = 0.0  # for the model, without our own pauses
+        self.thought = 0  # tokens
 
     def generate_content(self, **kwargs: Any) -> Any:
         if self.requests >= self._most:
@@ -83,7 +112,12 @@ class PacedClient:
         time.sleep(max(0.0, self._last + SECONDS_PER_REQUEST - time.monotonic()))  # in the provider's thread
         self._last = time.monotonic()
         self.requests += 1
-        return self._real.models.generate_content(**kwargs)
+        try:
+            response = self._real.models.generate_content(**kwargs)
+            self.thought += getattr(response.usage_metadata, "thoughts_token_count", None) or 0
+            return response
+        finally:
+            self.waited_s += time.monotonic() - self._last
 
 
 class NoWeb:
@@ -105,7 +139,7 @@ class Check:
         config = model._config
         self.now = datetime.now().astimezone().replace(hour=11, minute=0)
         self.calls: list[str] = []
-        self.history = ChatHistory(folder / "history")
+        self.history = ChatHistory(folder / "history", clock=lambda: self.now)
         memory = MemoryStore(config, embedder=_vector, embedding_dim=4, base_dir=folder)
         memory.summary_path.write_text(SUMMARY, encoding="utf-8")
         for fact in FACTS:
@@ -130,6 +164,15 @@ class Check:
         for role, text in past:
             self.history.append(self.chat, role, text)
         select(folder / "memory", personality)  # as if it was switched on just now
+
+    def talked_before(self, talks: Sequence[tuple[timedelta, Sequence[tuple[str, ...]]]]) -> None:
+        today = self.now
+        for before, messages in talks:
+            self.now = today + before
+            for role, text, *picture in messages:
+                self.now += timedelta(minutes=1)
+                self.history.append(self.chat, role, text, image=bool(picture))
+        self.now = today
 
     async def say(self, text: str) -> BrainResult:
         self.now += timedelta(minutes=2)
@@ -181,7 +224,7 @@ async def run(parts: Sequence[str], log_path: Path, most: int, personality: str 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         for part in parts:
             print(f"\n== {part}")
-            check = Check(model, Path(temp) / part, () if part == "tools" else PAST, personality)
+            check = Check(model, Path(temp) / part, () if part in ("tools", "thread") else PAST, personality)
             replies: list[str] = []
             if part == "tools":
                 right = 0
@@ -204,13 +247,28 @@ async def run(parts: Sequence[str], log_path: Path, most: int, personality: str 
                     if answer:
                         check.history.append(check.chat, "user", answer)
                     print(f"[{seed}] {result.reply}")
+            elif part == "thread":
+                check.talked_before(THREAD)
+                right = 0
+                for text, wanted in THREAD_ASKED:
+                    before, thought = client.waited_s, client.thought
+                    result = await check.say(text)
+                    good = re.search(wanted, result.reply, re.IGNORECASE | re.DOTALL) is not None
+                    right += good
+                    replies.append(result.reply)
+                    print(f"{'ok   ' if good else 'WRONG'} {client.waited_s - before:4.1f} s, {client.thought - thought:4} thought  > {text} {check.calls or ''}\n      {result.reply}")
+                    if result.new_memory:
+                        print(f"      saved: {result.new_memory}")
+                print(f"-- right: {right} of {len(replies)}, {client.waited_s / client.requests:.1f} s a request so far")
             else:
                 for text in CHAT if part == "chat" else ABOUT_HER:
+                    before = client.waited_s
                     result = await check.say(text)
                     replies.append(result.reply)
-                    print(f"> {text}\n  {result.reply}   ({_delta(result)}) {check.calls or ''}")
+                    took = client.waited_s - before
+                    print(f"> {text}\n  {result.reply}   ({_delta(result)}, {took:.1f} s) {check.calls or ''}")
             print("-- mood", check.brain.mood_path.read_text(encoding="utf-8")[:36])
-            print("--", count(replies, () if part == "tools" else her_past))
+            print("--", count(replies, () if part in ("tools", "thread") else her_past))
             check.memory.close()
     print(f"\n{client.requests} requests")
 

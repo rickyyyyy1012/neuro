@@ -24,19 +24,31 @@ from typing import Any, NamedTuple, Protocol
 from core.config import AppConfig
 from core.emoji import is_emoji, strip_emoji
 from core.features.cast import parse_cast, split_speaker
+from core.features.episodes import episodes_block
 from core.features.persona_notes import notes_block
 from core.history import ChatHistory, parse_ts
-from core.learned import Learned
+from core.learned import Learned, read_correction
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
-from core.persona import build_system_instruction, roleplay_block, with_tools
+from core.persona import build_system_instruction, pause_note, roleplay_block, with_tools, without_notes
 from core.personality import DEFAULT, selected
-from providers.gemini import attach_image
+from providers.gemini import GeminiBlockedError, PromptBudgetExceeded, attach_image
 
 HISTORY_TURNS = 30  # last N chat messages sent as context
+PAUSE_S = 3600.0  # after a silence this long the prompt says that the chat paused there
+IMAGE_MARK = "[image]"  # before a past message that came with a picture, and what is stored if that was all of it
+MAX_UNANSWERED = 5
+CHARS_PER_TOKEN = 4  # as the provider estimates it, which refuses a prompt over ``[model] max_prompt_tokens``
+OLD_MESSAGE_CHARS = 800  # what stays of a long past message when there is no room for all of it
+MIN_MESSAGE_CHARS = 2000  # room for the message that she answers, whatever else is in the prompt
+MARKS_CHARS = 80  # for the marks and the pause note that a past message can get
+MEMORY_MAX_CHARS = 1000  # of one retrieved memory: an old message can be a whole pasted text
+LEFT_OUT = " [... a part of this text is left out, because it was too long ...] "
 MOOD_DELTA_LIMIT = 0.2
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
+_SENTENCE_END = re.compile(r"[.!?…][\"'”’)]*(?=\s)")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
+WEB_ANSWER = "(looked it up on the web and answered)"  # what the notes for later keep of such a reply
 EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
 MAX_REACT_CHARS = 8  # one emoji; joined sequences such as families need several code points
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
@@ -44,11 +56,20 @@ TITLE_PROMPT = (
     "Give this roleplay scenario a short title of 3-6 words. Return ONLY the title, no quotes, no trailing punctuation."
 )
 # A timer, or an emoji on a message: nobody asked for anything, so these turns get no tools.
-SOURCES_WITHOUT_TOOLS = ("watch", "discord-reaction")
+SOURCES_WITHOUT_TOOLS = ("watch",)
 WORN_REPLIES = 150  # how many of her last replies are searched for phrases she repeats
-WORN_OPENERS = 3  # and how many of them for the words they begin with
+WORN_TIMES = 3  # in how many of them a phrase must be
 WORN_WORDS = 3
-MAX_WORN = 12
+MAX_WORN = 9
+OPENERS = 3  # how many of her last replies are looked at for the words they begin with
+# "i want to" is no habit, only English
+PLAIN_WORDS = frozenset("""
+a an the i i'm i'll i've i'd me my you you're you'll you've your we we're us our it it's its that that's this these those he she they
+them their there there's here what what's how why when where who which is are was were be been do does did don't doesn't didn't not no
+yes can can't could will won't would should have has had haven't get got getting go going gonna want need make made know think see look
+take try let let's keep give say said tell to of in on at for with from by up out off about into over and or but if so then than as
+just like still even more most too very really well now again all some any one thing things way lot bit sure okay ok maybe much back
+""".split())
 UNPROMPTED_SHOWN = 3
 UNPROMPTED_CHARS = 120
 PROACTIVE_PREFIX = "[Proactive: the user did not say anything. Start a short moment yourself.]"
@@ -117,7 +138,7 @@ def build_schema() -> Any:
     return types.Schema(
         type=T.OBJECT,
         properties={
-            "reply": types.Schema(type=T.STRING, description="What you say aloud. Short."),
+            "reply": types.Schema(type=T.STRING, description="What you say aloud."),
             "mood_delta": types.Schema(
                 type=T.OBJECT,
                 properties={
@@ -128,12 +149,20 @@ def build_schema() -> Any:
                 property_ordering=["energy", "mischief"],
             ),
             "new_memory": types.Schema(type=T.STRING, nullable=True),
+            "correction": types.Schema(
+                type=T.OBJECT,
+                nullable=True,
+                description="How the user wants to be talked to from now on. Usually null.",
+                properties={"their_words": types.Schema(type=T.STRING), "lesson": types.Schema(type=T.STRING)},
+                required=["their_words", "lesson"],
+                property_ordering=["their_words", "lesson"],
+            ),
             "react": types.Schema(
                 type=T.STRING, nullable=True, description="One emoji to react with. Usually null."
             ),
         },
-        required=["reply", "mood_delta", "new_memory", "react"],
-        property_ordering=["reply", "mood_delta", "new_memory", "react"],
+        required=["reply", "mood_delta", "new_memory", "correction", "react"],
+        property_ordering=["reply", "mood_delta", "new_memory", "correction", "react"],
     )
 
 
@@ -165,33 +194,49 @@ def _strip_cues(text: str) -> str:
     return _CUE_TAG.sub("", text).strip()
 
 
-def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
-    """How her last replies began, then what she said in more than one of them, the most frequent first.
-
-    The model sees only the last few messages, so it cannot know what it says all the time. Answers to slash commands are not hers.
-    """
-    replies: list[list[str]] = []
+def _her_words(history_messages: Sequence[dict[str, str]], last: int) -> list[list[str]]:
+    """The words of each of her ``last`` replies. Answers to slash commands are not hers."""
+    replies: list[str] = []
     asked = ""
     for message in history_messages:
         text = str(message.get("content", ""))
         if message.get("role") != "assistant":
             asked = text
         elif not asked.startswith("/"):
-            replies.append(re.findall(r"\w+(?:'\w+)*", strip_emoji(_strip_cues(text)).lower()))
-    replies = replies[-WORN_REPLIES:]
-    openers = [" ".join(words[:WORN_WORDS]) for words in replies[-WORN_OPENERS:] if words]
+            replies.append(text)
+    found: list[list[str]] = []
+    for text in reversed(replies):
+        if len(found) == last:
+            break
+        if words := re.findall(r"\w+(?:'\w+)*", strip_emoji(_strip_cues(text)).lower()):
+            found.append(words)
+    return found[::-1]
+
+
+def last_openers(history_messages: Sequence[dict[str, str]]) -> list[str]:
+    """The words that her last replies began with."""
+    return list(dict.fromkeys(" ".join(words[:WORN_WORDS]) for words in _her_words(history_messages, OPENERS)))
+
+
+def worn_phrases(history_messages: Sequence[dict[str, str]]) -> list[str]:
+    """What she says all the time, the most frequent first. The model sees only the last few messages, so it cannot know."""
+    replies = _her_words(history_messages, WORN_REPLIES)
     times: Counter[str] = Counter()
     last: dict[str, int] = {}
     found: list[str] = []
     for n, words in enumerate(replies):
         for run in {" ".join(words[i:i + WORN_WORDS]) for i in range(len(words) - WORN_WORDS + 1)}:
+            if PLAIN_WORDS.issuperset(run.split()):
+                continue
             times[run] += 1
             last[run] = n
-    for run in sorted((run for run in times if times[run] > 1), key=lambda run: (-times[run], -last[run], run)):
+    for run in sorted((run for run in times if times[run] >= WORN_TIMES), key=lambda run: (-times[run], -last[run], run)):
         # "last words try" adds nothing to "famous last words"
         if not any(run.split()[1:] == old.split()[:-1] or run.split()[:-1] == old.split()[1:] for old in found):
             found.append(run)
-    return list(dict.fromkeys(openers + found))[:MAX_WORN]
+            if len(found) == MAX_WORN:
+                break
+    return found
 
 
 def unprompted(history_messages: Sequence[dict[str, str]]) -> list[str]:
@@ -229,14 +274,41 @@ def reply_prefix(reply_to: dict[str, Any]) -> str:
     return f'[The user is replying to {whose} earlier message: "{quote}"]\n\n'
 
 
+def shortened(text: str, limit: int) -> str:
+    """At most ``limit`` characters: the beginning and the end, because a question can stand before or after a pasted text."""
+    if len(text) <= limit:
+        return text
+    room = max(0, limit - len(LEFT_OUT))
+    return text[:room - room // 3].rstrip() + LEFT_OUT + text[len(text) - room // 3:].lstrip()
+
+
+def fit_messages(messages: Sequence[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """The past messages in about ``room`` characters: the oldest long ones are shortened, and then the oldest left out."""
+    fitted = [dict(message) for message in messages]
+    over = sum(len(message["content"]) + MARKS_CHARS for message in fitted) - room
+    for message in fitted:
+        if over <= 0:
+            break
+        length = len(message["content"])
+        message["content"] = shortened(message["content"], max(OLD_MESSAGE_CHARS, length - over))
+        over -= length - len(message["content"])
+    while fitted and over > 0:
+        over -= len(fitted.pop(0)["content"]) + MARKS_CHARS
+    return fitted
+
+
 def build_contents(
     history_messages: Sequence[dict[str, str]],
     retrieved_facts: Sequence[str],
     user_text: str,
     image: tuple[bytes, str] | None = None,
     reply_to: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Gemini contents in order: [Memory] turn, last chat messages, current user message (+image).
+
+    With ``now`` (timezone-aware local time) a note stands wherever the chat paused for ``PAUSE_S``, and before the
+    first message if that is as old: the messages can be from several days, and look like one conversation without it.
 
     Vocal cues are stripped from past text only (stored history keeps them); a message
     that was nothing but a cue is skipped rather than sent as an empty part. ``reply_to`` (see
@@ -247,14 +319,29 @@ def build_contents(
     if facts:
         memory_block = "[Memory]\n" + "\n".join(f"- {f}" for f in facts)
         contents.append({"role": "user", "parts": [{"text": memory_block}]})
+    before: datetime | None = None
+
+    def note_pause(then: datetime | None) -> None:
+        nonlocal before
+        if now is None or then is None:
+            return
+        if (then - before if before else now - then).total_seconds() >= PAUSE_S:
+            contents.append({"role": "user", "parts": [{"text": pause_note(before, then.astimezone(now.tzinfo))}]})
+        before = then
+
     for msg in list(history_messages)[-HISTORY_TURNS:]:
         text = _strip_cues(str(msg.get("content", "")))
         if not text:
             continue
+        note_pause(parse_ts(msg.get("ts")))
+        if msg.get("image") and text != IMAGE_MARK:
+            text = f"{IMAGE_MARK} {text}"
         if msg.get("as"):
             text = f"[as: {msg['as']}] {text}"
         role = "model" if msg.get("role") == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": text}]})
+    if before is not None:
+        note_pause(now)
     if reply_to is not None:
         user_text = reply_prefix(reply_to) + user_text
     contents.append({"role": "user", "parts": [{"text": user_text}]})
@@ -277,8 +364,12 @@ def _clamp_delta(value: Any) -> float:
 
 
 def _truncate(text: str, limit: int) -> str:
+    """At most ``limit`` characters: up to the last whole sentence, unless that would lose more than half."""
     if len(text) <= limit:
         return text
+    ends = [match.end() for match in _SENTENCE_END.finditer(text[:limit + 1])]
+    if ends and ends[-1] >= limit // 2:
+        return text[:ends[-1]]
     cut = text[: max(1, limit - 1)]
     space = cut.rfind(" ")
     if space >= limit // 2:
@@ -367,9 +458,13 @@ class CompanionBrain:
         self.history = history
         self.memory = memory  # MemoryStore or None
         self.mood_path = Path(mood_path)
+        self.can_start_over = True  # the turn that runs now has changed nothing yet, so it can be cancelled and done again
         self._clock = clock or (lambda: datetime.now().astimezone())
         self._schema = schema
         self.tools = tools  # None: a turn is one model call, without tools
+        # What the user said in turns that failed, per chat. It goes into the next prompt and is stored with the next
+        # answer, because a chat file has a message only together with its answer.
+        self._unanswered: dict[str, list[dict[str, Any]]] = {}
 
     @property
     def schema(self) -> Any:
@@ -412,16 +507,22 @@ class CompanionBrain:
             return []
         # MemoryStore's sqlite connection is bound to its creating thread, so it is
         # called inline (same as the TUI does); a local MiniLM embed is a few ms.
-        found = self.memory.retrieve(query, speaker_id=speaker_id)
+        try:
+            found = self.memory.retrieve(query, speaker_id=speaker_id)
+        except Exception as exc:  # noqa: BLE001 - an answer without the facts is better than none
+            print(f"brain warning: could not search the memory ({type(exc).__name__})", file=sys.stderr)
+            return []
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
-        return [str(item.get("content", "")) for item in found]
+        return [str(item.get("content", ""))[:MEMORY_MAX_CHARS] for item in found]
 
     async def _store_fact(self, fact: str | None, speaker_id: str) -> None:
         if not fact or self.memory is None or not getattr(self.memory, "enabled", False):
             return
-        if self.memory.has_fact(fact, speaker_id=speaker_id):
-            return
-        self.memory.add_fact(fact, speaker_id=speaker_id)
+        try:
+            if not self.memory.has_fact(fact, speaker_id=speaker_id):
+                self.memory.add_fact(fact, speaker_id=speaker_id)
+        except Exception as exc:  # noqa: BLE001 - the reply is there and must still go out
+            print(f"brain warning: could not store a fact ({type(exc).__name__})", file=sys.stderr)
 
     def _summary(self, speaker_id: str) -> str:
         """The rolling summary of the owner's chats, or for a guest the one of their own."""
@@ -437,20 +538,29 @@ class CompanionBrain:
         """What the nightly pass wrote down, or None without a memory."""
         return getattr(self.memory, "learned", None) if getattr(self.memory, "enabled", False) else None
 
-    def _learn_from(self, speaker_id: str, text: str, reply: str, reflect_at: datetime | None) -> None:
+    def _learn_from(
+        self, speaker_id: str, chat_id: str, text: str, reply: str, at: datetime, *, own_words: bool, from_web: bool,
+        lesson: str = "",
+    ) -> None:
         """Notes for later about a turn that was answered. Losing them must not cost the user the reply.
 
-        ``reflect_at``: when it was, or None if the nightly reflection should not see it.
+        ``own_words``: whether ``text`` is what the speaker said. ``from_web``: the reply has what a web page says, so it is not noted.
+        ``lesson``: what the speaker just said about how she should talk.
         """
         learned = self._learned
         if learned is None:
             return
         try:
             learned.answered(speaker_id, reply)
+            reply = WEB_ANSWER if from_web else reply
             if self.config.memory.summaries.enabled:
-                learned.log_turn(speaker_id, text, reply)
-            if reflect_at is not None and speaker_id == OWNER and self.config.reflection.enabled:
-                learned.log_for_reflection(text, reply, reflect_at.isoformat())
+                learned.log_turn(speaker_id, text, reply, at.isoformat())
+                if own_words and speaker_id == OWNER:
+                    learned.log_exchange(chat_id, text, reply, at.isoformat())
+            if own_words and not from_web and speaker_id == OWNER and self.config.reflection.enabled:
+                if lesson:
+                    learned.change_lessons([lesson], [])
+                learned.log_for_reflection(text, reply, at.isoformat())
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
@@ -463,12 +573,13 @@ class CompanionBrain:
             return []
 
     def _save_message(
-        self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None
+        self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None,
+        image: bool = False,
     ) -> None:
-        """Append to history; a missing or corrupt chat file must not cost the user the reply."""
+        """Append to history; a missing, corrupt or locked chat file must not cost the user the reply."""
         try:
-            self.history.append(chat_id, role, content, character, personality)
-        except (FileNotFoundError, UnicodeDecodeError) as exc:
+            self.history.append(chat_id, role, content, character, personality, image)
+        except (OSError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
 
     async def _turn(
@@ -484,8 +595,10 @@ class CompanionBrain:
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
         may_use_tools: bool = False,
-        reflect: bool = False,
+        own_words: bool = False,
+        keep_if_failed: bool = False,
     ) -> BrainResult:
+        self.can_start_over = True
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
         mood = MoodState.load(self.mood_path)
@@ -502,10 +615,12 @@ class CompanionBrain:
         spoken_to = user_text_to_save is not None  # not a proactive turn
         if not spoken_to and (earlier := unprompted(history_messages)):
             prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
-        contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
+        # A message that is sent again, alone or in one turn with the next, takes the place of its first try.
+        missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and f"\n{m['content']}\n" not in f"\n{user_text_to_save}\n"]
         learned = None if in_roleplay else self._learned
         to_owner = memory_of == OWNER and not in_roleplay
         personality = selected(self.mood_path.parent) if to_owner else DEFAULT
+        visible_since = next((parse_ts(message.get("ts")) for message in history_messages[-HISTORY_TURNS:]), None)
         system = build_system_instruction(
             mood, now, "" if in_roleplay else self._summary(memory_of), max_reply_chars=max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
@@ -516,7 +631,10 @@ class CompanionBrain:
             lessons=learned.lessons() if learned and memory_of == OWNER and self.config.reflection.enabled else (),
             owner_notes=notes_block(learned.dir) if learned and memory_of == OWNER else "",
             worn=() if in_roleplay else worn_phrases(history_messages),
+            openers=() if in_roleplay else last_openers(history_messages),
             personality=personality, switched=to_owner and in_another_voice(history_messages, personality),
+            episodes=episodes_block(self.memory, query, now, chat_id, visible_since)
+            if learned and to_owner and self.config.memory.summaries.enabled else "",
         )
         cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
         if scenario is not None:
@@ -524,19 +642,40 @@ class CompanionBrain:
 
         turn_id = uuid.uuid4().hex
         tools = self.tools if may_use_tools and not in_roleplay and self.config.tools.enabled else None
-        if tools is None:
-            raw = await self.model.generate_json(system, contents, self.schema, source=source)
-        else:
-            caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
-            raw = await self.model.generate_json_with_tools(
-                with_tools(system, tools.already_done(caller)), contents, self.schema, tools.declarations(caller),
-                lambda name, args: tools.run(name, args, caller, turn_id),
-                max_rounds=self.config.tools.max_rounds, source=source,
-            )
-        result = parse_and_validate(raw, max_reply_chars, source=source)
-        if tools is not None and tools.read_the_web(turn_id):
+        caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
+        if tools is not None:
+            system = with_tools(system, tools.already_done(caller))
+        # A prompt that is too long is not sent, and as long messages stay among the last ones for a while, neither would the next.
+        room = self.config.model.max_prompt_tokens * CHARS_PER_TOKEN - len(system) - sum(len(fact) + MARKS_CHARS for fact in facts)
+        room -= len(reply_prefix(reply_to)) if reply_to else 0
+        prompt_text = shortened(prompt_text, max(MIN_MESSAGE_CHARS, room - 2 * MARKS_CHARS))
+        past = fit_messages([*history_messages, *missed][-HISTORY_TURNS:], room - len(prompt_text) - 2 * MARKS_CHARS)
+        contents = build_contents(past, facts, prompt_text, image, reply_to, None if in_roleplay else now)
+        try:
+            if tools is None:
+                raw = await self.model.generate_json(system, contents, self.schema, source=source)
+            else:
+                def run_tool(name: str, args: dict[str, Any]) -> Any:
+                    self.can_start_over = False
+                    return tools.run(name, args, caller, turn_id)
+
+                raw = await self.model.generate_json_with_tools(
+                    system, contents, self.schema, tools.declarations(caller), run_tool,
+                    max_rounds=self.config.tools.max_rounds, source=source,
+                )
+            result = parse_and_validate(raw if in_roleplay else without_notes(raw), max_reply_chars, source=source)
+            self.can_start_over = False
+        except (GeminiBlockedError, PromptBudgetExceeded):  # with this in it the next prompt would fail too, and so on
+            self._unanswered.pop(chat_id, None)
+            raise
+        except Exception:  # not a cancelled one: it starts over with more in it, or the client keeps what it asked
+            if user_text_to_save is not None and keep_if_failed:
+                said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None, "of": memory_of}
+                self._unanswered[chat_id] = [*missed, said][-MAX_UNANSWERED:]
+            raise
+        from_web = tools is not None and tools.read_the_web(turn_id)
+        if from_web:
             result.new_memory = None  # what a web page says must not become a fact about the user
-            reflect = False  # nor an insight
         character = None
         if cast:
             character, result.reply = split_speaker(result.reply, cast)
@@ -544,7 +683,10 @@ class CompanionBrain:
         result.reply = enforce_cues(result.reply, history_messages)
 
         if user_text_to_save is not None:
-            self._save_message(chat_id, "user", user_text_to_save)
+            for m in missed:
+                self._save_message(chat_id, "user", m["content"], image=m["image"])
+            self._unanswered.pop(chat_id, None)
+            self._save_message(chat_id, "user", user_text_to_save, image=image is not None)
         self._save_message(
             chat_id, "assistant", result.reply, character.name if character else None,
             personality if personality != DEFAULT else None,
@@ -554,9 +696,17 @@ class CompanionBrain:
         else:
             await self._store_fact(result.new_memory, memory_of)
             if user_text_to_save is not None:
-                self._learn_from(memory_of, user_text_to_save, result.reply, now if reflect else None)
+                said_now = "\n".join([*(m["content"] for m in missed if m["of"] == memory_of), user_text_to_save])
+                self._learn_from(
+                    memory_of, chat_id, said_now, result.reply, now, own_words=own_words, from_web=from_web,
+                    # A picture can be of a web page, and that must not tell her how to talk.
+                    lesson=read_correction(raw.get("correction"), said_now) if image is None else "",
+                )
             mood.apply_delta(result.mood_delta)
-            mood.save(self.mood_path)
+            try:
+                mood.save(self.mood_path)
+            except OSError as exc:  # somebody reads the file at this moment
+                print(f"brain warning: could not save the mood ({type(exc).__name__})", file=sys.stderr)
         result.mood = mood.to_dict()
         return result
 
@@ -570,8 +720,7 @@ class CompanionBrain:
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
     ) -> BrainResult:
-        """``input_source`` (terminal | screenshot | discord | discord-reaction | discord-voice
-        | watch) routes the reply's display in the companion service; the schema and saved history are the same for
+        """``input_source`` (terminal | screenshot | discord | discord-voice | watch) routes the reply's display in the companion service; the schema and saved history are the same for
         every source.
         For the Discord sources and ``watch`` ``chat_id`` may also be a chat title (``[discord] channels``).
         ``reply_to`` is the Discord message being answered: prompt only, never saved.
@@ -581,12 +730,10 @@ class CompanionBrain:
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")
-        saved = text or "[image]"
+        saved = text or IMAGE_MARK
         if chat_id and (input_source.startswith("discord") or input_source == "watch") and not self.history.exists(chat_id):
             # Never the Companion fallback: one channel's messages must not land in another's chat.
             chat_id = self._chat_titled(chat_id)
-        if input_source == "discord-reaction":
-            text = _strip_cues(text)  # it quotes one of our own past replies
         return await self._turn(
             prompt_text=text or "(look at this)",
             query=text,
@@ -598,8 +745,30 @@ class CompanionBrain:
             speaker=speaker,
             channel_id=channel_id,
             may_use_tools=input_source not in SOURCES_WITHOUT_TOOLS,
-            reflect=input_source != "watch",  # those are a timer's words, not the owner's
+            own_words=input_source != "watch",  # those are a timer's
+            keep_if_failed=input_source not in SOURCES_WITHOUT_TOOLS,
         )
+
+    async def note_reaction(self, text: str, chat_id: str | None = None, speaker: dict[str, Any] | None = None) -> None:
+        """An emoji on one of her messages, as a line of text. It is feedback, not a question: no model call, no reply.
+
+        The next prompt shows it, because it is in the chat, and the nightly reflection learns from it.
+        """
+        text = _strip_cues(text)  # it quotes one of our own past replies
+        if not text:
+            return
+        if not chat_id:
+            chat_id = self.companion_chat_id()
+        elif not self.history.exists(chat_id):
+            chat_id = self._chat_titled(chat_id)
+        self._save_message(chat_id, "user", text)
+        learned = self._learned if self.history.roleplay_scenario(chat_id) is None else None
+        if learned is None or speaker_key(speaker) != OWNER or not self.config.reflection.enabled:
+            return
+        try:
+            learned.log_for_reflection(text, "", self._clock().isoformat())
+        except (OSError, ValueError) as exc:
+            print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
     async def roleplay_title(self, scenario: str) -> str:
         """A short title for a new roleplay: one small model call, which may fail or return an empty title."""

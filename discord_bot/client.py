@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
+from itertools import count
 import logging
+import time
 from typing import Any
 
 import discord
@@ -14,14 +18,32 @@ from discord_bot.bridge import Bridge
 from discord_bot.command_log import REPLY_KEY, CommandLog
 from discord_bot.commands import add_commands
 from discord_bot.config import DiscordConfig
-from discord_bot.messages import MESSAGE_LIMIT, SERVICE_DOWN
+from discord_bot.messages import MESSAGE_LIMIT, NETWORK_ERRORS, SERVICE_DOWN
 from discord_bot.rp import ThreadRegistry
-from discord_bot.service_client import ServiceClient, ServiceUnavailable
+from discord_bot.service_client import ServiceClient, ServiceUnavailable, backoff_delay
 
 log = logging.getLogger("discord_bot")
 
 CACHED_MESSAGES = 50  # discord.py keeps 1000 by default; what is not cached is fetched when needed
 VOICE_SETTLE_S = 1.0  # discord.py updates its voice connection shortly after the gateway event
+GUILD_READY_S = 0.5  # discord.py waits this long after the last server before it is ready; its default is 2 s
+DISCORD_HOST = ("discord.com", 443)
+OFFLINE_S = 60.0  # how long discord.py may try by itself after an outage; it then waits up to 17 minutes between attempts
+NETWORK_CHECK_S = 10.0
+MISSED_MESSAGES = 20  # how far back in a channel the bot looks for what it missed
+MISSED_FOR = timedelta(hours=24)  # an older message is not answered any more
+SEEN_MESSAGES = 200
+
+
+async def network_up() -> bool:
+    """Whether Discord can be reached at all."""
+    try:
+        async with asyncio.timeout(NETWORK_CHECK_S):
+            _, writer = await asyncio.open_connection(*DISCORD_HOST)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
 
 
 class NeuroBot(discord.Client):
@@ -30,7 +52,8 @@ class NeuroBot(discord.Client):
         intents.message_content = True
         # The model's text must never ping anyone.
         super().__init__(
-            intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_messages=CACHED_MESSAGES
+            intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_messages=CACHED_MESSAGES,
+            guild_ready_timeout=GUILD_READY_S,
         )
         self.config = config
         self.service = service
@@ -39,6 +62,8 @@ class NeuroBot(discord.Client):
         self.command_log = CommandLog(config, service, self.bridge.roleplays)
         self.exit_code = 0
         self._started = False
+        self._offline_since: float | None = None  # None: connected to Discord
+        self._seen: deque[int] = deque(maxlen=SEEN_MESSAGES)  # ids of the messages that were dealt with
         self._service_task: asyncio.Task[None] | None = None
         self._sync_task: asyncio.Task[None] | None = None
         self._loops: list[Callable[[], Awaitable[None]]] = []  # of the features
@@ -104,6 +129,58 @@ class NeuroBot(discord.Client):
             log.warning("could not say that a command failed (%s)", type(exc).__name__)
         await self.command_log.failed(interaction, interaction.command, name)
 
+    async def login(self, token: str) -> None:
+        """As discord.py's, but it waits for the network, which may come up later than the bot when the PC has just started."""
+        attempt = 0
+        while True:
+            try:
+                if await network_up():
+                    return await super().login(token)
+                problem = "no network"
+            except NETWORK_ERRORS as exc:
+                problem = type(exc).__name__
+            if attempt == 0:
+                log.warning("cannot log in to Discord yet (%s), trying until it works", problem)
+            await asyncio.sleep(backoff_delay(attempt))
+            attempt += 1
+
+    async def connect(self, *, reconnect: bool = True) -> None:
+        """As discord.py's, which reconnects by itself, but once the network is back after a long outage it does not wait."""
+        while True:
+            self._offline_since = time.monotonic()
+            connection = asyncio.create_task(super().connect(reconnect=reconnect))
+            waiting = asyncio.create_task(self._network_back())
+            try:
+                await asyncio.wait((connection, waiting), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in (connection, waiting):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.wait((connection, waiting))
+            # discord.py stumbles over its own missing connection if the very first attempt fails.
+            first_failed = self.ws is None and not connection.cancelled() and isinstance(connection.exception(), AttributeError)
+            if not connection.cancelled() and not first_failed:
+                return connection.result()
+            log.info("the network is back, connecting to Discord again")
+
+    async def _network_back(self) -> None:
+        """Returns once discord.py has been offline for ``OFFLINE_S`` although Discord can be reached."""
+        while True:
+            await asyncio.sleep(NETWORK_CHECK_S)
+            since = self._offline_since
+            if since is not None and time.monotonic() - since > OFFLINE_S and await network_up():
+                return
+
+    async def on_connect(self) -> None:
+        self._offline_since = None
+
+    async def on_resumed(self) -> None:  # Discord then sends what was missed by itself
+        self._offline_since = None
+
+    async def on_disconnect(self) -> None:
+        if self._offline_since is None:
+            self._offline_since = time.monotonic()
+
     async def setup_hook(self) -> None:
         # In the background: Discord allows this only about twice a minute, and discord.py waits that out,
         # so a bot that is closed and opened again soon after would take a minute to come online.
@@ -124,28 +201,67 @@ class NeuroBot(discord.Client):
         await self.close()
 
     async def on_ready(self) -> None:
-        if self._started:
-            return  # discord.py fires this again after a gateway reconnect
+        if self._started:  # discord.py fires this again after a gateway reconnect
+            if self.bridge.channel is not None:
+                await self._catch_up()  # in a new session Discord does not send what was missed
+            return
         self._started = True
         try:
-            channel = await self.fetch_channel(self.config.chat_channel_id)
+            channel = await self._open_channel(self.config.chat_channel_id)
         except discord.DiscordException as exc:
             await self._fail(f"cannot open chat_channel_id ({type(exc).__name__}): check the id and my permissions")
             return
         try:
             await self.service.connect()
+            connected = True
         except ServiceUnavailable:
-            await self._fail("companion service not reachable: start `python -m core.companion_service` first")
-            return
+            log.warning("companion service not reachable: start `python -m core.companion_service`. Waiting for it")
+            connected = False
         self.bridge.channels = await self._other_channels()
         self.bridge.channel = channel
         self.bridge.bot_user_id = self.user.id if self.user else None
+        if connected:
+            await self._catch_up()
         self._service_task = asyncio.create_task(
-            self.service.run(self.bridge.on_event, self.bridge.report_voice, self.bridge.stop_all_typing)
+            self.service.run(self.bridge.on_event, self._service_back, self.bridge.service_lost)
         )
         self.bridge.follow.start()
         self._loop_tasks = [asyncio.create_task(self._run_loop(run)) for run in self._loops]
         log.info("bridging the companion service and #%s, plus %d more channel(s)", channel, len(self.bridge.channels))
+
+    async def _open_channel(self, channel_id: int) -> Any:
+        """Tried until it works, unless Discord refuses."""
+        for attempt in count():
+            try:
+                return await self.fetch_channel(channel_id)
+            except NETWORK_ERRORS as exc:
+                log.warning("cannot open a channel yet (%s)", type(exc).__name__)
+                await asyncio.sleep(backoff_delay(attempt))
+
+    async def _service_back(self) -> None:
+        await self.bridge.service_back()
+        await self._catch_up()
+
+    async def _catch_up(self) -> None:
+        """Answer what the owner wrote while the bot was away: in each channel what comes after its own last message."""
+        since = datetime.now(timezone.utc) - MISSED_FOR
+        for channel in (self.bridge.channel, *self.bridge.channels.values()):
+            missed: list[Any] = []
+            try:
+                async for message in channel.history(limit=MISSED_MESSAGES):  # newest first
+                    if message.author.id == self.bridge.bot_user_id or message.created_at < since:
+                        break
+                    if message.id not in self._seen and message.author.id == self.config.owner_user_id:
+                        missed.append(message)
+                self._seen.extend(message.id for message in missed)
+                missed.reverse()
+                await self.bridge.on_missed(missed, self._feature_takes)
+            except ServiceUnavailable as exc:  # nothing was asked yet, so the next time finds them again
+                log.warning("could not see whether missed messages were answered (%s)", exc)
+                for message in missed:
+                    self._seen.remove(message.id)
+            except Exception as exc:  # noqa: BLE001 - the rest of the start must go on
+                log.warning("could not look for messages from while the bot was away (%s)", type(exc).__name__)
 
     async def _other_channels(self) -> dict[int, Any]:
         """The mapped channels besides the main one; one that cannot be opened is logged and left out."""
@@ -154,22 +270,27 @@ class NeuroBot(discord.Client):
             if channel_id == self.config.chat_channel_id:
                 continue
             try:
-                found[channel_id] = await self.fetch_channel(channel_id)
+                found[channel_id] = await self._open_channel(channel_id)
             except discord.DiscordException as exc:
                 log.error("cannot open channel %s from [discord] channels (%s): check the id and my permissions",
                           channel_id, type(exc).__name__)
         return found
 
     async def on_message(self, message: discord.Message) -> None:
-        if self.bridge.channel is None:
-            return
+        if self.bridge.channel is None or message.id in self._seen:
+            return  # before the start is complete: ``_catch_up`` finds it
+        self._seen.append(message.id)
+        if not await self._feature_takes(message):
+            await self.bridge.on_message(message)
+
+    async def _feature_takes(self, message: Any) -> bool:
         for listener in self._message_listeners:
             try:
                 if await listener(message):
-                    return
+                    return True
             except Exception as exc:  # noqa: BLE001 - a feature must not cost the user the answer
                 log.error("a message listener failed (%s)", type(exc).__name__)
-        await self.bridge.on_message(message)
+        return False
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         if self.bridge.channel is not None:
@@ -207,5 +328,6 @@ class NeuroBot(discord.Client):
         if self.bridge.voice.voice_client is not None:
             await self.bridge.leave_voice()  # before the socket closes
         await self.service.close()
+        self.bridge.stop_waiting()
         self.bridge.stop_all_typing()
         await super().close()

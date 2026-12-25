@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -125,9 +128,50 @@ async def test_a_server_error_in_a_later_round_does_not_run_the_tool_again(tmp_p
     assert raw == REPLY and len(ran) == 1
 
 
+async def test_two_models_that_both_want_a_tool_run_it_once(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr("providers.gemini.HEDGE_AFTER_S", 0.05)
+
+    class Slow(Client):
+        def generate_content(self, **request: Any) -> Any:
+            response = super().generate_content(**request)
+            time.sleep(0.2 if len(self.requests) == 1 else 0)
+            return response
+
+    raw, ran = await _run(tmp_path, client := Slow(calls("roll"), calls("roll", signature=b"other"), answer()))
+    assert raw == REPLY and len(ran) == 1 and [r.model for r in client.requests] == ["m", "f", "m"]
+    assert client.requests[2].contents[1]["parts"][0]["thought_signature"] == b"other"  # of the answer that was used
+
+
+async def test_all_rounds_together_have_a_time_limit(tmp_path: Path, monkeypatch: Any) -> None:
+    """The service gives up on a turn after a while: then the provider must be done already."""
+    monkeypatch.setattr("providers.gemini.TURN_TIMEOUT_S", 0.3)
+
+    class Slow(Client):
+        def generate_content(self, **request: Any) -> Any:
+            time.sleep(0.2)
+            return super().generate_content(**request)
+
+    with pytest.raises(GeminiError, match="in time"):
+        await _run(tmp_path, client := Slow(*[calls("roll")] * 4), max_rounds=3)
+    assert len(client.requests) <= 2
+
+
 async def test_tool_results_count_for_the_prompt_budget(tmp_path: Path) -> None:
     with pytest.raises(PromptBudgetExceeded):
         await _run(tmp_path, Client(calls("roll")), budget=200, result={"text": "x" * 2000})
+
+
+async def test_the_oldest_messages_make_room_for_the_result_of_a_tool(tmp_path: Path) -> None:
+    async def run_tool(_name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"text": "x" * 2000}
+
+    client = Client(calls("roll"), answer())
+    provider = GeminiProvider(_config(750), client=client, log_path=tmp_path / "requests.jsonl")
+    contents = [{"role": "user", "parts": [{"text": letter * 700}]} for letter in "abc"] + [{"role": "user", "parts": [{"text": "roll"}]}]
+    raw = await provider.generate_json_with_tools("sys", contents, build_schema(), [ROLL], run_tool, max_rounds=3)
+    assert raw == REPLY and len(contents) == 4
+    texts = [item["parts"][0].get("text") for item in client.requests[1].contents[:-2]]
+    assert texts == ["c" * 700, "roll"]
 
 
 class FakeTools:
@@ -180,15 +224,52 @@ async def test_a_web_page_cannot_get_a_fact_into_the_memory(tmp_path: Path) -> N
 
 
 async def test_turns_that_get_no_tools(tmp_path: Path) -> None:
-    client = Client(*[answer()] * 5)
+    client = Client(*[answer()] * 4)
     config = _config()
     brain = _brain(tmp_path, client, FakeTools(), config)
     roleplay = brain.history.create_roleplay_chat("Space", "On a ship.")
     await brain.companion_turn("hi", chat_id=roleplay)
-    await brain.companion_turn("hi", chat_id="Friends", input_source="discord-reaction", speaker=GUEST)
     await brain.companion_turn("hi", input_source="watch")
     await brain.proactive_turn("say hi")
     config.tools.enabled = False
     await brain.companion_turn("hi")
     assert all(r.config.tools is None and TOOLS_PROMPT not in r.config.system_instruction for r in client.requests)
     assert all("tool_rounds" not in entry for entry in _log(tmp_path))
+
+
+async def test_a_turn_can_start_over_until_something_came_of_it(tmp_path: Path) -> None:
+    seen: list[bool] = []
+
+    class Watched(Client):
+        def generate_content(self, **kwargs: Any) -> Any:
+            seen.append(brain.can_start_over)
+            return super().generate_content(**kwargs)
+
+    brain = _brain(tmp_path, Watched(calls("roll"), answer(), answer()), FakeTools())
+    await brain.companion_turn("roll")
+    assert seen == [True, False] and not brain.can_start_over
+    await brain.companion_turn("hi")
+    assert seen == [True, False, True]
+
+
+async def test_a_cancelled_turn_leaves_nothing_but_its_request(tmp_path: Path) -> None:
+    asked, answered = asyncio.Event(), threading.Event()
+
+    class Slow(Client):
+        def generate_content(self, **kwargs: Any) -> Any:
+            loop.call_soon_threadsafe(asked.set)
+            answered.wait(5)
+            return super().generate_content(**kwargs)
+
+    loop = asyncio.get_running_loop()
+    brain = _brain(tmp_path, Slow(answer()), FakeTools())
+    turn = asyncio.create_task(brain.companion_turn("hi"))
+    await asyncio.wait_for(asked.wait(), 5)
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    answered.set()
+    assert turn.cancelled() and brain.history.load_messages(brain.companion_chat_id()) == []
+    async with asyncio.timeout(5):
+        while not (tmp_path / "requests.jsonl").exists():
+            await asyncio.sleep(0.01)
+    assert len(_log(tmp_path)) == 1  # Google counts it

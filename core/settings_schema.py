@@ -16,19 +16,15 @@ dataclass cannot say: the texts for the user, the allowed values, and who has to
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-import contextlib
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import reduce
 import math
-import os
 from pathlib import Path
 import re
 import tomllib
 from typing import Any, get_type_hints
 
-import tomli_w
-
-from core.config import AppConfig, _parse
+from core.config import AppConfig, _parse, write_toml
 from core.features.daily_brief import parse_time
 
 # ``ui/`` has these too. It needs Textual, which the service does not have; the tests compare them.
@@ -134,10 +130,11 @@ DETAILS: dict[str, Details] = {
         help="Answers when the first one fails or is close to its daily limit. Empty = none."),
     "model.thinking_level": Details(
         label="Thinking level", options=THINKING_LEVELS, restart=LIVE_TERMINAL,
-        help="How long the model thinks first. Thinking uses up the reply budget: raise \"Reply budget\" too, or replies fail."),
+        help="How long the model thinks first: more is better, and slower. Thinking uses up the reply budget. Raise \"Reply budget\" too, "
+             "or replies need two tries, or fail."),
     "model.max_prompt_tokens": Details(
         label="Longest prompt", min=1, max=1_000_000, restart=LIVE_TERMINAL,
-        help="In tokens. A longer prompt is not sent, and that message gets no answer."),
+        help="In tokens. If a prompt gets longer, the oldest messages of the chat are left out of it."),
     "personality.system_prompt": Details(
         label="System prompt", kind="text", restart=TERMINAL,
         help="Only for the terminal chat without the service. How Neuro talks is set with /personality on Discord."),
@@ -149,7 +146,8 @@ DETAILS: dict[str, Details] = {
         help="Off: Neuro stores nothing new and does not look anything up. What she knows is kept."),
     "memory.recent_buffer_size": Details(
         label="Recent messages", min=1, max=1000, restart=LIVE_TERMINAL,
-        help="How many of the last messages in the terminal's chat are kept at hand."),
+        help="Only for the terminal chat without the service: how many of the last messages go into a prompt. "
+             "Everywhere else Neuro always sees the last 30."),
     "memory.summarize_every_n_turns": Details(
         label="Summarize every", min=0, max=10_000, restart=TERMINAL,
         help="In messages, for the terminal chat without the service. 0 = never."),
@@ -182,7 +180,7 @@ DETAILS: dict[str, Details] = {
         label="Longest reply", min=20, max=4000, restart=LIVE, help="In characters. A longer reply is cut off."),
     "companion.max_output_tokens": Details(
         label="Reply budget", min=100, max=65_536, restart=LIVE,
-        help="In tokens, thinking included. With too few, replies are cut off and fail."),
+        help="In tokens, thinking included. A reply that does not fit is asked for once more with twice as many, and then fails."),
     # The watchdog is started, or not, when the service starts, and takes the pace of its checks from this.
     "companion.orphan_timeout_s": Details(
         label="Stop after", min=0, max=DAY_S, restart=SERVICE,
@@ -268,7 +266,9 @@ DETAILS: dict[str, Details] = {
         label="Longest pause", min=0, max=7 * DAY_S, restart=LIVE,
         help="In seconds, between two things she says by herself. The pause that has begun already is not changed."),
     "idle.proactive_max_per_hour": Details(
-        label="At most per hour", min=0, max=60, restart=LIVE, help="How often she speaks up by herself. 0 = never."),
+        label="At most per hour", min=0, max=60, restart=LIVE,
+        help="How often she speaks up by herself. 0 = never, and then the pauses here do nothing. "
+             "Never twice without an answer from you."),
     "idle.screen_checkin": Details(
         label="Ask what I am doing", restart=LIVE, help="She may ask what you are working on. She does not look at the screen for it."),
     "idle.scheduler_interval_s": Details(
@@ -297,7 +297,7 @@ DETAILS: dict[str, Details] = {
     # Its routes are made when the service starts.
     "brain_ui.enabled": Details(label="Brain page", restart=SERVICE, help="Off: the picture of Neuro's memory is not available. The Python tray has to be started again too."),
     "brain_ui.actions_enabled": Details(
-        label="Allow changes", restart=LIVE, help="Pin, boost and forget memories. Off: they can only be looked at."),
+        label="Allow changes", restart=LIVE, help="Pin, boost and forget memories, here and on the Brain page. Off: they can only be looked at."),
     "brain_ui.bloom_default": Details(label="Glow", restart=LIVE, help="Whether the glow is on when the page opens."),
     "consolidation.enabled": Details(
         label="Tidy the memory", restart=LIVE, help="Once a night Neuro merges and sorts what she knows. One or two Gemini requests."),
@@ -561,7 +561,7 @@ def read_file(path: Path) -> tuple[dict[str, Any], AppConfig]:
 def write_file(path: Path, raw: dict[str, Any], changes: Mapping[str, Value]) -> AppConfig:
     """Save ``raw`` with the changes, all or nothing, and return what the service would load now.
 
-    Everything else in the file stays as it is, except for its comments: tomli-w does not write any, as with F1.
+    Everything else in the file stays as it is, its comments too.
     """
     for name, value in changes.items():
         table = raw
@@ -569,20 +569,12 @@ def write_file(path: Path, raw: dict[str, Any], changes: Mapping[str, Value]) ->
             table = table.setdefault(part, {})
         table[SETTINGS[name].key] = value
     config = _parse(raw)
-    tmp = path.with_name(path.name + ".tmp")
     try:
-        with tmp.open("wb") as f:
-            tomli_w.dump(raw, f)
-            f.flush()
-            os.fsync(f.fileno())  # else a power cut could leave an empty file, without the user's ids
-        os.replace(tmp, path)
+        write_toml(path, raw)
     except OSError as exc:
         raise ConfigFileError(
             "config_unwritable", f"{path.name} could not be written ({exc.strerror or type(exc).__name__}). Nothing was changed."
         ) from exc
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
     return config
 
 

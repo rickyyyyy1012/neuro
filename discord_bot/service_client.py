@@ -81,7 +81,7 @@ class ServiceClient:
         on_reconnect: OnConnect | None = None,
         on_disconnect: Callable[[], None] | None = None,
     ) -> None:
-        """Deliver events in order, reconnecting forever. Call ``connect()`` first."""
+        """Deliver events in order, and connect as often as needed, forever."""
         attempt = 0
         while True:
             if self.connected:
@@ -96,9 +96,10 @@ class ServiceClient:
             try:
                 await self.connect()
             except ServiceUnavailable as exc:
-                log.info("companion service not reachable (%s), retrying", exc)
+                if attempt == 1:  # said once: it can take hours
+                    log.info("companion service not reachable (%s), trying until it is", exc)
             else:
-                log.info("reconnected to the companion service")
+                log.info("connected to the companion service")
                 if on_reconnect is not None:
                     await on_reconnect()
 

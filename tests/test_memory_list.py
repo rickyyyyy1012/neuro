@@ -19,6 +19,7 @@ from core.fakes import FakeBrain, FakeTTS
 from core.features import brain_ui
 from core.features._registry import FEATURES, FeatureContext
 from core.features.memory_list import MemoryList, count_facts, setup
+from core.features.reflection import read_forgotten
 from core.memory import MemoryStore
 from tests.test_brain_ui import BASE, LEARNING, NOW, SPEAKER, act, database, rows, store  # noqa: F401 - a fixture
 from tests.test_companion_service import ts_keys
@@ -216,3 +217,57 @@ async def test_actions_enabled_is_what_the_brain_page_would_do(tmp_path: Path, s
     off.close()
     store.close()
     assert feature(tmp_path, store).read()["actions_enabled"] is False
+
+
+# ----------------------------------------------------------- conversations
+
+
+def _talk(chat: str, day: int, *points: str) -> dict[str, Any]:
+    start = NOW - timedelta(days=day)
+    return {"chat_id": chat, "start": start.isoformat(), "end": (start + timedelta(minutes=9)).isoformat(), "exchanges": 5, "points": list(points)}
+
+
+async def test_the_owner_sees_the_notes_and_can_hide_a_conversation(tmp_path: Path, store: MemoryStore) -> None:  # noqa: F811
+    talks = [_talk("a", 1, "The user got a cat.", "The user moved."), _talk("a", 9, "The user moved."), _talk("a", 3), _talk("a", 0, "New.")]
+    for talk in talks:
+        store.learned.add_episode(talk)
+    file = store.learned.episodes_path.read_bytes()
+    for point in ("The user got a cat.", "The user moved."):
+        store.add_episode_point(point, NOW.isoformat())
+    page = feature(tmp_path, store)
+
+    async def change(action: Any, number: int, **more: Any) -> tuple[int, dict[str, Any]]:
+        talk = talks[number]
+        body = {"action": action, "id": f"{talk['chat_id']} {talk['start']}"}
+        async with session.post("/memory/episodes", json=body, **more) as r:
+            return r.status, await r.json()
+
+    async def shown() -> list[list[str]]:
+        async with session.get("/memory/episodes") as r:
+            answer = await r.json()
+        assert answer["actions_enabled"] is True
+        return [talk["points"] for talk in answer["episodes"]]
+
+    async with serving(page.ctx) as session:
+        async with session.get("/memory/episodes") as r:
+            first = (await r.json())["episodes"][1]
+        assert first == {**{key: talks[0][key] for key in ("start", "end", "exchanges", "points")}, "id": f"a {talks[0]['start']}"}
+        assert await shown() == [["New."], ["The user got a cat.", "The user moved."], ["The user moved."]]
+        assert await change("forget", 1) == (200, {"ok": True})
+        assert await shown() == [["New."], ["The user got a cat."]]  # the same sentence in another conversation goes too
+        assert store.forgotten_episode_points() == {"The user moved."} and read_forgotten(store.connection) == ["The user moved."]
+        assert await change("restore", 1) == (200, {"ok": True})
+        assert len(await shown()) == 3 and store.forgotten_episode_points() == set()
+
+        assert await change("forget", 3) == (409, {"error": "not_ready"})  # not in the database yet
+        assert await change("forget", 2) == (404, {"error": "not_found"})  # there is nothing in it
+        assert await change("delete", 0) == (400, {"error": "unknown_action"})
+        assert (await change("forget", 0, params={"token": session.headers["Authorization"][7:]}))[0] == 400
+        page.ctx.config.brain_ui.actions_enabled = False
+        assert await change("forget", 0) == (403, {"error": "actions_disabled"})
+    assert store.learned.episodes_path.read_bytes() == file
+
+
+async def test_without_a_memory_there_are_no_notes_to_show(tmp_path: Path) -> None:
+    async with serving(feature(tmp_path).ctx) as session, session.get("/memory/episodes") as r:
+        assert await r.json() == {"error": "memory_off"}

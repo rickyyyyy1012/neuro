@@ -6,13 +6,15 @@
     summaries/<speaker_id>.jsonl     their messages since then, the owner's too, waiting to be summarised
     curiosity.json                   {speaker_id: [questions Neuro would like to ask]}
     reflections/                     the owner only, see core/features/reflection.py
+    episodes.jsonl                   the owner only: one line per conversation, see core/features/episodes.py
+    episodes_waiting.jsonl           the exchanges that no line of it covers yet
 
 Except for the notes, what is about one speaker is only ever shown to that speaker. All of it is used on the event loop.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 import json
 import os
 from pathlib import Path
@@ -30,10 +32,12 @@ MAX_QUESTIONS = 5  # per speaker
 QUESTION_MAX_CHARS = 200
 MAX_LESSONS = 12
 LESSON_MAX_CHARS = 160
+LESSON_STARTS = ("Do ", "Don't ", "Don\u2019t ")
 IMPRESSION = "Impression: "  # how a fact begins that Neuro concluded by herself
 TURN_MAX_CHARS = 1000  # of one message that waits to be summarised
 _SPEAKER_RE = re.compile(r"owner|[0-9]{1,20}")
 _WORD_RE = re.compile(r"\w{4,}")
+_DO_RE = re.compile(r"(?:do not|don['’]t|do)\s+")
 
 
 def valid_speaker(speaker_id: str) -> bool:
@@ -47,6 +51,32 @@ def is_asked(question: str, reply: str) -> bool:
         return False
     wanted = set(_WORD_RE.findall(question.lower()))
     return bool(wanted) and 2 * len(wanted & set(_WORD_RE.findall(reply.lower()))) >= len(wanted)
+
+
+def read_lesson(raw: Any) -> str:
+    """A lesson from the model on one line, "" if it is none. The sentence says itself which way it is meant: with a separate yes or no
+    the model mixed the two up."""
+    lesson = " ".join(raw.split()) if isinstance(raw, str) else ""
+    return lesson if lesson.startswith(LESSON_STARTS) and len(lesson) <= LESSON_MAX_CHARS else ""
+
+
+def _spoken(text: str) -> str:
+    """Only the words, with a space around each, so that they can be found in another text whatever the punctuation."""
+    words = re.findall(r"\w+", re.sub("['’]", "", text.casefold()))
+    return f" {' '.join(words)} "
+
+
+def read_correction(raw: Any, said: str) -> str:
+    """The lesson in the model's ``correction``, "" if there is none, or if the words it goes back to are not in what was ``said``."""
+    if not isinstance(raw, dict):
+        return ""
+    words = _spoken(str(raw.get("their_words") or ""))
+    return read_lesson(raw.get("lesson")) if words.strip() and words in _spoken(said) else ""
+
+
+def _about(lesson: str) -> str:
+    """What a lesson is about, whichever way it is meant."""
+    return _DO_RE.sub("", lesson.casefold(), count=1).rstrip(".")
 
 
 def _write(path: Path, text: str) -> None:
@@ -63,9 +93,26 @@ def _read(path: Path, limit: int) -> str:
         return ""
 
 
+def _json_lines(path: Path) -> list[dict[str, Any]]:
+    """The objects in a file with one per line. A damaged line stays in as ``{}``, so that the numbers of the others are right."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    found: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            raw = None
+        found.append(raw if isinstance(raw, dict) else {})
+    return found
+
+
 class Learned:
     def __init__(self, memory_dir: Path) -> None:
         self.dir = Path(memory_dir)
+        self._episodes: tuple[tuple[int, int], list[dict[str, Any]]] | None = None  # the file's time and size, and what is in it
 
     def _of(self, folder: str, speaker_id: str, suffix: str = ".md") -> Path:
         if not valid_speaker(speaker_id):
@@ -100,12 +147,12 @@ class Learned:
     def summary(self, speaker_id: str) -> str:
         return _read(self._summary_path(speaker_id), SUMMARY_MAX_CHARS) if valid_speaker(speaker_id) else ""
 
-    def log_turn(self, speaker_id: str, text: str, reply: str) -> None:
-        """Remember one exchange until it is summarised."""
+    def log_turn(self, speaker_id: str, text: str, reply: str, at: str = "") -> None:
+        """Remember one exchange until it is summarised. ``at``: when it was, in local time."""
         path = self._of("summaries", speaker_id, ".jsonl")
         path.parent.mkdir(parents=True, exist_ok=True)
         # ASCII only: ``splitlines`` also splits at characters such as U+2028, which JSON leaves as they are.
-        line = json.dumps({"user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
+        line = json.dumps({**({"ts": at} if at else {}), "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
         with path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
 
@@ -114,7 +161,7 @@ class Learned:
         return sorted(p.stem for p in (self.dir / "summaries").glob("*.jsonl") if valid_speaker(p.stem))
 
     def waiting_turns(self, speaker_id: str) -> list[dict[str, str]]:
-        """``[{"user", "neuro"}]``, oldest first. A damaged line stays in as an empty exchange, so the count is right."""
+        """``[{"user", "neuro"}]``, with "ts" if it is known, oldest first. A damaged line stays in as an empty exchange, so the count is right."""
         try:
             lines = self._of("summaries", speaker_id, ".jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -123,7 +170,7 @@ class Learned:
         for line in lines:
             try:
                 raw = json.loads(line)
-                turns.append({"user": str(raw["user"]), "neuro": str(raw["neuro"])})
+                turns.append({"user": str(raw["user"]), "neuro": str(raw["neuro"])} | ({"ts": str(raw["ts"])} if raw.get("ts") else {}))
             except (ValueError, KeyError, TypeError):
                 turns.append({"user": "", "neuro": ""})
         return turns
@@ -183,9 +230,10 @@ class Learned:
         return [line for raw in lines if (line := " ".join(raw.split()).removeprefix("- "))][-MAX_LESSONS:]
 
     def change_lessons(self, new: Sequence[str], dropped: Sequence[str]) -> None:
-        """Beyond ``MAX_LESSONS`` the oldest go."""
-        kept = [lesson for lesson in self.lessons() if lesson not in dropped]
-        kept += [lesson for lesson in new if lesson not in kept]
+        """A new one takes the place of an old one that says the same or the opposite. Beyond ``MAX_LESSONS`` the oldest go."""
+        again = {_about(lesson) for lesson in new}
+        kept = [lesson for lesson in self.lessons() if lesson not in dropped and _about(lesson) not in again]
+        kept += dict.fromkeys(new)
         _write(self.dir / "reflections" / "lessons.md", "".join(f"- {lesson}\n" for lesson in kept[-MAX_LESSONS:]))
 
     def write_reflection(self, day: str, text: str) -> None:
@@ -193,6 +241,54 @@ class Learned:
         path = self.dir / "reflections" / f"{day}.md"
         before = path.read_text(encoding="utf-8") if path.exists() else f"# {day}\n\n"
         _write(path, before + text.strip() + "\n")
+
+    # ----------------------------------------------------------- episodes
+
+    @property
+    def episodes_path(self) -> Path:
+        return self.dir / "episodes.jsonl"
+
+    @property
+    def _waiting_path(self) -> Path:
+        return self.dir / "episodes_waiting.jsonl"
+
+    def log_exchange(self, chat_id: str, text: str, reply: str, at: str) -> None:
+        """Remember one exchange with the owner until its conversation is over."""
+        line = json.dumps({"ts": at, "chat_id": chat_id, "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
+        with self._waiting_path.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def waiting_exchanges(self) -> list[dict[str, Any]]:
+        """``[{"ts", "chat_id", "user", "neuro"}]`` as they were written; ``{}`` for a damaged line."""
+        return _json_lines(self._waiting_path)
+
+    def replace_waiting(self, exchanges: Sequence[dict[str, Any]]) -> None:
+        _write(self._waiting_path, "".join(json.dumps(item) + "\n" for item in exchanges))
+
+    def drop_waiting(self, numbers: Collection[int]) -> None:
+        """Drop these exchanges, by their place in ``waiting_exchanges``. What was said since stays."""
+        self.replace_waiting([item for n, item in enumerate(self.waiting_exchanges()) if n not in numbers and item])
+
+    def episodes(self) -> list[dict[str, Any]]:
+        """Every line of the file, oldest first. Not to be changed: it is read again only when the file has changed."""
+        try:
+            stat = self.episodes_path.stat()
+        except OSError:
+            return []
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if self._episodes is None or self._episodes[0] != stamp:
+            self._episodes = (stamp, [item for item in _json_lines(self.episodes_path) if item])
+        return self._episodes[1]
+
+    def add_episode(self, episode: dict[str, Any]) -> None:
+        """Append one line, in one write. If the last one was cut off, by a power cut say, this one still gets a line of its own."""
+        with self.episodes_path.open("ab+") as f:
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                torn = f.read(1) != b"\n"
+            else:
+                torn = False
+            f.write(b"\n" * torn + json.dumps(episode).encode("ascii") + b"\n")
 
     # ------------------------------------------------------------ curiosity
 

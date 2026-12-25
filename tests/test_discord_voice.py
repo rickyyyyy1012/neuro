@@ -144,7 +144,7 @@ def _bridge(**config: Any) -> tuple[Bridge, FakeService]:
     return bridge, service
 
 
-async def _send(_text: str) -> None:
+async def _send(_text: str, **_kw: Any) -> None:
     return None
 
 

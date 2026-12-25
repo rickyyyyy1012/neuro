@@ -187,8 +187,11 @@ hand. To undo, delete the shortcuts from the folder that `shell:startup` opens.
 - Discord's **Reply** feature works: the companion is told which message you answered (up to 300
   characters of it), and the terminal shows `[discord] (replying to Neuro: "...") Alice: text`. The quote is
   not saved in the chat history.
-- **Your reactions:** an emoji you put on one of Neuro's messages in the channel is a chat turn (and one
-  Gemini request). The answer is text only, never spoken. It is attributed to whoever reacted.
+- **Your reactions:** an emoji you put on one of Neuro's messages is feedback. She does not answer it and it costs no request, but
+  she sees it with your next message, and the nightly reflection learns from it.
+- **Several messages in a row** get one answer: while Neuro is still thinking she starts over with the new one in it.
+- **While she was away:** what you wrote in the last 24 hours while the bot was off gets one answer when it is back.
+- **Files:** she reads a picture (one per message; large ones and GIFs come smaller), and the start of a text file.
 - **Neuro's reactions:** Neuro sometimes puts an emoji on your message, or on the mirrored line if you
   typed it in the terminal. This needs the Add Reactions permission.
 - Emoji in replies are shown but not spoken.
@@ -312,7 +315,7 @@ reminders are not listed. It costs one Gemini request and waits until the bot is
 ## What Neuro can do by herself
 
 Just ask ("remind me in 2h to call Anna"). While she answers, Neuro can save, list and forget what she knows about you, set and
-list reminders, search the web and this chat, roll dice, flip a coin and pick an option. Today's diary entry and the stats are for
+list or cancel reminders, search the web and all your chats ("what did I say about the exam last week?"), roll dice, flip a coin and pick an option. Today's diary entry and the stats are for
 the owner only, and so is the web search while `[search] owner_only = true`. A guest only ever reaches their own memories and reminders.
 
 - A reminder set from the terminal comes in the main channel, and needs `owner_user_id`.
@@ -345,7 +348,9 @@ Neuro remembers them: a command and its answer are written into the channel's ch
   the others are your own, from `memory/personalities.toml` (see "Make her yours" in the main README). She stays the same person: memories, mood and the conversation go on. It holds in every
   channel, in calls, in the terminal (while the service runs) and when she speaks up by herself, until you switch again, also after a restart. Not in
   roleplays, and her diary and the daily brief keep their usual voice. It costs no request.
-- `/remind in <10m> <text> [private]` reminds you in the same channel (s, m, h or d, from 10 seconds to 30 days). With `private`
+- `/remind in <10m> <text> [private]` reminds you in the same channel: after a time (s, m, h or d, from 10 seconds) or at one, such as `18:30`,
+  `tomorrow 9:00`, `friday 18:00` or `2026-12-28 09:00`, up to a year ahead. Or again and again: `every weekday 8:30`, `every 2 hours` (15
+  minutes at least), `every month on the 1st at 10:00`; `/unremind` ends the series. With `private`
   it comes as a direct message, and `/reminders` shows it as "(private)". If Discord refuses the message, Neuro tells you once
   in the channel, without the text, and keeps trying for about a day before dropping it: allow direct messages from server members in
   the server's privacy settings. `[reminders] dm_option = false` removes the option. `/reminders` lists yours and

@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Any, NamedTuple
 
@@ -20,11 +22,27 @@ from providers.base import LLMProvider, Message
 KEYRING_SERVICE = "neuro-chat"
 KEYRING_USERNAME = "api_key"
 ENV_API_KEY = "GEMINI_API_KEY"
-MAX_NETWORK_RETRIES = 1
+MAX_NETWORK_RETRIES = 2  # no connection, a lost one, or no answer in time
+NETWORK_PAUSE_S = 2.0  # before the second of them
 MAX_INVALID_JSON_RETRIES = 1  # same request, same model
-MAX_SERVER_ERROR_RETRIES = 2  # 5xx: first on the other model, then once more on the first one; 429 is never retried
+MAX_SERVER_ERROR_RETRIES = 2  # 5xx: first on the other model, then once more on the first one
 SERVER_ERROR_PAUSE_S = 1.0  # before the second of them
 SNIPPET_CHARS = 120
+
+# Without these a request waits forever, and with it every later message. Google refuses a limit under 10 s.
+REQUEST_TIMEOUT_S = 30.0  # one request
+ANSWER_TIMEOUT_S = 60.0  # one answer, with its retries
+TURN_TIMEOUT_S = 90.0  # all answers of a turn with tools; must end well before the service gives up on the turn
+BACKGROUND_TIMEOUT_S = 120.0  # one request that writes a lot, while nobody waits
+BACKGROUND_ANSWER_TIMEOUT_S = 300.0  # and with its retries
+BACKGROUND_SOURCES = frozenset({"consolidation", "reflection", "summary", "diary", "brief", "episode"})
+
+# A request takes about 2 s, but one in ten waits much longer at Google. By then the other model is asked too, and the first
+# answer counts. By the log of 500 turns that costs one more request in eight turns, and makes the slowest 1% 10 s instead of 18 s.
+HEDGE_AFTER_S = 7.0
+HEDGED_SOURCES = frozenset({"chat", "search", "doc"})  # the user is waiting
+
+REFUSALS = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "MODEL_ARMOR"})
 
 _STREAM_END = object()
 
@@ -34,7 +52,11 @@ class GeminiError(RuntimeError):
 
 
 class GeminiRateLimitError(GeminiError):
-    """Raised on HTTP 429 / quota exhaustion. Never retried automatically."""
+    """Raised when every model answers HTTP 429 (quota exhausted). The same model is never asked again."""
+
+
+class GeminiBlockedError(GeminiError):
+    """Raised when Gemini's own filters stop the message or the answer."""
 
 
 class PromptBudgetExceeded(GeminiError):
@@ -129,30 +151,32 @@ def _estimate_contents_tokens(contents: Sequence[dict[str, Any]], system: str = 
     return (total_chars + 3) // 4 if total_chars else 0
 
 
-def _is_rate_limit_error(exc: Exception) -> bool:
-    code = getattr(exc, "code", None)
-    status_code = getattr(exc, "status_code", None)
-    if code == 429 or status_code == 429:
-        return True
+def _http_code(exc: BaseException) -> int | None:
+    for attr in ("code", "status_code"):
+        if isinstance(value := getattr(exc, attr, None), int):
+            return value
+    return None
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    if (code := _http_code(exc)) is not None:
+        return code == 429
     msg = str(exc).upper()
     return "429" in msg or "RESOURCE_EXHAUSTED" in msg
 
 
-def _is_transient_network_error(exc: Exception) -> bool:
+def _is_transient_network_error(exc: BaseException) -> bool:
     if isinstance(exc, (OSError, TimeoutError, ConnectionError)):
         return True
-    exc_type = type(exc).__name__.lower()
-    if any(token in exc_type for token in ("timeout", "connect", "network", "transport")):
-        return True
-    return False
+    # Of the base classes too: httpx's ReadError and RemoteProtocolError (a lost connection) are TransportErrors.
+    names = " ".join(cls.__name__ for cls in type(exc).__mro__).lower()
+    return any(token in names for token in ("timeout", "connect", "network", "transport"))
 
 
-def _is_server_error(exc: Exception) -> bool:
+def _is_server_error(exc: BaseException) -> bool:
     """HTTP 5xx from the API (google.genai.errors.ServerError or anything with a 5xx code)."""
-    for attr in ("code", "status_code"):
-        value = getattr(exc, attr, None)
-        if isinstance(value, int) and 500 <= value <= 599:
-            return True
+    if (code := _http_code(exc)) is not None:
+        return 500 <= code <= 599
     return type(exc).__name__ == "ServerError"
 
 
@@ -206,10 +230,49 @@ def response_snippet(text: str | None, limit: int = SNIPPET_CHARS) -> str:
     return flat[:limit] + ("…" if len(flat) > limit else "") if flat else "(empty)"
 
 
-def _short_error(exc: Exception) -> str:
+def _short_error(exc: BaseException) -> str:
     if _is_rate_limit_error(exc):
         return "rate_limited_429"
-    return f"{type(exc).__name__}"
+    code = _http_code(exc)
+    return type(exc).__name__ if code is None else f"{type(exc).__name__} {code}"
+
+
+def _why_it_stopped(response: Any) -> str:
+    """The finish reason (``STOP``, ``MAX_TOKENS``, ...), or ``BLOCKED_...`` if the prompt was refused. "" if unknown."""
+    if reason := getattr(getattr(response, "prompt_feedback", None), "block_reason", None):
+        return f"BLOCKED_{getattr(reason, 'name', reason)}"
+    candidates = getattr(response, "candidates", None)
+    reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+    return str(getattr(reason, "name", reason) or "")
+
+
+def _was_refused(reason: str) -> bool:
+    return reason in REFUSALS or reason.startswith("BLOCKED_")
+
+
+def _token_counts(response: Any) -> dict[str, int]:
+    """What Google counted. The thinking is not in ``output``."""
+    usage = getattr(response, "usage_metadata", None)
+    fields = {"prompt": "prompt_token_count", "cached": "cached_content_token_count",
+              "thoughts": "thoughts_token_count", "output": "candidates_token_count"}
+    return {name: count for name, field in fields.items() if isinstance(count := getattr(usage, field, None), int)}
+
+
+@dataclass(eq=False)
+class _Request:
+    """One request on its way."""
+
+    model: str
+    number: int  # of this answer, from 1
+    hedge: bool = False
+    started: float = field(default_factory=time.perf_counter)
+
+
+def _with_timeout(config: Any, seconds: float) -> Any:
+    """The limit is Google's too (it answers 504 then), so that a request nobody waits for any more ends there as well."""
+    from google.genai import types
+
+    return config.model_copy(update={"http_options": types.HttpOptions(timeout=int(seconds * 1000))})
 
 
 def _next_chunk(iterator: Iterator[Any]) -> Any:
@@ -233,26 +296,41 @@ class GeminiProvider(LLMProvider):
             config.paths.requests_log or DEFAULT_REQUESTS_LOG
         )
         self._client = client
+        self._client_lock = threading.Lock()
         self._usage = DailyUsage(self._log_path)
+        self._overtaken: set[asyncio.Task[Any]] = set()  # requests whose answer is no longer needed
 
-    async def _models(self) -> tuple[str, str]:
-        """The model for the next request, and the one to try when that fails. They swap near the daily limit of the default."""
+    async def _models(self) -> tuple[str, str, bool]:
+        """The model for the next request, the one to try when that fails, and whether that has requests left today.
+
+        They swap near the daily limit of the default.
+        """
         default, fallback = self._config.model.default, self._config.model.fallback or self._config.model.default
-        model = model_now(self._config, await asyncio.to_thread(self._usage.today))
-        return model, default if model != default else fallback
+        used = await asyncio.to_thread(self._usage.today)
+        model = model_now(self._config, used)
+        other = default if model != default else fallback
+        return model, other, used.get(other, 0) < self._config.quota.daily_limit
 
     def update_config(self, config: AppConfig) -> None:
         """Hot-reload runtime configuration (model, fallback, thinking_level, budget)."""
         self._config = config
 
-    def _get_client(self) -> Any:
-        if self._client is not None:
-            return self._client
-        api_key = resolve_api_key()
-        from google import genai
+    async def warm_up(self) -> None:
+        """Load the SDK and the key now, so that the first message does not wait for it. Problems show up there."""
+        try:
+            await asyncio.to_thread(self._get_client)
+        except Exception:  # noqa: BLE001
+            pass
 
-        self._client = genai.Client(api_key=api_key)
-        return self._client
+    def _get_client(self) -> Any:
+        """Takes about a second the first time, so call it in a thread."""
+        with self._client_lock:
+            if self._client is None:
+                api_key = resolve_api_key()
+                from google import genai
+
+                self._client = genai.Client(api_key=api_key)
+            return self._client
 
     def _build_generate_config(self, system: str) -> Any:
         from google.genai import types
@@ -277,13 +355,14 @@ class GeminiProvider(LLMProvider):
                 f"Estimated input tokens ({est_tokens}) exceed budget ({max_prompt_tokens})."
             )
 
-        client = self._get_client()
-        gen_config = self._build_generate_config(system)
-        model, _ = await self._models()
-        start = time.perf_counter()
-        attempt = 0
+        client = await asyncio.to_thread(self._get_client)
+        gen_config = _with_timeout(self._build_generate_config(system), BACKGROUND_TIMEOUT_S)
+        model, other, _ = await self._models()
+        retried = False
 
         while True:
+            request = _Request(model, 2 if retried else 1)
+            begun = False  # what was shown cannot be taken back, so from then on nothing is tried again
             try:
                 stream = await asyncio.to_thread(
                     client.models.generate_content_stream,
@@ -292,54 +371,59 @@ class GeminiProvider(LLMProvider):
                     config=gen_config,
                 )
                 iterator = iter(stream)
+                last = None
                 while True:
                     chunk = await asyncio.to_thread(_next_chunk, iterator)
                     if chunk is _STREAM_END:
                         break
+                    last = chunk
                     text = getattr(chunk, "text", None)
                     if text:
+                        begun = True
                         yield text
-
-                latency_ms = (time.perf_counter() - start) * 1000.0
-                log_request(
-                    provider=self.name,
-                    model=model,
-                    est_input_tokens=est_tokens,
-                    latency_ms=latency_ms,
-                    ok=True,
-                    error=None,
-                    path=self._log_path,
-                )
+                self._log(request, est_tokens, None, response=last)
                 return
             except Exception as exc:  # noqa: BLE001
-                if _is_rate_limit_error(exc):
-                    latency_ms = (time.perf_counter() - start) * 1000.0
-                    log_request(
-                        provider=self.name,
-                        model=model,
-                        est_input_tokens=est_tokens,
-                        latency_ms=latency_ms,
-                        ok=False,
-                        error=_short_error(exc),
-                        path=self._log_path,
-                    )
-                    raise GeminiRateLimitError("Gemini API rate limit exceeded (429).") from exc
-
-                if _is_transient_network_error(exc) and attempt < MAX_NETWORK_RETRIES:
-                    attempt += 1
+                limited = _is_rate_limit_error(exc)
+                again = not begun and not retried and (
+                    model != other if limited else _is_transient_network_error(exc) or _is_server_error(exc))
+                self._log(request, est_tokens, _short_error(exc) + (" (retrying)" if again else ""))
+                if again:
+                    retried, model = True, other
                     continue
-
-                latency_ms = (time.perf_counter() - start) * 1000.0
-                log_request(
-                    provider=self.name,
-                    model=model,
-                    est_input_tokens=est_tokens,
-                    latency_ms=latency_ms,
-                    ok=False,
-                    error=_short_error(exc),
-                    path=self._log_path,
-                )
+                if limited:
+                    raise GeminiRateLimitError("Gemini API rate limit exceeded (429).") from exc
                 raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc
+
+    def _log(
+        self,
+        request: _Request,
+        est_tokens: int,
+        error: str | None,
+        *,
+        response: Any = None,
+        source: str = "chat",
+        tool_rounds: int | None = None,
+        thinking: str | None = None,
+        unused: bool = False,
+    ) -> None:
+        """One line for one request, with its own time (until 2026-12-25 it was the time since the first attempt)."""
+        details: dict[str, Any] = {"thinking": (thinking or self._config.model.thinking_level).strip().upper()}
+        if tokens := _token_counts(response):
+            details["tokens"] = tokens
+        if (reason := _why_it_stopped(response)) not in ("", "STOP"):
+            details["finish"] = reason
+        if request.number > 1:
+            details["attempt"] = request.number
+        if request.hedge:
+            details["hedge"] = True
+        if unused:
+            details["unused"] = True
+        log_request(
+            provider=self.name, model=request.model, est_input_tokens=est_tokens,
+            latency_ms=(time.perf_counter() - request.started) * 1000.0,
+            ok=error is None, error=error, path=self._log_path, source=source, tool_rounds=tool_rounds, details=details,
+        )
 
     # ------------------------------------------------------------ JSON mode
 
@@ -389,12 +473,13 @@ class GeminiProvider(LLMProvider):
 
         ``contents`` is Gemini-format (``{"role": "user"|"model", "parts": [...]}``).
         The model is ``[model] default``, or near its daily limit the fallback (``core.quota.model_now``).
-        429 is never retried; a transient network error is retried once, on the other of the two
-        models. A 5xx means that a model is overloaded, so it goes to the other one
-        at once, and if that fails too, back to the first after a second. An unparseable response (truncated
-        JSON, plain text) is retried once with the same request and model. The text is
-        parsed leniently (```json fences, prose around the object). The final invalid-JSON error
-        carries a short snippet of the response. Every attempt outcome is logged with ``source``.
+        A model that answers 429 is not asked again, but the other one has a limit of its own. A lost connection or a
+        5xx (the model is overloaded) goes to the other one at once, and if that fails too, back to the first after a
+        pause. An unparseable response (plain text, broken JSON) is retried once with the same request and model, with
+        twice the tokens if it was cut off, or on the other model if Gemini's filters stopped it. While the user waits
+        (``HEDGED_SOURCES``) the other model is asked as well after ``HEDGE_AFTER_S``. The text is parsed leniently
+        (```json fences, prose around the object). The final invalid-JSON error
+        carries a short snippet of the response. Every request is logged with ``source``.
         ``max_output_tokens`` replaces ``[companion] max_output_tokens``, which is meant for a chat reply,
         and ``thinking_level`` replaces the one of ``[model]``.
         """
@@ -404,7 +489,7 @@ class GeminiProvider(LLMProvider):
         return await self._generate(
             system_instruction, contents,
             lambda: self._build_json_config(system_instruction, schema, max_output_tokens, thinking_level=thinking_level),
-            _read_json, source=source, unusable="invalid_json",
+            _read_json, source=source, unusable="invalid_json", thinking_level=thinking_level,
             complaint="Gemini returned a response that is not a JSON object",
         )
 
@@ -427,13 +512,15 @@ class GeminiProvider(LLMProvider):
         ``declarations`` are keyword arguments of ``types.FunctionDeclaration``.
         """
         contents = list(contents)
+        before = len(contents) - 1  # of the message that is answered
+        turn_ends = time.perf_counter() + TURN_TIMEOUT_S
         for done in range(max_rounds + 1):
             may_call = done < max_rounds
             answer = await self._generate(
                 system_instruction, contents,
                 lambda: self._build_json_config(system_instruction, schema, None, declarations, may_call=may_call),
                 _read_json_or_calls if may_call else _read_json,
-                source=source, unusable="invalid_json", tool_rounds=done,
+                source=source, unusable="invalid_json", tool_rounds=done, turn_ends=turn_ends,
                 complaint="Gemini returned a response that is not a JSON object",
             )
             if not isinstance(answer, ToolCalls):
@@ -444,6 +531,11 @@ class GeminiProvider(LLMProvider):
                 response = {"name": call.name, "response": await run_tool(str(call.name), dict(call.args or {}))}
                 parts.append({"function_response": {"id": call.id, **response} if call.id else response})
             contents.append({"role": "user", "parts": parts})
+            # A tool may have changed something by now, so its results must not make the turn fail: the oldest messages make room.
+            budget = self._config.model.max_prompt_tokens
+            while before > 0 and _estimate_contents_tokens(contents, system_instruction) > budget:
+                del contents[0]
+                before -= 1
         raise AssertionError("the last round has no tools")
 
     async def generate_text(
@@ -487,6 +579,8 @@ class GeminiProvider(LLMProvider):
         unusable: str,
         complaint: str,
         tool_rounds: int | None = None,
+        thinking_level: str | None = None,
+        turn_ends: float | None = None,
     ) -> Any:
         """The call and its retries. ``read`` gives what the caller wants of a response, or None if it is unusable."""
         est_tokens = _estimate_contents_tokens(contents, system_instruction)
@@ -496,65 +590,103 @@ class GeminiProvider(LLMProvider):
                 f"Estimated input tokens ({est_tokens}) exceed budget ({max_prompt_tokens})."
             )
 
-        client = self._get_client()
-        gen_config = build_config()
-        first, other = await self._models()
-        model = first
-        start = time.perf_counter()
-        attempt = 0
-        server_retries = 0
-        invalid_retries = 0
+        client = await asyncio.to_thread(self._get_client)
+        in_background = source in BACKGROUND_SOURCES
+        gen_config = _with_timeout(build_config(), BACKGROUND_TIMEOUT_S if in_background else REQUEST_TIMEOUT_S)
+        first, other, other_has_quota = await self._models()
+        may_hedge = source in HEDGED_SOURCES and other != first and other_has_quota
+        started = time.perf_counter()
+        give_up_at = started + (BACKGROUND_ANSWER_TIMEOUT_S if in_background else ANSWER_TIMEOUT_S)
+        if turn_ends is not None:
+            give_up_at = min(give_up_at, turn_ends)
+        if started >= give_up_at:  # the tools took all the time
+            raise GeminiError("Gemini did not answer in time")
+        sent = network_retries = server_retries = invalid_retries = 0
+        refused: set[str] = set()  # by a 429
+        running: dict[asyncio.Task[Any], _Request] = {}
 
-        def _log(ok: bool, error: str | None) -> None:
-            log_request(
-                provider=self.name,
-                model=model,
-                est_input_tokens=est_tokens,
-                latency_ms=(time.perf_counter() - start) * 1000.0,
-                ok=ok,
-                error=error,
-                path=self._log_path,
-                source=source,
-                tool_rounds=tool_rounds,
-            )
+        def send(model: str, *, hedge: bool = False) -> None:
+            nonlocal sent
+            sent += 1
+            task = asyncio.create_task(asyncio.to_thread(
+                client.models.generate_content, model=model, contents=contents, config=gen_config))
+            running[task] = _Request(model, sent, hedge)
 
-        while True:
-            try:
-                response = await asyncio.to_thread(
-                    client.models.generate_content,
-                    model=model,
-                    contents=contents,
-                    config=gen_config,
-                )
-            except Exception as exc:  # noqa: BLE001
-                if _is_rate_limit_error(exc):
-                    _log(False, _short_error(exc))
-                    raise GeminiRateLimitError("Gemini API rate limit exceeded (429).") from exc
-                if _is_transient_network_error(exc) and attempt < MAX_NETWORK_RETRIES:
-                    attempt += 1
-                    model = other
+        def log(request: _Request, error: str | None, response: Any = None, *, unused: bool = False) -> None:
+            self._log(request, est_tokens, error, response=response, source=source, tool_rounds=tool_rounds,
+                      thinking=thinking_level, unused=unused)
+
+        def log_overtaken(task: asyncio.Task[Any], request: _Request) -> None:
+            self._overtaken.discard(task)
+            exc = asyncio.CancelledError() if task.cancelled() else task.exception()
+            log(request, _short_error(exc) if exc else None, None if exc else task.result(), unused=True)
+
+        send(first)
+        try:
+            while True:
+                hedge_at = min(r.started for r in running.values()) + HEDGE_AFTER_S if may_hedge else give_up_at
+                until = min(hedge_at, give_up_at)
+                done, _ = await asyncio.wait(
+                    running, timeout=max(0.0, until - time.perf_counter()), return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    if until == give_up_at:
+                        raise GeminiError("Gemini did not answer in time")
+                    may_hedge = False
+                    busy = {r.model for r in running.values()}
+                    if spare := [m for m in (first, other) if m not in busy | refused]:
+                        send(spare[0], hedge=True)
                     continue
-                if _is_server_error(exc) and server_retries < MAX_SERVER_ERROR_RETRIES:
-                    server_retries += 1
-                    _log(False, f"{_short_error(exc)} (retrying)")
-                    if server_retries == 1:
-                        model = other
+
+                task = min(done, key=lambda t: running[t].number)
+                request = running.pop(task)
+                response, pause, elsewhere = None, 0.0, True  # elsewhere: on the other model
+                if (exc := task.exception()) is None:
+                    response = task.result()
+                    value, reason = read(response), _why_it_stopped(response)
+                    cut_off, elsewhere = reason == "MAX_TOKENS", _was_refused(reason)
+                    again = invalid_retries < MAX_INVALID_JSON_RETRIES
+                    # JSON that can be read is complete, but a text may end anywhere.
+                    if value is not None and not (cut_off and again and isinstance(value, TextAnswer)):
+                        log(request, None, response)
+                        return value
+                    invalid_retries += 1
+                    text = getattr(response, "text", None)
+                    snippet = response_snippet(text if isinstance(text, str) else None)
+                    problem, tail = unusable, f": {snippet}"
+                    failure = GeminiError(f"{complaint}: {snippet}")
+                    if elsewhere:
+                        failure = GeminiBlockedError(f"Gemini's filters stopped this ({reason})")
+                    elif cut_off:
+                        failure = GeminiError(f"Gemini's answer was cut off at {gen_config.max_output_tokens} tokens: {snippet}")
+                        if again:
+                            more = {"max_output_tokens": gen_config.max_output_tokens * 2}
+                            gen_config = gen_config.model_copy(update=more)
+                else:
+                    problem, tail = _short_error(exc), ""
+                    failure = GeminiError(f"Gemini request failed: {problem}")
+                    if _is_rate_limit_error(exc):
+                        refused.add(request.model)
+                        again = bool({first, other} - refused)
+                        failure = GeminiRateLimitError("Gemini API rate limit exceeded (429).")
+                    elif _is_transient_network_error(exc):
+                        network_retries += 1
+                        again = network_retries <= MAX_NETWORK_RETRIES
+                        pause = NETWORK_PAUSE_S if network_retries > 1 else 0.0
+                    elif _is_server_error(exc):
+                        server_retries += 1
+                        again = server_retries <= MAX_SERVER_ERROR_RETRIES
+                        pause = SERVER_ERROR_PAUSE_S if server_retries > 1 else 0.0
                     else:
-                        model = first
-                        await asyncio.sleep(SERVER_ERROR_PAUSE_S)
+                        again = False
+                log(request, f"{problem}{' (retrying)' if again or running else ''}{tail}", response)
+                if running:  # the other model may still answer
                     continue
-                _log(False, _short_error(exc))
-                raise GeminiError(f"Gemini request failed: {_short_error(exc)}") from exc
-
-            value = read(response)
-            if value is not None:
-                _log(True, None)
-                return value
-            text = getattr(response, "text", None)
-            snippet = response_snippet(text if isinstance(text, str) else None)
-            if invalid_retries < MAX_INVALID_JSON_RETRIES:
-                invalid_retries += 1
-                _log(False, f"{unusable} (retrying): {snippet}")
-                continue
-            _log(False, f"{unusable}: {snippet}")
-            raise GeminiError(f"{complaint}: {snippet}")
+                if not again:
+                    raise failure from exc
+                await asyncio.sleep(pause)
+                usable = [model for model in (first, other) if model not in refused]
+                send(next((model for model in usable if (model != request.model) == elsewhere), usable[0]))
+        finally:
+            for task, request in running.items():
+                self._overtaken.add(task)
+                task.add_done_callback(lambda t, r=request: log_overtaken(t, r))

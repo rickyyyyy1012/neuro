@@ -12,7 +12,7 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
-import tomli_w
+from core.toml_edit import updated_text
 
 DEFAULT_CONFIG_PATH = Path("config.toml")
 DEFAULT_OWNER_NAME = "ricky"
@@ -84,7 +84,7 @@ class PathsSection:
 @dataclass(slots=True)
 class CompanionSection:
     enabled: bool = True
-    max_reply_chars: int = 300
+    max_reply_chars: int = 800
     max_output_tokens: int = 1024  # JSON reply budget (thinking tokens share it)
     orphan_timeout_s: float = 30.0  # shutdown_on_last_client: exit this long after the last one left
 
@@ -458,7 +458,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
         ),
         companion=CompanionSection(
             enabled=bool(companion_raw.get("enabled", True)),
-            max_reply_chars=int(companion_raw.get("max_reply_chars", 300)),
+            max_reply_chars=int(companion_raw.get("max_reply_chars", 800)),
             max_output_tokens=int(companion_raw.get("max_output_tokens", 1024)),
             orphan_timeout_s=float(companion_raw.get("orphan_timeout_s", 30)),
         ),
@@ -567,22 +567,28 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
 
 
 def write_toml(path: Path, data: dict[str, Any]) -> None:
-    """Replace the file in one step.
+    """Make the file say ``data``, in one step, and keep its comments (``core/toml_edit.py``).
 
     The service may read it at any moment, and an empty one would be a config without the user's ids.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        old = path.read_bytes().decode("utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        old = ""
     tmp = path.with_name(path.name + ".tmp")
     try:
         with tmp.open("wb") as f:
-            tomli_w.dump(data, f)
+            f.write(updated_text(old, data).encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())  # else a power cut could leave an empty file
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
 
 def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH, *, base: AppConfig | None = None) -> None:
-    """Persist configuration to a TOML file using tomli-w.
+    """Persist configuration to a TOML file.
 
     Reads any existing TOML file first and merges known sections so unknown
     sections and keys are preserved instead of overwritten.

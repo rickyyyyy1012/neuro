@@ -484,7 +484,7 @@ class FakeChannel:
     def typing(self) -> Any:
         return contextlib.AsyncExitStack()  # does nothing; see test_discord_typing.py
 
-    async def send(self, text: str) -> Any:
+    async def send(self, text: str, **_kw: Any) -> Any:
         self.sent.append(text)
         return types.SimpleNamespace(add_reaction=None)
 

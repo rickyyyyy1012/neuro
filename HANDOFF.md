@@ -35,7 +35,7 @@ desktop app   (desktop/)     --client=terminal--+
 | Tests | `python -m pytest`; `python scripts/service_check.py` for the service, offline; in `desktop/`: `npm test`, `npm run typecheck`, and `cargo test` in `src-tauri/` |
 
 Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` (each Gemini request), `tts_requests.jsonl`,
-`tool_calls.jsonl`, `consolidation.log`, `reflection.log`, `brief.log`, `backups.log`.
+`tool_calls.jsonl`, `episodes.log`, `consolidation.log`, `reflection.log`, `brief.log`, `backups.log`.
 
 ## Working with the user
 
@@ -60,6 +60,12 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - The port is `[service] port`; only the token is new at each start. Both are in `memory/service.json`, where `core/service_link.py` finds them.
 - One turn at a time. Up to 5 messages wait, and those of one person in one chat become one turn (`merged` lists the other request
   ids, so that the bot can end their typing). Beyond that, and for `/watch`, the error is `busy`.
+- If the message that is answered was typed in Discord and no tool was used yet, its turn starts over with what else the user writes
+  (`MAX_RESTARTS`), so that three quick messages get one answer. So the `user_message` of a Discord turn is sent only just before its reply.
+- Everybody waits for a turn, so nothing in it may hang: a turn ends after 120 s (error `timeout`), a client that does not read is dropped after
+  5 s, a feature's tick is cancelled after 15 minutes. Up to 15 messages that will share a turn may wait, else 5.
+- The embedding model, the Gemini client and the key are loaded in a thread right after the start (`warm_up`); a turn waits for that, the loop
+  does not. `OPENBLAS_NUM_THREADS=1` saves over 200 MB.
 - A new `input_source` needs an entry in `INPUT_SOURCES`, and a look at `_on_service_event` in `ui/chat.py` and `Bridge.on_event` in the
   bot: both skip messages that they have shown already. The sources and where each is shown or spoken are in the service's docstring.
 - Proactive turns are off (`[idle] proactive_max_per_hour = 0`): the user found them double texts, often off topic. If on, the only activity signal is the user's last message on any client (`/watch` does not count, starting the service does).
@@ -75,10 +81,16 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - **Tools:** Gemini takes tools and the response schema in one request, and answers with calls or the final JSON. So a turn costs 1 to
   `max_rounds` + 1 requests; mind the 15 a minute of the free tier. After the last round the tools are switched off, because the model can go
   on calling the same one. Its content goes back unchanged: it holds the thought signatures (the fallback model accepts them).
+- `core/when.py` reads times, periods and rhythms; `core/text_search.py` ranks old messages for `search_history` (all of the owner's chats).
 - The history does not show tool calls, so the model once set a reminder twice. `ToolBox.already_done` now lists the last calls in the prompt.
 - `persona.with_tools` swaps the "Reply with JSON only" line: with the original, the model said "Got it" without calling the tool. Check
   live again after changing `TOOLS_PROMPT`.
-- **Errors:** 429 is never retried. A 5xx goes to the other model at once, then after 1 s back to the first. Invalid JSON is tried once more.
+- **Errors:** a 429 goes to the other model, never to the same one. A 5xx or a lost connection goes to the other model at once, then after a pause
+  back to the first. Invalid JSON is tried once more, with twice the tokens if it was cut off; what Gemini's filters stop goes to the other
+  model, then `GeminiBlockedError`.
+- **Slow answers:** after 7 s (`HEDGE_AFTER_S`) the other model is asked too, while the user waits. The first answer counts, the other is logged as
+  `unused`. Limits: 30 s a request, 60 s an answer, 90 s a turn with tools (`TURN_TIMEOUT_S` in the provider: keep it below the service's 120 s).
+- `requests.jsonl` has the thinking level and token counts since 2026-12-25; until then `latency_ms` counted from the first attempt.
 - **Daily limit:** Google gives each model its own 500 a day, and also counts requests that end in a 5xx, but not a 429 (compared with AI Studio
   on 2026-12-23: 427 and 33 here, 424 and 34 there). `DailyUsage` counts the same way from `requests.jsonl`. At `[quota] switch_model_at` (450)
   requests of the default, `model_now` in `core/quota.py` picks the fallback until midnight in Los Angeles; the last 50 are left for its
@@ -91,7 +103,15 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   arrives (`FishTTS.stream`, `Speech` in the service, `VoiceController.play_stream`), so she starts to speak about 0.5 s after a reply is ready.
   That needs `"latency": "balanced"`, mp3, and ffmpeg's `-probesize 32`; a few requests take over 5 s at Fish itself.
 - **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down.
-- She sees only 30 messages, so she cannot notice her habits: `worn_phrases` lists her last openers and repeated phrases in the prompt.
+- She sees only 30 messages, so she cannot notice her habits: `worn_phrases` lists what she said three times in 150 replies (without plain
+  English such as "i want to"), `last_openers` how her last replies began.
+- A prompt over `max_prompt_tokens` loses its oldest messages instead of failing (`fit_messages`); before, a few pasted files silenced her.
+- Before the model call a turn takes about 60 ms with 1000 messages and 600 facts. Whatever is added there runs on every turn: measure it.
+- `build_contents` adds notes such as `[9 hours later, Friday 25 December, 08:30]` where the chat paused for an hour, and `[image]` for a past
+  picture. They are never stored, and cut off if she copies them into a reply.
+- `MEDIUM` lets the model skip the thinking, so the prompt itself asks it to work sums and dates out.
+- What the user said in a turn that failed is kept in the brain's memory (5 per chat): it goes into the next prompt and is stored with the next
+  answer. A restart loses it. After `busy`, `timeout` or without a service, the bot keeps it instead: each case has one owner, or it is there twice.
 - **Personalities** (`core/personality.py`, `/personality`): the default is in the code, the user's own are in `memory/personalities.toml` (read at start). Only who she is and how she talks differs; the output rules in `core/persona.py` are
   shared. The brain reads `memory/personality.json` on every turn. The history notes the voice of each reply; while one in another voice is
   among the 30 messages, the prompt tells her not to copy it (`SWITCHED_PROMPT`), else a dry chat stays dry. The command is not recorded in
@@ -110,6 +130,12 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   recalls little or nothing. The limits in `core/memory.py` were measured with MiniLM: another embedding model needs new ones.
 - Facts say "the user" and the user says "I", so a query is also searched in the third person. With the user's name instead of "the
   user" it matched every fact with that name in it.
+- **Episodes** (`core/features/episodes.py`): a conversation that was quiet for 45 minutes becomes a few dated sentences in `memory/episodes.jsonl`
+  (one request; from 24 exchanges on the first 16 already while it goes on). The latest 6 are in the owner's prompt, plus up to 2 older ones that
+  fit. They have a search of their own, so they never displace facts. `episodes_waiting.jsonl` has what is not noted yet. Without `episodes.jsonl`
+  the first start covers the last 25 conversations, 5 minutes apart: deleting the file does that again. `[memory.summaries] enabled` is the
+  switch. Forgetting a fact also hides the sentences that say the same. The forget tool cannot remove what is only in an episode,
+  but the Memory page of the desktop app can (`/memory/episodes`: it hides them, and deletes nothing).
 - `recent.jsonl` belongs to the chat that is open in the terminal. `summary.md` is the owner's, guests have
   `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps
@@ -120,6 +146,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   An impression never replaces a fact, and what was forgotten on the brain page is not concluded again.
 - It reads `reflections/pending.jsonl`, not the chat history: the history does not say who spoke, and also has web answers. The file is
   not in the backups.
+- What the owner says outright about how she should talk ("stop ending every message with a question") is a lesson at once: `correction` in the
+  brain's schema, with their own words as evidence. It replaces one that says the same or the opposite. Not from guests, pictures, web turns or
+  roleplays. `[reflection] enabled` is the switch.
+- Replies the user liked as examples in the prompt were tried on 2026-12-25 and left out: she reworked the liked lines.
 - A lesson must start with "Do" or "Do not". With a separate field for it, the model wrote "Avoid: Respect their boundaries".
   `scripts/reflection_check.py` shows what the real model makes of two made-up days (2 requests): run it after a change to the prompt.
 - Other files in `memory/`: `diary/` (one entry per local day, never rewritten: delete the file to redo it), `persona_notes.md` (`/note`,
@@ -132,12 +162,20 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `active_chat_id`. Answers go back to the channel that asked; the terminal mirror goes to `chat_channel_id`.
 - Titles never resolve to a roleplay, so one called "Companion" cannot take over a channel.
 - Every slash command except `/personality`, and its answer, become two messages of the channel's chat, without a model call. They take
-  up some of the 30 messages in a prompt. `POST /history/append` never creates a chat, and a failed append is not tried again, because it
+  up some of the 30 messages in a prompt. `ChatHistory` keeps chats in memory until the file changes: do not change what `_read_lines` returns. `POST /history/append` never creates a chat, and a failed append is not tried again, because it
   may have been written.
+- An emoji on her message is feedback: it goes to the chat and the nightly reflection, without a model call or a reply, and past the queue.
+- When the bot's connection ends, the service drops what it asked, unless a tool was used, and the bot asks again when it is back. So a restart
+  gives one answer, not two or none.
+- What Gemini's filters stop, or what is too long, is dropped: in the next prompt it would make that one fail too.
+- Posting is tried again for about 3 minutes, with a nonce, so that nothing is there twice. Messages of the owner from while the bot was away
+  (24 h) get one answer (`_catch_up`), unless the chat has them already. The bot waits for the network and the service instead of ending.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
 - The bot refuses to run twice (a named mutex), else every message is answered twice.
 - `discord_bot/bot.py` is only the entry point and runs as `__main__`: never import it. `NeuroBot` is in `client.py`, `Bridge` in `bridge.py` (with
   its base classes in `bridge_*.py`), the commands in `commands.py`.
+- A repeating reminder is one entry: `due` only moves along `repeat`, `owed` is what is not posted yet. If several were missed, only the last
+  comes, marked late. A file with `"cancel": true` in `reminders_inbox/` takes one back.
 - Private reminders: if Discord refuses the direct message, the user is told once in the channel, without the text, and it is tried for
   about a day.
 
@@ -182,7 +220,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - `desktop/src/` is the page (React), `desktop/src-tauri/` the Rust side. `lib/native.ts` is everything that goes between the two, `lib/types.ts` what
   the service sends. The page talks to the service itself: WebSocket directly, HTTP through Tauri's plugin, because the service has no CORS headers.
-- `supervisor.rs` does what the tray does, on one thread: use what runs, start what does not, stop only what it started, never start again by itself.
+- `supervisor.rs` does what the tray does, on one thread: use what runs, start what does not, stop only what it started, and start that again after a crash (`Revival`: 5 s, then longer, at most 5 times an hour, never after a
+  clean end). Ending the service or bot in the Task Manager counts as a crash: use Quit Neuro.
 - The brain page is a second webview over ours (`brain.rs`, Tauri's `unstable` feature), since it forbids to be framed. It has no permission for
   any command. What our page shows under it, toasts too, is hidden.
 - A turn for an unknown `chat_id` goes to the active chat, so a new chat comes from `POST /history/new`, with its first message only.
@@ -191,7 +230,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - **Settings** (`core/settings_schema.py`): fields and types come from the dataclasses in `core/config.py`. A new one also needs an entry in `DETAILS`: its
   text, its limits, and who must restart, looked up in the code that reads it. A test fails until then. Discord ids are strings there, because
   JavaScript cannot hold them, and read-only.
-- `POST /settings` writes only what changed and never into an empty file. The service uses at once what it reads anew (`none` in `restart`).
+- `POST /settings` writes only what changed (`core/toml_edit.py`: only those lines, so comments stay; what it cannot do that way it writes new) and
+  never into an empty file. The service uses at once what it reads anew (`none` in `restart`).
 - **Backups** (`core/features/backups_view.py`) only reads. What it says a restore would do uses `files_in_backup` and `files_in_use` of
   `core/restore.py`, and a test compares it with a real restore: change both together. Restoring from the app is not possible, because
   the service that answers it would have to stop first.
@@ -221,9 +261,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Known issues
 
-- Saving a setting, with F1 or from the desktop app, removes the comments in `config.toml`.
-- In the desktop app the first answer of a roleplay character has no name, because a reply event does not say who speaks. Labels such as
-  "Discord · Sam" are not in the history, so a restart of the app loses them.
+- In the desktop app, labels such as "Discord · Sam" are missing for messages that came while the app was not running: the history does not
+  have them.
 - Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service has no fallback for them.
 - `discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening goes on; the cause is unknown.
 - The history does not store who spoke, so everyone in a channel shares its last messages in the prompt.
@@ -234,6 +273,11 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, `/personality`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
+- From 2026-12-25, tried with tests, fakes and the real model on made-up chats, but not in the real Discord channel: one answer for several quick
+  messages, the answer to messages from while the bot was away, posting again after an outage, reactions as feedback, pictures that Discord makes
+  smaller, text files, repeating and cancelled reminders, corrections, the second request after 7 s. Episodes ran on a copy of the real chats
+  with a fake model only.
+- The restart of a crashed service or bot by the desktop app (its tests use stand-ins), sleep and wake of the PC.
 - The brain page, and the tray with the real service.
 - The new recall in a real chat (compared with the old one on a copy of the real memory, 2026-12-25), and the nightly reflection on real
   conversations (the real model was tried on made-up days only).
@@ -245,6 +289,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Ideas, nothing decided
 
+- A local model (looked at on 2026-12-25): the user's PC (GTX 1060 6 GB, 16 GB RAM) fits about 4B parameters, clearly worse than Gemini, and quality
+  counts for the user. At most as a backup when Gemini is down. More RAM would change that.
+- Clickable links in the desktop chat: the Rust side refuses every new window, so it needs `ShellExecuteW` there.
+- Reminders with an end date, and on the "first monday"; catching up in roleplay threads; several pictures in one message.
 - Terminal messages through a webhook, so that they look like the user's own. It needs the Manage Webhooks permission, and
   `Bridge.on_message` and `_reply_to` must recognise our own webhook.
 - A terminal that joins a service which starts after it. A screenshot for the proactive check-in (`[idle] screen_checkin` is text only).

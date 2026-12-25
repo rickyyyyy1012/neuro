@@ -44,7 +44,10 @@ _REACTION = re.compile(r'\[(.+? reacted \S+) to your message: "(.*)"\]')  # buil
 KEY_HINTS = "F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
 SERVICE_ERROR_TEXT = {
     "busy": "neuro is still answering the last message — try again in a moment.",
+    "timeout": "neuro took too long to answer, so she stopped — try again.",
     "GeminiRateLimitError": "Rate limited by Gemini — try again in a bit.",
+    "GeminiBlockedError": "Gemini's filters stopped that one — try putting it another way.",
+    "PromptBudgetExceeded": "That is too much text at once — try a shorter message.",
     "MissingAPIKeyError": "No Gemini key set up yet.",
 }
 

@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 
-import { type Api, ApiError } from "../lib/api";
+import { type Api, readProblem } from "../lib/api";
 import { ACTIONS, byDay, changesNothing, chatChange, fileSize, fileTree, restoreCommand, type TreeNode } from "../lib/backups";
 import { ago, count, dateTime, factLabels, number, parseTime, searchFacts, timeOfDay } from "../lib/format";
 import { useService } from "../lib/service";
@@ -12,7 +12,6 @@ const TABS = { changes: "If you restore it", chats: "Chats", memories: "Memories
 type Tab = keyof typeof TABS;
 const OWNER = "owner";
 const PROBLEMS: Record<string, string> = {
-  http_404: "Neuro was started before she could show backups. Restart her service, on the Status page or in the tray.",
   unknown_backup: "This backup is gone. The oldest ones are deleted when a new one is made.",
   unreadable: "This could not be read. It is damaged, or in use right now.",
 };
@@ -34,10 +33,7 @@ function useLoaded<T>(read: ((api: Api) => Promise<T>) | null): Loaded<T> {
     setState((old) => (old.read === read ? { ...old, failed: "" } : { read, data: null, failed: "" }));
     read(api).then(
       (data) => current && setState({ read, data, failed: "" }),
-      (error) => {
-        const code = error instanceof ApiError ? error.code : "";
-        if (current) setState({ read, data: null, failed: PROBLEMS[code] ?? "Neuro's service does not answer." });
-      },
+      (error) => current && setState({ read, data: null, failed: readProblem(error, PROBLEMS) }),
     );
     return () => {
       current = false;
@@ -62,6 +58,7 @@ const nameOf = (backup: BackupInfo) => when(backup.made_at) ?? backup.name;
 export default function BackupsPage() {
   const list = useLoaded(useCallback((api: Api) => api.backups(), []));
   const [chosen, setChosen] = useState("");
+  const [tab, setTab] = useState<Tab>("changes"); // stays when another backup is chosen, to compare them
   const backups = list.data?.backups;
   const backup = backups?.find(({ name }) => name === chosen) ?? backups?.[0];
 
@@ -75,7 +72,7 @@ export default function BackupsPage() {
         {backups && <button className="btn" onClick={list.retry}>Refresh</button>}
       </header>
       {!backups ? <Waiting of={list} /> : !backup ? (
-        <div className="empty"><p>No backups yet. Neuro makes one every hour while she runs.</p></div>
+        <div className="empty"><p>No backups yet. Neuro makes them while she runs, unless “Make backups” is switched off in Settings.</p></div>
       ) : (
         <div className="split">
           <nav className="picker" aria-label="Backups">
@@ -91,7 +88,7 @@ export default function BackupsPage() {
               </section>
             )}
           </nav>
-          <Backup key={backup.name} backup={backup} />
+          <Backup key={backup.name} backup={backup} tab={tab} onTab={setTab} />
         </div>
       )}
     </div>
@@ -126,9 +123,8 @@ function Choice({ backup, title, chosen, onChoose }: Choosing & { backup: Backup
   );
 }
 
-function Backup({ backup }: { backup: BackupInfo }) {
+function Backup({ backup, tab, onTab: setTab }: { backup: BackupInfo; tab: Tab; onTab: (tab: Tab) => void }) {
   const { name } = backup;
-  const [tab, setTab] = useState<Tab>("changes");
   const [path, setPath] = useState<string | null>(null);
   const contents = useLoaded(useCallback((api: Api) => api.backup(name), [name]));
   const changes = useLoaded(useCallback((api: Api) => api.backupChanges(name), [name]));

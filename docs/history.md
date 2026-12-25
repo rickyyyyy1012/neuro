@@ -54,6 +54,12 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   what works with the user.
 - **More thinking, more of the chat, no double texts** (2026-12-25): `MEDIUM` instead of `MINIMAL`, 30 messages in the prompt instead of 12, and
   proactive turns off by default.
+- **The year-end round** (2026-12-25): the whole project audited, by area and then across them. New: notes on every conversation (episodes),
+  corrections that hold at once, repeating reminders, a search through all chats, one answer for several quick messages and for what was
+  written while the bot was away, reactions as feedback without an answer, pauses shown in the prompt, replies of up to 800 characters, comments
+  kept in `config.toml`, the desktop app starts a crashed service or bot again. Fixed: Gemini requests had no time limit, so one that hung
+  silenced her; a few pasted files made every prompt too long; what the user wrote in a failed turn was lost; `forget_memory` failed again
+  and again. Faster: the second model is asked after 7 s, and a turn needs 60 ms instead of 510 before the model call.
 
 There were no phases 12b, 18 and 19 in the documents.
 

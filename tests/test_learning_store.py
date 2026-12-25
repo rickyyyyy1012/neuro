@@ -318,7 +318,8 @@ async def test_everyones_turns_wait_for_a_summary_of_their_own(world: Any) -> No
     await brain.companion_turn("mine")
     await brain.companion_turn("hers", input_source="discord", speaker=GUEST)
     assert learned.waiting_speakers() == ["42", "owner"] and learned.waiting_turns("owner")[0]["user"] == "mine"
-    assert learned.waiting_turns("42") == [{"user": "hers", "neuro": "Fine."}]
+    (turn,) = learned.waiting_turns("42")
+    assert (turn["user"], turn["neuro"]) == ("hers", "Fine.") and turn["ts"]
     brain.config.memory.summaries.enabled = False
     await brain.companion_turn("again", input_source="discord", speaker=GUEST)
     assert len(learned.waiting_turns("42")) == 1

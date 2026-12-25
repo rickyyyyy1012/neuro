@@ -9,7 +9,8 @@ A feature is a module in ``core/features/`` whose name is in ``FEATURES``. It ha
     def close(self) -> None                        # optional: called when the service stops
 
 ``tick`` gets the local time (timezone-aware), about every ``[idle] scheduler_interval_s`` seconds. It decides by
-itself whether anything is due, and must not block the event loop. What it raises is logged, nothing more.
+itself whether anything is due, and must not block the event loop. What it raises is logged, nothing more. The next steps and the
+backups wait for it, so it is cancelled after ``TICK_TIMEOUT_S``.
 
 A route is ``Route(method, path, handler)``, a plain tuple with an optional fourth field. The service checks the
 token before the handler runs, as for its own endpoints; ``public=True`` is for static files without any data
@@ -22,6 +23,7 @@ Everything a feature needs comes from the context. It never reads the working di
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -34,9 +36,11 @@ from aiohttp import web
 
 from core.config import AppConfig
 
-FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "reflection", "consolidation", "guest_summary", "tts_say", "daily_brief", "settings_api", "memory_list", "backups_view"]
+FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "reflection", "consolidation", "guest_summary", "episodes", "tts_say", "daily_brief", "settings_api", "memory_list", "backups_view"]
 
 # In this order: what the reflection adds to the facts is tidied by the consolidation of the same night.
+
+TICK_TIMEOUT_S = 900.0  # the nightly passes make several model calls, but one that never answers must not stop all the rest
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -93,7 +97,8 @@ async def tick_features(features: Sequence[Any], now: datetime) -> None:
         if tick is None:
             continue
         try:
-            await tick(now)
+            async with asyncio.timeout(TICK_TIMEOUT_S):
+                await tick(now)
         except Exception as exc:  # noqa: BLE001 - one feature must not stop the others, or the scheduler
             print(f"companion service: {type(feature).__name__} tick failed ({type(exc).__name__})", file=sys.stderr)
 

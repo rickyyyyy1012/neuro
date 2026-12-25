@@ -35,7 +35,7 @@ RAW = {"reply": "hi", "mood_delta": {"energy": 0.1, "mischief": 0.1}, "new_memor
 def test_the_default_is_the_prompt_she_always_had() -> None:
     assert COMPANION_SYSTEM_PROMPT.startswith("You are Neuro, a sharp-tongued, playful AI companion: dry, teasing, and warm underneath.\n\n- Reply")
     assert "\n- Dry wit over slapstick; deadpan lands best." in COMPANION_SYSTEM_PROMPT
-    assert "drop the jokes and be kind.\n- Memories and the summary" in COMPANION_SYSTEM_PROMPT
+    assert "drop the jokes and be kind.\n- Before a reply with a sum" in COMPANION_SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize("name", PERSONALITIES)
@@ -375,9 +375,8 @@ async def test_a_reaction_to_the_answer_stays_out_of_the_chat(tmp_path: Path, mo
     bridge, turns = Commands(tmp_path).bot.bridge, []
     bridge.bot_user_id = 99
 
-    async def send_turn(text: str, *_args: Any, **_kw: Any) -> bool:
+    async def send_chat(text: str, *_args: Any, **_kw: Any) -> None:
         turns.append(text)
-        return True
 
     async def react_to(content: str) -> None:
         async def fetch_message(_id: int) -> Any:
@@ -387,7 +386,7 @@ async def test_a_reaction_to_the_answer_stays_out_of_the_chat(tmp_path: Path, mo
         await bridge.on_reaction(types.SimpleNamespace(
             user_id=OWNER_ID, channel_id=CHANNEL_ID, message_id=5, member=None, emoji="\u2764"))
 
-    monkeypatch.setattr(bridge, "_send_turn", send_turn)
+    monkeypatch.setattr(bridge.service, "send_chat", send_chat, raising=False)
     for chosen in PERSONALITIES.values():
         await react_to(chosen.switched)
     assert turns == []

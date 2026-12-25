@@ -35,15 +35,17 @@ Windows, and you need to be comfortable with pasting commands into PowerShell an
 
 **By herself**
 
+- Takes notes on every conversation, so that she still knows next week what you talked about today.
 - Saves facts about you and finds them again by meaning. Once a day, or after ten new ones, she merges duplicates and retires what
   is out of date.
-- Uses tools while she answers: sets a reminder, looks something up, forgets something, rolls dice.
+- Takes corrections to heart: "stop ending every message with a question" holds from then on.
+- Uses tools while she answers: sets a reminder, also one that repeats ("every weekday at 8:30"), looks something up, forgets something, rolls dice.
 - Has moods that drift as you talk, and can speak up by herself soon after you go quiet. That is off until you set `[idle] proactive_max_per_hour`.
 
 **On your PC**
 
 - A terminal chat, a tray icon, and a desktop app with pages for chat, memory, backups, settings and status.
-- A 3D map of her memories in the browser, where you can pin, boost or forget them.
+- A 3D map of her memories in the browser, where you can pin, boost or forget them. The desktop app also lists her notes on your conversations.
 - Hourly backups of her memory and your chats, and a command that puts one back.
 
 ## How it fits together
@@ -66,8 +68,8 @@ One local service holds her character, memory and chat history. The Discord bot,
 to it. She remembers the same things everywhere, and you can go on with your Discord chat on the PC: it is called `Companion` (press F4
 in the terminal).
 
-For each message, except in roleplays, the service builds a prompt from her character and mood, a running summary, up to five memories
-that match, and the last 30 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
+For each message, except in roleplays, the service builds a prompt from her character and mood, a running summary, notes on your last
+conversations, up to five memories that match, and the last 30 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
 
 ## What you need
 
@@ -346,12 +348,11 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
 - **Small corrections.** `/note add stop ending every message with a question` stays in force until you remove it with
   `/note remove <number>` (the number is in `/note list`). She keeps the last 40.
 - **Her voice.** Put the id of another voice from [Fish Audio](https://fish.audio) into `voice_id`, under `[tts]`.
-- **Her name.** There is no setting for it. It is written into the prompts in `core/persona.py` and in five files in `core/features/`:
-  `diary.py`, `daily_brief.py`, `guest_summary.py`, `consolidation.py` and `reflection.py`.
+- **Her name.** There is no setting for it. It is written into the prompts in `core/persona.py` and in six files in `core/features/`:
+  `diary.py`, `daily_brief.py`, `guest_summary.py`, `episodes.py`, `consolidation.py` and `reflection.py`.
 
 All settings are in [`config.toml`](config.toml), with a comment where the name does not say enough. Restart Neuro after a change. The
-desktop app has a page that explains them all; a few, such as the Discord ids, can only be changed in the file. The first time you save
-in the app, or with F1 or F3 in the terminal, the comments in the file are lost.
+desktop app has a page that explains them all; a few, such as the Discord ids, can only be changed in the file.
 
 These are the ones people tend to look for:
 
@@ -364,7 +365,7 @@ These are the ones people tend to look for:
 | `[discord] barge_in` | `true` | you can interrupt her by talking. If she keeps interrupting herself, use headphones or turn this off |
 | `[discord] log_voice_transcripts` | `true` | posts what you said in a call as text |
 | `[discord] channels` | `{}` | more channels, each with a chat of its own. List the main one too, or she stops answering there |
-| `[companion] max_reply_chars` | `300` | the longest reply, except in roleplays |
+| `[companion] max_reply_chars` | `800` | the longest reply, except in roleplays |
 | `[idle] proactive_max_per_hour` | `0` | how often she may speak up by herself, without an answer from you. `0` = never |
 | `[brief] enabled` | `false` | a message every morning: yesterday, today's reminders, something she remembered, a bit of her diary |
 | `[tools] enabled` | `true` | she may set reminders, search the web and forget things by herself. She saves facts even without it |
@@ -381,9 +382,9 @@ This is what leaves your PC:
 
 | It goes to | What | When |
 |---|---|---|
-| Google (Gemini) | your message and picture, the last 30 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, each reaction to one of hers, and when she speaks up by herself |
+| Google (Gemini) | your message and picture, the last 30 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, and when she speaks up by herself |
 | Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
-| Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, the diary, the daily brief, the nightly tidying and reflection, `/doc ask` and `/search` |
+| Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, her notes on each conversation, the diary, the daily brief, the nightly tidying and reflection, `/doc ask` and `/search` |
 | Fish Audio | the text that she speaks | in calls and with `/say` |
 | LangSearch | the words she searches for | web search |
 | Discord | everything you write to her, on the PC too unless `mirror_terminal = false`, files you give her, her answers, and the sound of the call | while the bot runs |

@@ -234,8 +234,7 @@ async def test_reactions_show_in_the_terminal(rig: Rig) -> None:
                 s.ws_connect(url, params={"token": rig.server.token, "client": "discord"}) as disc:
             text = '[ricky reacted \U0001f44d to your message: "hm"]'
             await disc.send_json({"type": "chat", "text": text, "source": "discord-reaction"})
-            await _until(lambda: rig.last(1) == [("assistant", f"you said: {text}")])
-            assert rig.last(2)[0] == ("user", '[discord reaction] ricky reacted \U0001f44d to "hm"')
+            await _until(lambda: rig.last(1) == [("user", '[discord reaction] ricky reacted \U0001f44d to "hm"')])
 
 
 async def test_switching_chats_while_attached(rig: Rig) -> None:

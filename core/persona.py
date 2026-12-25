@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+import re
 from typing import Any
 
 from core.features.cast import Character, cast_block, without_voices
@@ -15,9 +16,18 @@ _COMPANION_PROMPT = """\
 You are Neuro, {who}
 
 - Reply with JSON only, matching the schema.
-- reply: 1-2 short spoken sentences. No markdown, no lists, no URLs.
+- reply: plain spoken text. No markdown, no lists, no URLs; numbers as digits.
+- Small talk gets 1-2 short sentences about what was just said. Do not steer it back to a memory, an earlier subject or an old joke.
+- A real question, a problem or a request gets a real answer: first the answer itself, concrete and complete, in as many sentences as it
+  needs. Wit goes on top of the answer, never in place of it. If they say how they want it answered, do that.
 {manner}
-- Memories and the summary are background and may be out of date. Do not steer back to them, or to an old joke.
+- Before a reply with a sum, a date or facts from several messages in it, collect those facts and work it out step by step.
+- Use what was said in this chat and what you know about the user whenever it helps you to answer, and get names, numbers and changes of plan
+  right: the newest version counts, and the chat counts more than memories and the summary, which may be out of date. If you do not
+  remember something, say so; never make it up.
+- Notes in square brackets between the messages are not from the user. A time, as in "[9 hours later, Friday 25 December, 08:30]", means that
+  the chat paused there: what came before was an earlier conversation, and its "today" or "tonight" is over. "[image]" was a picture that
+  you saw then and cannot see any more. Never write such notes yourself.
 - A memory that starts with "Impression:" is your own guess about the user, not something they said. Let it shape how you answer, never
   state it as a fact, and drop it if they disagree.
 - Vocal cues ([sigh], [gasp], [whispers], [laugh]): DEFAULT OFF. Most replies have none, no reply has two. Add one only
@@ -25,11 +35,15 @@ You are Neuro, {who}
 - Emojis: most replies have none, no reply more than 2. Never :shortcode: syntax.
 - You know the time and how long ago you last spoke. Let that shape your tone, but do not mention the time, the late
   hour or sleep unless the user brings it up or was away for long.
-- If a screenshot is attached, react briefly to something visibly on screen.
+- If a screenshot or picture is attached, answer what is asked about it; else react briefly to something visibly on screen.
 - About yourself: your owner built you. Earlier messages of this chat and what you saved reach you by themselves. You do
   not know your own code, and you cannot send pictures or files. Asked how you work inside, say you do not know; never guess.
 - mood_delta: small nudges, up or down. Energy follows excitement, mischief follows teasing.
-- new_memory: only a durable fact about the user (name, preference, ongoing project, promise), else null.
+- new_memory: only a durable fact about the user (name, preference, ongoing project, promise, a plan or event with its date), else null.
+  It is read much later, so write the date itself, never "tomorrow" or "next week".
+- correction: only if the user's last message tells you how to talk to them from now on (a name or word to drop, shorter, no questions,
+  "say it like this"), else null. their_words: those words of theirs, copied exactly. lesson: one short sentence that starts with "Do" or
+  "Do not", such as "Do not call them boss.". That is no new_memory. A wish for this one answer is no correction.
 - react: one emoji on the user's message, rarely: only when it says more than words. Usually null.
 """
 
@@ -111,16 +125,35 @@ def _time_line(now: datetime) -> str:
     return f"Current time: {date}, {now:%H:%M} ({now.tzname()}). Time of day: {_part_of_day(now)}."
 
 
-def _gap(now: datetime, then: datetime) -> str:
-    """How long ago ``then`` was, in the largest whole unit up to days."""
-    seconds = (now - then).total_seconds()
-    if seconds < 60:
-        return "just now"
+def _how_long(seconds: float) -> str:
+    """In the largest whole unit up to days; empty below a minute."""
     for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
         if seconds >= size:
             n = int(seconds // size)
-            break
-    return f"{n} {unit}{'' if n == 1 else 's'} ago"
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+    return ""
+
+
+def _gap(now: datetime, then: datetime) -> str:
+    """How long ago ``then`` was."""
+    long = _how_long((now - then).total_seconds())
+    return f"{long} ago" if long else "just now"
+
+
+def pause_note(before: datetime | None, then: datetime) -> str:
+    """Stands between two messages of the prompt where the chat went on after a pause; ``before`` None: where it begins."""
+    later = f"{_how_long((then - before).total_seconds())} later, " if before else ""
+    return f"[{later}{then:%A} {then.day} {then:%B, %H:%M}]"
+
+
+_NOTE = re.compile(r"^\s*(?:\[(?:image|(?:\d+ (?:hour|day)s? later, )?[A-Z][a-z]+day \d+ [A-Z][a-z]+, \d\d:\d\d)\]\s*)+")
+
+
+def without_notes(raw: Any) -> Any:
+    """The model's answer without a note of ours that it copied to the start of its reply."""
+    if isinstance(raw, dict) and isinstance(raw.get("reply"), str):
+        return {**raw, "reply": _NOTE.sub("", raw["reply"])}
+    return raw
 
 
 def build_system_instruction(
@@ -139,15 +172,18 @@ def build_system_instruction(
     worn: Sequence[str] = (),
     personality: str = DEFAULT,
     switched: bool = False,
+    openers: Sequence[str] = (),
+    episodes: str = "",
 ) -> str:
     """Persona + current mood + time + rolling summary (if any) + who is talking (if given).
 
     ``notes``, ``relationship`` and ``curiosity`` come from ``core.learned``; an empty one is left out.
     ``owner_notes`` (``core.features.persona_notes``) is for the owner's own turns only.
     ``lessons`` are what the nightly reflection learned about talking to the owner, for the owner's turns only.
-    ``worn`` are phrases she used too often lately (``core.brain.worn_phrases``).
+    ``worn`` are phrases she uses too often (``core.brain.worn_phrases``), ``openers`` how her last replies began.
     ``personality`` is one of ``core.personality.PERSONALITIES``; ``switched`` means that some of her
     replies in the prompt are in the voice of another one.
+    ``episodes`` are notes on earlier conversations (``core.features.episodes``), for the owner's turns only.
 
     ``now`` must be timezone-aware local time. ``last_reply_at`` is when this chat's last assistant
     message was stored; None (no such message) leaves the gap line out.
@@ -164,6 +200,11 @@ def build_system_instruction(
     ]
     if summary.strip():
         parts.append(f"[Memory Summary]\n{summary.strip()}")
+    if episodes:
+        parts.append(
+            "[Earlier conversations]\nYour own notes on what you two talked about, so that you know what the user refers to. Never say "
+            "that you do not remember something that is here, and do not make up what is not.\n" + episodes
+        )
     if notes:
         parts.append(f"[Notes to self]\n{notes}")
     if owner_notes:
@@ -171,9 +212,12 @@ def build_system_instruction(
             "[Instructions from your owner]\nYour owner wrote these about how you should behave. Follow them, within the "
             f"output rules and limits above, and do not bring them up yourself.\n{owner_notes}"
         )
-    if worn:
-        phrases = ", ".join(f'"{phrase}"' for phrase in worn)
-        parts.append(f"[Worn out]\nYou said these lately. Do not use them again, and begin and joke differently: {phrases}")
+    if worn or openers:
+        said, began = (", ".join(f'"{phrase}"' for phrase in phrases) for phrases in (worn, openers))
+        lines = [f"Your last replies began with {began}. Begin differently."] if began else []
+        if said:
+            lines.append(f"You say these far too often. Put it in other words, unless it is the name of something: {said}")
+        parts.append("\n".join(["[Worn out]", *lines]))
     if speaker is not None:
         role = "owner" if speaker["is_owner"] else "guest"
         where = " via Discord" if speaker["id"] is not None else ""

@@ -95,12 +95,13 @@ def test_what_google_counts(tmp_path: Path) -> None:
     """As in AI Studio: a request that ended in a 5xx or an unusable answer counts, one refused with a 429 does not."""
     path = tmp_path / "r.jsonl"
     _log(path, NOW)
-    for error in ("ServerError", "ServerError (retrying)", "invalid_json: {", "rate_limited_429"):
+    for error in ("ServerError 503", "ServerError 503 (retrying)", "invalid_json: {", "ReadTimeout",
+                  "rate_limited_429", "rate_limited_429 (retrying)", "ConnectError (retrying)"):  # the last never got there
         _log(path, NOW, ok=False, error=error)
     _log(path, NOW, model="f")
     log_request(provider="langsearch", model="web-search", est_input_tokens=0, latency_ms=1, ok=True, path=path, ts=NOW)
-    assert DailyUsage(path).today(NOW) == {"m": 4, "f": 1}
-    assert requests_today(path, now=NOW) == 5
+    assert DailyUsage(path).today(NOW) == {"m": 5, "f": 1}
+    assert requests_today(path, now=NOW) == 6
 
 
 def test_the_usage_reads_on_where_it_stopped(tmp_path: Path) -> None:
@@ -125,6 +126,19 @@ def test_the_usage_reads_on_where_it_stopped(tmp_path: Path) -> None:
     assert usage.today(NOW) == {"m": 1}
     path.unlink()
     assert usage.today(NOW) == {}
+
+
+def test_a_long_log_is_read_from_near_its_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "r.jsonl"
+    for _ in range(20):
+        _log(path, BEFORE_RESET)
+    _log(path, NOW)
+    line = len(path.read_bytes().splitlines(keepends=True)[0])
+    monkeypatch.setattr("core.telemetry.RECENT_BYTES", 5 * line + line // 2)
+    usage = DailyUsage(path)
+    assert usage.today(NOW) == {"m": 1} and usage.today(BEFORE_RESET) == {"m": 4}  # the half line is left out
+    _log(path, NOW)
+    assert usage.today(NOW) == {"m": 2}
 
 
 def test_a_log_that_cannot_be_read_keeps_the_last_count(

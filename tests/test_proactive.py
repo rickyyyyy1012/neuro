@@ -194,7 +194,7 @@ async def test_recent_chat_blocks_proactive(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("client", "source"), [
-    ("terminal", None), ("discord", "discord"), ("discord", "discord-voice"), ("discord", "discord-reaction"),
+    ("terminal", None), ("discord", "discord"), ("discord", "discord-voice"),
 ])
 async def test_silence_puts_it_to_sleep_and_a_message_from_any_client_wakes_it(
     tmp_path: Path, client: str, source: str | None
