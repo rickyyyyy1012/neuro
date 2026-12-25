@@ -603,8 +603,8 @@ class CompanionBrain:
         spoken_to = user_text_to_save is not None  # not a proactive turn
         if not spoken_to and (earlier := unprompted(history_messages)):
             prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
-        # A message that is sent again takes the place of its first try.
-        missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and m["content"] != user_text_to_save]
+        # A message that is sent again, alone or in one turn with the next, takes the place of its first try.
+        missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and f"\n{m['content']}\n" not in f"\n{user_text_to_save}\n"]
         learned = None if in_roleplay else self._learned
         to_owner = memory_of == OWNER and not in_roleplay
         personality = selected(self.mood_path.parent) if to_owner else DEFAULT
@@ -655,7 +655,7 @@ class CompanionBrain:
             self.can_start_over = False
         except Exception:  # not a cancelled one: it starts over with more in it, or the client keeps what it asked
             if user_text_to_save is not None and keep_if_failed:
-                said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None}
+                said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None, "of": memory_of}
                 self._unanswered[chat_id] = [*missed, said][-MAX_UNANSWERED:]
             raise
         from_web = tools is not None and tools.read_the_web(turn_id)
@@ -681,7 +681,7 @@ class CompanionBrain:
         else:
             await self._store_fact(result.new_memory, memory_of)
             if user_text_to_save is not None:
-                said_now = "\n".join([*(m["content"] for m in missed), user_text_to_save])
+                said_now = "\n".join([*(m["content"] for m in missed if m["of"] == memory_of), user_text_to_save])
                 self._learn_from(memory_of, chat_id, said_now, result.reply, now, own_words=own_words, from_web=from_web)
             mood.apply_delta(result.mood_delta)
             try:

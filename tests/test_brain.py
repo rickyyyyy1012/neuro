@@ -471,6 +471,27 @@ async def test_what_was_said_in_a_failed_turn_is_not_lost(tmp_path: Path) -> Non
     assert [text for _, text in _texts(model.calls[-1]["contents"])].count("same again") == 1
     assert [m["content"] for m in brain.history.load_messages(chat)].count("same again") == 1
 
+    await fails("said twice")
+    await brain.companion_turn("said twice\nand more", chat)  # typed again, and the next message became one turn with it
+    assert "said twice" not in [text for _, text in _texts(model.calls[-1]["contents"])]
+    assert [m["content"] for m in brain.history.load_messages(chat)][-2:] == ["said twice\nand more", GOOD["reply"]]
+
+
+async def test_a_failed_message_of_a_guest_is_not_noted_as_the_owners(tmp_path: Path) -> None:
+    model = _FakeModel()
+    memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
+    brain = _brain(tmp_path, model, memory)
+    chat = brain.companion_chat_id()
+    model.raw = {**GOOD, "reply": ""}
+    with pytest.raises(BrainValidationError):
+        await brain.companion_turn("I have a secret", chat, speaker={"id": "42", "name": "Alice", "is_owner": False})
+    model.raw = dict(GOOD)
+    await brain.companion_turn("hi", chat)
+    assert "I have a secret" in [m["content"] for m in brain.history.load_messages(chat)]  # everybody saw it in the channel
+    assert [turn["user"] for turn in memory.learned.waiting_turns("owner")] == ["hi"]
+    assert [exchange["user"] for exchange in memory.learned.waiting_exchanges()] == ["hi"]
+    memory.close()
+
 
 async def test_trouble_with_memory_or_files_does_not_cost_the_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
