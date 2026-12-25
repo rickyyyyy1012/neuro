@@ -175,7 +175,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             log.warning("could not unarchive a roleplay thread (%s)", type(exc).__name__)
 
     async def on_reaction(self, payload: Any) -> None:
-        """Someone put an emoji on a message: if it is one of Neuro's, that is a chat turn."""
+        """Someone put an emoji on a message: if it is one of Neuro's, she remembers it. She does not answer it."""
         if payload.user_id == self.bot_user_id or self.config.chat_for(payload.channel_id) is None:
             return
         if payload.member is not None and payload.member.bot:
@@ -197,8 +197,9 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         name = owner if is_owner else payload.member.display_name if payload.member is not None else "someone"
         text = f'[{name} reacted {payload.emoji} to your message: "{message.content[:REACTION_QUOTE_CHARS]}"]'
         speaker = {"id": str(payload.user_id), "name": name, "is_owner": is_owner}
-        if not await self._send_turn(text, channel, speaker, source="discord-reaction"):
-            await send(channel, SERVICE_DOWN)
+        # No request to wait for, and not worth a word in the channel if the service is away.
+        await self.service.send_chat(text, chat_id=self.config.chat_for(payload.channel_id), speaker=speaker,
+                                     source="discord-reaction", channel_id=payload.channel_id)
 
     def _track(self, request_id: str, message: Any) -> None:
         self._messages[request_id] = message

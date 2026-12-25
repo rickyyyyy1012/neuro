@@ -594,11 +594,16 @@ async def test_a_proactive_turn_knows_what_she_brought_up_before(tmp_path: Path)
     assert first.endswith("Choose another subject:\n- How is the cake?") and second == "hey"
 
 
-async def test_reaction_turn_hides_quoted_cues_from_the_model(tmp_path: Path) -> None:
+async def test_a_reaction_costs_no_request_and_is_in_the_next_prompt(tmp_path: Path) -> None:
     model = _FakeModel()
-    text = '[ricky reacted \U0001f44d to your message: "[sigh] fine"]'
-    await _brain(tmp_path, model).companion_turn(text, input_source="discord-reaction")
-    assert model.calls[0]["contents"][-1]["parts"][0]["text"] == '[ricky reacted \U0001f44d to your message: "fine"]'
+    brain = _brain(tmp_path, model)
+    await brain.companion_turn("one", chat_id="Friends", input_source="discord")
+    await brain.note_reaction('[ricky reacted \U0001f44d to your message: "[sigh] fine"]', "Friends")
+    assert len(model.calls) == 1
+    await brain.companion_turn("two", chat_id="Friends", input_source="discord")
+    shown = [content["parts"][0]["text"] for content in model.calls[1]["contents"]]
+    assert shown[-2:] == ['[ricky reacted \U0001f44d to your message: "fine"]', "two"]  # without our own cue
+    assert len(brain.history.list_chats()) == 1
 
 
 def _inline_parts(contents: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
@@ -675,7 +680,7 @@ async def test_discord_chats_are_found_by_title_and_never_mixed(tmp_path: Path) 
     brain = _brain(tmp_path, _FakeModel())
     await brain.companion_turn("private", chat_id="Companion", input_source="discord")
     await brain.companion_turn("one", chat_id="Friends", input_source="discord")
-    await brain.companion_turn("two", chat_id="Friends", input_source="discord-reaction")
+    await brain.note_reaction("two", "Friends")
     chats = {c.title: c.id for c in brain.history.list_chats()}
     assert set(chats) == {"Companion", "Friends"}
 

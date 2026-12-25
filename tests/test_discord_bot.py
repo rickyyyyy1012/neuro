@@ -249,20 +249,19 @@ def _reaction(emoji: Any = None, *, user_id: int = OWNER_ID, channel_id: int = C
 @pytest.mark.parametrize(("emoji", "shown"), [
     (discord.PartialEmoji(name=THUMB), THUMB), (discord.PartialEmoji(name="kek", id=12), "<:kek:12>"),
 ])
-async def test_reaction_on_a_bot_message_is_a_chat_turn(emoji: Any, shown: str) -> None:
+async def test_a_reaction_on_a_bot_message_is_passed_on_and_not_waited_for(emoji: Any, shown: str) -> None:
     bridge, channel, service = _bridge(owner_name="sam", owner_user_id=OWNER_ID)
     channel.messages[555] = _referenced("y" * 300)
     await bridge.on_reaction(_reaction(emoji))
     sent, = service.sent
     assert sent["text"] == f'[sam reacted {shown} to your message: "{"y" * 200}"]'
-    assert sent["source"] == "discord-reaction" and sent["chat_id"] == "Companion" and sent["request_id"]
+    assert sent["source"] == "discord-reaction" and sent["chat_id"] == "Companion"
     assert sent["speaker"] == {"id": "7", "name": "sam", "is_owner": True}
-    # our own turn is not echoed; its reply is posted
-    await bridge.on_event({"type": "user_message", "source": "discord-reaction", "text": sent["text"],
-                           "request_id": sent["request_id"]})
-    await bridge.on_event({"type": "reply", "reply": "ha", "input_source": "discord-reaction", "display": "all",
-                           "request_id": sent["request_id"]})
-    assert channel.sent == ["ha"]
+    await bridge.on_event({"type": "user_message", "source": "discord-reaction", "text": sent["text"], "request_id": None})
+    assert channel.sent == [] and not bridge._pending and not bridge._typing_tasks  # noqa: SLF001
+    service.up = False
+    await bridge.on_reaction(_reaction(emoji))
+    assert channel.sent == []
 
 
 async def test_a_guests_reaction_in_a_second_channel() -> None:
@@ -272,8 +271,7 @@ async def test_a_guests_reaction_in_a_second_channel() -> None:
     sent, = service.sent
     assert sent["text"] == f'[Alice reacted {THUMB} to your message: "hm"]' and sent["chat_id"] == "Friends"
     assert sent["speaker"] == {"id": "8", "name": "Alice", "is_owner": False}
-    await bridge.on_event(_reply(sent["request_id"], source="discord-reaction"))
-    assert friends.sent == ["ok"] and main.sent == [] and main.fetched == []
+    assert main.fetched == []
 
 
 async def test_ignored_reactions() -> None:

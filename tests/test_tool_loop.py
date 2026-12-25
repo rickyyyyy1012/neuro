@@ -180,12 +180,11 @@ async def test_a_web_page_cannot_get_a_fact_into_the_memory(tmp_path: Path) -> N
 
 
 async def test_turns_that_get_no_tools(tmp_path: Path) -> None:
-    client = Client(*[answer()] * 5)
+    client = Client(*[answer()] * 4)
     config = _config()
     brain = _brain(tmp_path, client, FakeTools(), config)
     roleplay = brain.history.create_roleplay_chat("Space", "On a ship.")
     await brain.companion_turn("hi", chat_id=roleplay)
-    await brain.companion_turn("hi", chat_id="Friends", input_source="discord-reaction", speaker=GUEST)
     await brain.companion_turn("hi", input_source="watch")
     await brain.proactive_turn("say hi")
     config.tools.enabled = False

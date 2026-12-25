@@ -20,8 +20,7 @@ from discord_bot.client import NeuroBot  # noqa: E402
 from discord_bot.config import DiscordConfig  # noqa: E402
 from discord_bot.service_client import ServiceClient  # noqa: E402
 from tests.test_discord_bot import (  # noqa: E402
-    CHANNEL_ID, OWNER_ID, FakeChannel, FakeService, _bridge, _http_error, _message, _reaction, _referenced, _reply,
-    _two_channels,
+    CHANNEL_ID, OWNER_ID, FakeChannel, FakeService, _bridge, _http_error, _message, _reply, _two_channels,
 )
 
 OWNER = types.SimpleNamespace(id=OWNER_ID, display_name="Ric")
@@ -193,12 +192,7 @@ async def _speech(bridge: Bridge, _channel: FakeChannel) -> None:
     await bridge.on_speech(OWNER_ID, "Ric", "hello")
 
 
-async def _react(bridge: Bridge, channel: FakeChannel) -> None:
-    channel.messages[555] = _referenced("hm")
-    await bridge.on_reaction(_reaction())
-
-
-@pytest.mark.parametrize("ask", [_screenshot, _watch, _speech, _react])
+@pytest.mark.parametrize("ask", [_screenshot, _watch, _speech])
 async def test_every_kind_of_turn_shows_it(ask: Any) -> None:
     bridge, channel, service = _bridge(owner_user_id=OWNER_ID)
     await ask(bridge, channel)

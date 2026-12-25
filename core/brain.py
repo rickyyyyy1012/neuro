@@ -44,7 +44,7 @@ TITLE_PROMPT = (
     "Give this roleplay scenario a short title of 3-6 words. Return ONLY the title, no quotes, no trailing punctuation."
 )
 # A timer, or an emoji on a message: nobody asked for anything, so these turns get no tools.
-SOURCES_WITHOUT_TOOLS = ("watch", "discord-reaction")
+SOURCES_WITHOUT_TOOLS = ("watch",)
 WORN_REPLIES = 150  # how many of her last replies are searched for phrases she repeats
 WORN_OPENERS = 3  # and how many of them for the words they begin with
 WORN_WORDS = 3
@@ -570,8 +570,7 @@ class CompanionBrain:
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
     ) -> BrainResult:
-        """``input_source`` (terminal | screenshot | discord | discord-reaction | discord-voice
-        | watch) routes the reply's display in the companion service; the schema and saved history are the same for
+        """``input_source`` (terminal | screenshot | discord | discord-voice | watch) routes the reply's display in the companion service; the schema and saved history are the same for
         every source.
         For the Discord sources and ``watch`` ``chat_id`` may also be a chat title (``[discord] channels``).
         ``reply_to`` is the Discord message being answered: prompt only, never saved.
@@ -585,8 +584,6 @@ class CompanionBrain:
         if chat_id and (input_source.startswith("discord") or input_source == "watch") and not self.history.exists(chat_id):
             # Never the Companion fallback: one channel's messages must not land in another's chat.
             chat_id = self._chat_titled(chat_id)
-        if input_source == "discord-reaction":
-            text = _strip_cues(text)  # it quotes one of our own past replies
         return await self._turn(
             prompt_text=text or "(look at this)",
             query=text,
@@ -600,6 +597,27 @@ class CompanionBrain:
             may_use_tools=input_source not in SOURCES_WITHOUT_TOOLS,
             reflect=input_source != "watch",  # those are a timer's words, not the owner's
         )
+
+    async def note_reaction(self, text: str, chat_id: str | None = None, speaker: dict[str, Any] | None = None) -> None:
+        """An emoji on one of her messages, as a line of text. It is feedback, not a question: no model call, no reply.
+
+        The next prompt shows it, because it is in the chat, and the nightly reflection learns from it.
+        """
+        text = _strip_cues(text)  # it quotes one of our own past replies
+        if not text:
+            return
+        if not chat_id:
+            chat_id = self.companion_chat_id()
+        elif not self.history.exists(chat_id):
+            chat_id = self._chat_titled(chat_id)
+        self._save_message(chat_id, "user", text)
+        learned = self._learned if self.history.roleplay_scenario(chat_id) is None else None
+        if learned is None or speaker_key(speaker) != OWNER or not self.config.reflection.enabled:
+            return
+        try:
+            learned.log_for_reflection(text, "", self._clock().isoformat())
+        except (OSError, ValueError) as exc:
+            print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
     async def roleplay_title(self, scenario: str) -> str:
         """A short title for a new roleplay: one small model call, which may fail or return an empty title."""

@@ -65,8 +65,9 @@ WS messages, server -> client:
 - ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?,
   "speaker"?}``
   before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only.
-  ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages, and
-  ``discord-voice`` for something said in a Discord call
+  ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages (that is kept for the next
+  prompt and the nightly reflection, without a model call, and gets no reply), and ``discord-voice`` for something said
+  in a Discord call
   A chat message that comes while another one is answered waits for its turn. Plain messages that one person sent to one
   chat meanwhile become one turn, with their texts on lines of their own: it has the ``request_id`` of the last, and
   ``merged`` (also in an error) lists those of the others. ``watch`` never waits, because its picture would be old.
@@ -193,6 +194,7 @@ class Brain(Protocol):
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
     ) -> Any: ...
+    async def note_reaction(self, text: str, chat_id: str | None = None, speaker: dict[str, Any] | None = None) -> None: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
     async def roleplay_title(self, scenario: str) -> str: ...
     async def record_turns(self, chat: str, turns: Any, speaker: dict[str, Any]) -> int | None: ...
@@ -851,6 +853,9 @@ class CompanionService:
         await self._announce_user_message(
             input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
         )
+        if input_source == "discord-reaction":  # feedback for her to learn from: a reply would be a second message
+            await self.brain.note_reaction(text, str(chat_id) if chat_id else None, speaker)
+            return
         try:
             result = await self.brain.companion_turn(
                 text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,

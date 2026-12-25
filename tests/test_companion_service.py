@@ -177,7 +177,7 @@ async def test_messages_sent_meanwhile_become_one_turn() -> None:
 
 
 @pytest.mark.parametrize("other", [
-    {"chat_id": "d"}, {"speaker": {**ALICE, "id": "43"}}, {"source": "discord-reaction"}, {"source": "discord-voice"},
+    {"chat_id": "d"}, {"speaker": {**ALICE, "id": "43"}}, {"source": "discord-voice"},
     {"reply_to": {"message_id": "1", "content": "x"}}, {"image_b64": "aGk="},
 ])
 async def test_what_does_not_belong_together_gets_turns_of_its_own_in_order(other: dict[str, Any]) -> None:
@@ -592,18 +592,20 @@ def test_display() -> None:
     assert "voice" not in shown and routing("voice")["input_source"] == "terminal"
 
 
-async def test_reaction_turns_are_answered_in_text_only() -> None:
-    assert "discord-reaction" in INPUT_SOURCES
-    server, base = await _start()
+async def test_a_reaction_is_noted_and_never_answered() -> None:
+    brain = FakeBrain()
+    server, base = await _start(brain=brain)
     q = {"token": server.token}
     try:
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other, \
                 s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
-            await disc.send_json({"type": "voice_state", "in_voice": True, "muted": False, "channel_id": 1})
-            await disc.send_json({"type": "chat", "text": "[r]", "source": "discord-reaction"})
-            message, reply = await _events(other, "reply")
+            await disc.send_json({"type": "chat", "text": "[r]", "source": "discord-reaction", "chat_id": "Friends",
+                                  "speaker": ALICE})
+            await disc.send_json({"type": "chat", "text": "hi"})
+            message, _, reply = await _events(other, "reply")
             assert message["type"] == "user_message" and message["source"] == "discord-reaction"
-            assert (reply["input_source"], reply["display"], reply["speak"]) == ("discord-reaction", "all", False)
+            assert reply["user_text"] == "hi" and [call[1] for call in brain.calls] == ["hi"]
+            assert brain.reactions == [("[r]", "Friends", ALICE)]
             await _until(lambda: not server._busy.locked())  # noqa: SLF001
             # a terminal cannot claim the source
             async with s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term:
