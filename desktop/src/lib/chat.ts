@@ -10,6 +10,9 @@ import type { ChatInfo, ErrorEvent, HistoryMessage, InputSource, ReplyEvent, Ser
 
 /** A turn is stored a moment before its event arrives. Both clocks are this PC's. */
 const STORED_BEFORE_MS = 10_000;
+/** A message is stored with its answer, which can take minutes if Gemini fails a few times. */
+const STORED_AFTER_MS = 15 * 60_000;
+const MAX_LABELS = 300; // of one chat
 const QUOTE_CHARS = 60;
 const EMPTY_TITLE = "New chat"; // the service's title for a chat without a message
 const IMAGE_ONLY = "[image]"; // what it stores for a message that is only an image
@@ -49,6 +52,13 @@ export interface Entry {
   requestId?: string;
 }
 
+/** What the history does not know of a message. The page keeps it for the next start of the app, so there is no text in it. */
+export interface Label extends Pick<Entry, "role" | "via" | "speaker" | "quote" | "image"> {
+  at: number;
+  /** Of the message: `textHash`. */
+  hash: string;
+}
+
 export interface ChatRef {
   /** null: a chat that we do not know, or that does not exist yet. */
   id: string | null;
@@ -76,6 +86,8 @@ export interface ChatState {
   history: Entry[] | null;
   live: Entry[];
   outgoing: Outgoing[];
+  /** By chat. The oldest are first. */
+  labels: Record<string, Label[]>;
   /** Chats that got an answer to this app, or an error, while another one was open. */
   unread: string[];
   /** What was shown of the chats that were open before. */
@@ -98,16 +110,20 @@ export type ChatAction =
   | { type: "disconnected" }
   | { type: "event"; event: ServiceEvent; at: number };
 
-export function initialState(openId?: string): ChatState {
+/** What the page has kept from the last time. A message that waited then may have been answered: the history will tell. */
+export type Kept = Partial<Pick<ChatState, "labels" | "outgoing">> & { openId?: string };
+
+export function initialState({ openId, labels = {}, outgoing = [] }: Kept = {}): ChatState {
   return {
-    chats: null, activeChat: null, openId, history: null, live: [], outgoing: [], unread: [], visited: {}, reloads: 0, lastKey: 0,
+    chats: null, activeChat: null, openId, history: null, live: [], labels, unread: [], visited: {}, reloads: 0, lastKey: 0,
+    outgoing: outgoing.map((message) => (message.state === "waiting" ? { ...message, state: "lost" } : message)),
   };
 }
 
 export function reduce(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "listed": {
-      return rescued(withOpenChat(nameChats({ ...state, chats: action.chats })));
+      return rescued(withOpenChat(nameChats({ ...state, chats: action.chats, labels: labelsOf(state, action.chats) })));
     }
     case "status":
       return { ...state, activeChat: action.activeChat };
@@ -175,7 +191,7 @@ function deleted(state: ChatState, chatId: string): ChatState {
     unread: state.unread.filter((id) => id !== chatId),
   });
   const { [chatId]: _gone, ...visited } = next.visited;
-  return { ...next, visited };
+  return { ...next, visited, labels: labelsOf(next, next.chats ?? []) };
 }
 
 function created(state: ChatState, chatId: string, title: string, at: number): ChatState {
@@ -227,6 +243,46 @@ export function shownChats({ chats, openId, outgoing }: Pick<ChatState, "chats" 
   });
 }
 
+// ----------------------------------------------------------------- labels
+
+/** cyrb53: short, and good enough to tell the messages of a few minutes apart. */
+export function textHash(text: string): string {
+  let [a, b] = [0xdeadbeef, 0x41c6ce57];
+  for (const letter of text.trim()) {
+    const code = letter.codePointAt(0)!;
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+
+/** Those of the chats that still exist. */
+function labelsOf({ labels }: ChatState, chats: ChatInfo[]): ChatState["labels"] {
+  const gone = Object.keys(labels).filter((id) => !chats.some((chat) => chat.chat_id === id));
+  return gone.length ? Object.fromEntries(Object.entries(labels).filter(([id]) => !gone.includes(id))) : labels;
+}
+
+function withLabels(labels: ChatState["labels"], chatId: string | null | undefined, entries: Omit<Entry, "key">[]): ChatState["labels"] {
+  const added = entries.flatMap(({ role, text, at, via, speaker, quote, image }): Label[] =>
+    via && at !== null ? [{ role, at, hash: textHash(text), via, speaker, quote, image }] : []);
+  return chatId && added.length ? { ...labels, [chatId]: [...(labels[chatId] ?? []), ...added].slice(-MAX_LABELS) } : labels;
+}
+
+function putLabels(history: Entry[], labels: Label[] = []): void {
+  if (!labels.length) return;
+  const hashes = history.map(({ text }) => textHash(text));
+  let next = 0;
+  for (const { hash, at, ...label } of labels) {
+    const index = history.findIndex((old, i) => i >= next && hashes[i] === hash && old.role === label.role
+      && (old.at ?? 0) >= at - STORED_BEFORE_MS && (old.at ?? 0) <= at + STORED_AFTER_MS);
+    if (index === -1) continue;
+    history[index] = { ...label, ...history[index] };
+    next = index + 1;
+  }
+}
+
 // ------------------------------------------------------------- transcript
 
 function stored(message: HistoryMessage, index: number): Entry {
@@ -245,9 +301,9 @@ function isStoredAs(entry: Entry, old: Entry): boolean {
 /** The history replaces what is shown, except for what came in after it was read. Messages of other chats go. */
 function load(state: ChatState, messages: HistoryMessage[], askedAt: number): ChatState {
   const history = messages.map(stored);
+  putLabels(history, state.labels[state.openId ?? ""]);
   let next = 0;
-  const known = [...(state.history ?? []).filter((entry) => entry.via), ...state.live.filter(ofOpenChat)];
-  const live = known.filter((entry) => {
+  const live = state.live.filter(ofOpenChat).filter((entry) => {
     const index = history.findIndex((old, i) => i >= next && isStoredAs(entry, old));
     if (index === -1) return (entry.at ?? 0) >= askedAt;
     history[index] = { ...entry, ...history[index] }; // it keeps its label
@@ -273,9 +329,10 @@ function isLoaded(state: ChatState, turn: Entry[]): boolean {
 /** Adds what belongs together, all of one chat. */
 function append(state: ChatState, entries: Omit<Entry, "key">[], chat?: ChatRef): ChatState {
   let { lastKey } = state;
+  const labels = withLabels(state.labels, chat ? chat.id : state.openId, entries);
   const turn = entries.map((entry) => ({ ...entry, key: `live-${++lastKey}`, ...(chat && { chat }) }));
-  if (!chat && isLoaded(state, turn)) return state;
-  return { ...state, live: [...state.live, ...turn], lastKey };
+  if (!chat && isLoaded(state, turn)) return { ...state, labels };
+  return { ...state, live: [...state.live, ...turn], labels, lastKey };
 }
 
 // ----------------------------------------------------------------- events
@@ -353,8 +410,9 @@ function onReply(state: ChatState, event: ReplyEvent, at: number): ChatState {
     chat = otherChat(state, event.chat_id);
   }
   next = append(next, turn, chat);
-  // An event does not say which roleplay character speaks, only the history does.
-  return !chat && next.history?.some((entry) => entry.as) ? { ...next, reloads: next.reloads + 1 } : next;
+  // An event does not say which roleplay character speaks, only the history does. Before the first answer nobody knows whether it is one.
+  const maybeRoleplay = next.history?.some((entry) => entry.as) || !next.history?.some((entry) => entry.role === "assistant");
+  return !chat && maybeRoleplay ? { ...next, reloads: next.reloads + 1 } : next;
 }
 
 /** Whether a "user_message" event has already shown it. Those come only from Discord. */

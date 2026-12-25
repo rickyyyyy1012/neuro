@@ -8,13 +8,13 @@ import {
   unansweredOf,
 } from "../lib/chat";
 import { parseTime } from "../lib/format";
+import { type Drafts, keep, readKept } from "../lib/kept";
 import { CopyButton, Markdown } from "../lib/markdown";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { ChatInfo } from "../lib/types";
 import "./chat.css";
 
-const OPEN_CHAT = "neuro.chat.open"; // in localStorage
 const NEW = ""; // key of the draft of a chat that does not exist yet
 const UNREACHABLE = "Neuro's service does not answer.";
 const SHOWN = 200; // messages; the ones before come with a button
@@ -23,18 +23,11 @@ const AT_END_PX = 48;
 
 const textOf = (error: unknown) => (error instanceof Error && error.message ? error.message : UNREACHABLE);
 
-function remembered(): string | undefined {
-  try {
-    return localStorage.getItem(OPEN_CHAT) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export default function ChatPage({ active }: { active: boolean }) {
   const { info, api, connected, sendChat, subscribe } = useService();
-  const [state, dispatch] = useReducer(reduce, undefined, () => initialState(remembered()));
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [kept] = useState(readKept);
+  const [state, dispatch] = useReducer(reduce, kept, initialState);
+  const [drafts, setDrafts] = useState<Drafts>(kept.drafts);
   const [listProblem, setListProblem] = useState<string | null>(null);
   const [loadProblem, setLoadProblem] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -108,12 +101,11 @@ export default function ChatPage({ active }: { active: boolean }) {
   }, [api, connected, openId, state.reloads, attempt, refreshChats]);
 
   useEffect(() => {
-    try {
-      if (openId) localStorage.setItem(OPEN_CHAT, openId);
-    } catch {
-      // then the newest chat is opened next time
-    }
+    if (openId) keep("open", openId);
   }, [openId]);
+  useEffect(() => keep("labels", state.labels), [state.labels]);
+  useEffect(() => keep("outgoing", state.outgoing), [state.outgoing]);
+  useEffect(() => keep("drafts", drafts), [drafts]);
 
   useEffect(() => {
     if (active) composer.current?.focus();
