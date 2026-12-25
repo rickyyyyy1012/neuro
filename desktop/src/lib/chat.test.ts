@@ -398,6 +398,7 @@ describe("texts", () => {
   it("explains an error", () => {
     expect(problemText({ error: "GeminiError", detail: "invalid JSON" })).toBe("Neuro could not answer: invalid JSON");
     expect(problemText({ error: "RuntimeError" })).toBe("Neuro could not answer: RuntimeError");
+    expect(problemText({ error: "timeout", detail: "120 s" })).toContain("took too long");
   });
 
   it("makes a sentence of a reaction only", () => {

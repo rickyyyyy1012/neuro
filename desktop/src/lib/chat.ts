@@ -20,6 +20,7 @@ const IMAGE_ONLY = "[image]"; // what it stores for a message that is only an im
 const NOT_ANSWERED = "The connection was lost before an answer came.";
 const PROBLEMS: Partial<Record<string, string>> = {
   busy: "Neuro still has other messages to answer. Try again in a moment.",
+  timeout: "Neuro took too long to answer, so she stopped. Gemini may be slow right now. Try again.",
   GeminiRateLimitError: "Gemini's limit is reached. Try again in a bit.",
   MissingAPIKeyError: "There is no Gemini key yet. Add one in Settings.",
 };
