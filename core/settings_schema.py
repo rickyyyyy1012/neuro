@@ -130,7 +130,8 @@ DETAILS: dict[str, Details] = {
         help="Answers when the first one fails or is close to its daily limit. Empty = none."),
     "model.thinking_level": Details(
         label="Thinking level", options=THINKING_LEVELS, restart=LIVE_TERMINAL,
-        help="How long the model thinks first. Thinking uses up the reply budget: raise \"Reply budget\" too, or replies fail."),
+        help="How long the model thinks first: more is better, and slower. Thinking uses up the reply budget. Raise \"Reply budget\" too, "
+             "or replies need two tries, or fail."),
     "model.max_prompt_tokens": Details(
         label="Longest prompt", min=1, max=1_000_000, restart=LIVE_TERMINAL,
         help="In tokens. If a prompt gets longer, the oldest messages of the chat are left out of it."),
@@ -145,7 +146,8 @@ DETAILS: dict[str, Details] = {
         help="Off: Neuro stores nothing new and does not look anything up. What she knows is kept."),
     "memory.recent_buffer_size": Details(
         label="Recent messages", min=1, max=1000, restart=LIVE_TERMINAL,
-        help="How many of the last messages in the terminal's chat are kept at hand."),
+        help="Only for the terminal chat without the service: how many of the last messages go into a prompt. "
+             "Everywhere else Neuro always sees the last 30."),
     "memory.summarize_every_n_turns": Details(
         label="Summarize every", min=0, max=10_000, restart=TERMINAL,
         help="In messages, for the terminal chat without the service. 0 = never."),
@@ -178,7 +180,7 @@ DETAILS: dict[str, Details] = {
         label="Longest reply", min=20, max=4000, restart=LIVE, help="In characters. A longer reply is cut off."),
     "companion.max_output_tokens": Details(
         label="Reply budget", min=100, max=65_536, restart=LIVE,
-        help="In tokens, thinking included. With too few, replies are cut off and fail."),
+        help="In tokens, thinking included. A reply that does not fit is asked for once more with twice as many, and then fails."),
     # The watchdog is started, or not, when the service starts, and takes the pace of its checks from this.
     "companion.orphan_timeout_s": Details(
         label="Stop after", min=0, max=DAY_S, restart=SERVICE,
@@ -264,7 +266,9 @@ DETAILS: dict[str, Details] = {
         label="Longest pause", min=0, max=7 * DAY_S, restart=LIVE,
         help="In seconds, between two things she says by herself. The pause that has begun already is not changed."),
     "idle.proactive_max_per_hour": Details(
-        label="At most per hour", min=0, max=60, restart=LIVE, help="How often she speaks up by herself. 0 = never."),
+        label="At most per hour", min=0, max=60, restart=LIVE,
+        help="How often she speaks up by herself. 0 = never, and then the pauses here do nothing. "
+             "Never twice without an answer from you."),
     "idle.screen_checkin": Details(
         label="Ask what I am doing", restart=LIVE, help="She may ask what you are working on. She does not look at the screen for it."),
     "idle.scheduler_interval_s": Details(
@@ -293,7 +297,7 @@ DETAILS: dict[str, Details] = {
     # Its routes are made when the service starts.
     "brain_ui.enabled": Details(label="Brain page", restart=SERVICE, help="Off: the picture of Neuro's memory is not available. The Python tray has to be started again too."),
     "brain_ui.actions_enabled": Details(
-        label="Allow changes", restart=LIVE, help="Pin, boost and forget memories. Off: they can only be looked at."),
+        label="Allow changes", restart=LIVE, help="Pin, boost and forget memories, here and on the Brain page. Off: they can only be looked at."),
     "brain_ui.bloom_default": Details(label="Glow", restart=LIVE, help="Whether the glow is on when the page opens."),
     "consolidation.enabled": Details(
         label="Tidy the memory", restart=LIVE, help="Once a night Neuro merges and sorts what she knows. One or two Gemini requests."),
