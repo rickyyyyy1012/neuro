@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -209,15 +211,52 @@ async def test_a_web_page_cannot_get_a_fact_into_the_memory(tmp_path: Path) -> N
 
 
 async def test_turns_that_get_no_tools(tmp_path: Path) -> None:
-    client = Client(*[answer()] * 5)
+    client = Client(*[answer()] * 4)
     config = _config()
     brain = _brain(tmp_path, client, FakeTools(), config)
     roleplay = brain.history.create_roleplay_chat("Space", "On a ship.")
     await brain.companion_turn("hi", chat_id=roleplay)
-    await brain.companion_turn("hi", chat_id="Friends", input_source="discord-reaction", speaker=GUEST)
     await brain.companion_turn("hi", input_source="watch")
     await brain.proactive_turn("say hi")
     config.tools.enabled = False
     await brain.companion_turn("hi")
     assert all(r.config.tools is None and TOOLS_PROMPT not in r.config.system_instruction for r in client.requests)
     assert all("tool_rounds" not in entry for entry in _log(tmp_path))
+
+
+async def test_a_turn_can_start_over_until_something_came_of_it(tmp_path: Path) -> None:
+    seen: list[bool] = []
+
+    class Watched(Client):
+        def generate_content(self, **kwargs: Any) -> Any:
+            seen.append(brain.can_start_over)
+            return super().generate_content(**kwargs)
+
+    brain = _brain(tmp_path, Watched(calls("roll"), answer(), answer()), FakeTools())
+    await brain.companion_turn("roll")
+    assert seen == [True, False] and not brain.can_start_over
+    await brain.companion_turn("hi")
+    assert seen == [True, False, True]
+
+
+async def test_a_cancelled_turn_leaves_nothing_but_its_request(tmp_path: Path) -> None:
+    asked, answered = asyncio.Event(), threading.Event()
+
+    class Slow(Client):
+        def generate_content(self, **kwargs: Any) -> Any:
+            loop.call_soon_threadsafe(asked.set)
+            answered.wait(5)
+            return super().generate_content(**kwargs)
+
+    loop = asyncio.get_running_loop()
+    brain = _brain(tmp_path, Slow(answer()), FakeTools())
+    turn = asyncio.create_task(brain.companion_turn("hi"))
+    await asyncio.wait_for(asked.wait(), 5)
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    answered.set()
+    assert turn.cancelled() and brain.history.load_messages(brain.companion_chat_id()) == []
+    async with asyncio.timeout(5):
+        while not (tmp_path / "requests.jsonl").exists():
+            await asyncio.sleep(0.01)
+    assert len(_log(tmp_path)) == 1  # Google counts it

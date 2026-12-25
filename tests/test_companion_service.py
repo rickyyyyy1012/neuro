@@ -137,9 +137,12 @@ async def test_a_chat_from_another_client_waits_for_its_turn() -> None:
 ALICE = {"id": "42", "name": "Alice", "is_owner": False}
 
 
-async def _while_busy(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], FakeBrain]:
+async def _while_busy(
+    messages: list[dict[str, Any]], *, can_start_over: bool = False, first: dict[str, Any] | None = None
+) -> tuple[list[dict[str, Any]], FakeBrain]:
     """What the bot gets, apart from ``user_message``, if it sends these while a first message is answered."""
     gate, brain = asyncio.Event(), FakeBrain()
+    brain.can_start_over = can_start_over  # type: ignore[attr-defined]
     answer = brain.companion_turn
 
     async def held(*args: Any, **kwargs: Any) -> Any:
@@ -152,14 +155,14 @@ async def _while_busy(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
         async with aiohttp.ClientSession() as s, \
                 s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "discord"}) as ws:
             common = {"type": "chat", "chat_id": "c", "speaker": ALICE, "channel_id": 7}
-            for number, message in enumerate([{"text": "first"}, *messages]):
+            for number, message in enumerate([first or {"text": "first"}, *messages]):
                 await ws.send_json({**common, "request_id": f"r{number}", **message})
             await ws.send_json({"type": "nonsense"})  # answered at once, so everything before it has arrived
             events: list[dict[str, Any]] = []
             while not events or events[-1].get("error") != "unknown_type":
                 events.append(await ws.receive_json(timeout=5))
             gate.set()
-            done = {"r0"}
+            done: set[str] = set()
             while len(done) <= len(messages):
                 events.append(event := await ws.receive_json(timeout=5))
                 if event["type"] != "user_message":
@@ -179,12 +182,82 @@ async def test_messages_sent_meanwhile_become_one_turn() -> None:
 
 
 @pytest.mark.parametrize("other", [
-    {"chat_id": "d"}, {"speaker": {**ALICE, "id": "43"}}, {"source": "discord-reaction"}, {"source": "discord-voice"},
-    {"reply_to": {"message_id": "1", "content": "x"}}, {"image_b64": "aGk="},
+    {"chat_id": "d"}, {"speaker": {**ALICE, "id": "43"}}, {"source": "discord-voice"},
+    {"reply_to": {"message_id": "1", "content": "x"}},
 ])
 async def test_what_does_not_belong_together_gets_turns_of_its_own_in_order(other: dict[str, Any]) -> None:
     events, _ = await _while_busy([{"text": "a"}, {"text": "b", **other}, {"text": "c"}])
     assert [e["reply"].removeprefix("you said: ") for e in events] == ["first", "a", "b", "c"]
+
+
+async def test_quick_messages_get_one_answer() -> None:
+    events, brain = await _while_busy([{"text": "wait"}, {"text": "tea"}], can_start_over=True)
+    assert [(e["reply"], e["request_id"], e["merged"]) for e in events] == [("you said: first\nwait\ntea", "r2", ["r0", "r1"])]
+    assert [call[1] for call in brain.calls] == ["first\nwait\ntea"]
+
+
+async def test_a_picture_and_the_question_about_it_are_one_turn() -> None:
+    picture = {"image_b64": "aGk=", "image_mime": "image/jpeg"}
+    for first, more in (({"text": "", **picture}, {"text": "what is it"}), ({"text": "what is it"}, {"text": "", **picture})):
+        events, brain = await _while_busy([more], can_start_over=True, first=first)
+        assert len(events) == 1 and brain.calls == [("chat", "what is it", (b"hi", "image/jpeg"))]
+    events, _ = await _while_busy([{"text": "b", **picture}], can_start_over=True, first={"text": "a", **picture})
+    assert [e["user_text"] for e in events] == ["a", "b"]  # a turn has room for one
+
+
+async def test_a_turn_does_not_start_over_forever() -> None:
+    gate, asked = asyncio.Event(), []
+    brain = FakeBrain()
+    answer = brain.companion_turn
+
+    async def held(text: str, **kwargs: Any) -> Any:
+        asked.append(text)
+        await gate.wait()
+        return await answer(text, **kwargs)
+
+    brain.companion_turn = held  # type: ignore[method-assign, assignment]
+    server, base = await _start(brain=brain)
+    try:
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "discord"}) as ws:
+            for number in range(service_module.MAX_RESTARTS + 2):
+                await ws.send_json({"type": "chat", "text": str(number)})
+                await _until(lambda: len(asked) + len(server._waiting) == number + 1)  # noqa: B023, SLF001
+            gate.set()
+            replies = [(await _events(ws, "reply"))[-1]["user_text"] for _ in range(2)]
+            assert replies == ["0\n1\n2\n3", "4"] and len(asked) == service_module.MAX_RESTARTS + 2
+    finally:
+        await server.stop()
+
+
+async def test_the_others_see_a_growing_message_once() -> None:
+    brain = FakeBrain(delay_s=0.1)
+    server, base = await _start(brain=brain)
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other, \
+                s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as ws:
+            for number in range(2):
+                await ws.send_json({"type": "chat", "text": f"m{number}", "request_id": f"r{number}"})
+            said, reply = await _events(other, "reply")
+            assert (said["type"], said["text"], said["request_id"]) == ("user_message", "m0\nm1", "r1")
+            assert reply["user_text"] == "m0\nm1" and reply["merged"] == ["r0"]
+    finally:
+        await server.stop()
+
+
+async def test_stopping_the_service_during_a_turn_is_no_restart() -> None:
+    server, base = await _start(brain=FakeBrain(delay_s=30))
+    async with aiohttp.ClientSession() as s, \
+            s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "discord"}) as ws:
+        await ws.send_json({"type": "chat", "text": "hi"})
+        await _until(lambda: server._thinking is not None)  # noqa: SLF001
+        turn = server._thinking[1]  # noqa: SLF001
+        task, = (t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_handle_chat")  # type: ignore[union-attr]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled() and turn.cancelled() and not server._busy.locked()  # noqa: SLF001
+    await server.stop()
 
 
 async def test_many_short_messages_from_one_person_are_not_too_many() -> None:
@@ -710,18 +783,20 @@ def test_display() -> None:
     assert "voice" not in shown and routing("voice")["input_source"] == "terminal"
 
 
-async def test_reaction_turns_are_answered_in_text_only() -> None:
-    assert "discord-reaction" in INPUT_SOURCES
-    server, base = await _start()
+async def test_a_reaction_is_noted_and_never_answered() -> None:
+    brain = FakeBrain()
+    server, base = await _start(brain=brain)
     q = {"token": server.token}
     try:
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other, \
                 s.ws_connect(f"{base}/ws", params={**q, "client": "discord"}) as disc:
-            await disc.send_json({"type": "voice_state", "in_voice": True, "muted": False, "channel_id": 1})
-            await disc.send_json({"type": "chat", "text": "[r]", "source": "discord-reaction"})
-            message, reply = await _events(other, "reply")
+            await disc.send_json({"type": "chat", "text": "[r]", "source": "discord-reaction", "chat_id": "Friends",
+                                  "speaker": ALICE})
+            await disc.send_json({"type": "chat", "text": "hi"})
+            message, _, reply = await _events(other, "reply")
             assert message["type"] == "user_message" and message["source"] == "discord-reaction"
-            assert (reply["input_source"], reply["display"], reply["speak"]) == ("discord-reaction", "all", False)
+            assert reply["user_text"] == "hi" and [call[1] for call in brain.calls] == ["hi"]
+            assert brain.reactions == [("[r]", "Friends", ALICE)]
             await _until(lambda: not server._busy.locked())  # noqa: SLF001
             # a terminal cannot claim the source
             async with s.ws_connect(f"{base}/ws", params={**q, "client": "terminal"}) as term:

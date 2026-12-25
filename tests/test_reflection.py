@@ -342,3 +342,19 @@ async def test_what_the_brain_writes_down_and_who_gets_the_lessons(world: World,
     await brain.companion_turn("off")
     assert "Do use puns." not in model.systems[-1]
     assert world.learned.waiting_reflection() == [{"ts": NIGHT.isoformat(), "user": "mine", "neuro": "Fine."}]
+
+
+async def test_a_reaction_waits_for_the_reflection_with_the_exchanges(tmp_path: Path) -> None:
+    class Memory:
+        enabled = True
+        learned = Learned(tmp_path)
+
+    brain = CompanionBrain(AppConfig(), None, history=ChatHistory(tmp_path / "history"), memory=Memory(),
+                           mood_path=tmp_path / "mood.json")
+    await brain.note_reaction('[ricky reacted \U0001f602 to your message: "ha"]')
+    guest = {"id": "8", "name": "Alice", "is_owner": False}
+    await brain.note_reaction("[Alice reacted]", speaker=guest)
+    brain.config.reflection.enabled = False
+    await brain.note_reaction("[ricky reacted]")
+    waiting, = Memory.learned.waiting_reflection()
+    assert (waiting["user"], waiting["neuro"]) == ('[ricky reacted \U0001f602 to your message: "ha"]', "") and waiting["ts"]

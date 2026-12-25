@@ -34,8 +34,21 @@ INSTANCE_NAME = "neuro-chat-discord-bot"  # two bots would answer everything twi
 NOISY_LOGGERS = ("discord.ext.voice_recv", "httpx", "httpx2")
 
 
+class ShortReconnects(logging.Filter):
+    """discord.py logs a page of traceback for every attempt while the network is away. The kind of error says it all."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info and str(record.msg).startswith("Attempting a reconnect"):
+            kind = record.exc_info[0]
+            record.msg, record.args = f"{record.getMessage()} ({kind.__name__ if kind else 'unknown'})", None
+            record.exc_info = None
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+        return True
+
+
 def set_up_logging() -> None:
     discord.utils.setup_logging()
+    logging.getLogger("discord.client").addFilter(ShortReconnects())
     for name in NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
 

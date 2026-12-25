@@ -19,6 +19,7 @@ class FakeBrain:
         self.reply_tos: list[dict[str, Any] | None] = []  # reply_to per companion_turn
         self.speakers: list[dict[str, Any] | None] = []  # speaker per companion_turn
         self.channel_ids: list[int | None] = []  # channel_id per companion_turn
+        self.reactions: list[tuple[str, str | None, dict[str, Any] | None]] = []  # per note_reaction
 
     def _result(self, reply: str, source: str) -> BrainResult:
         return BrainResult(
@@ -28,6 +29,9 @@ class FakeBrain:
             source=source,
             mood={"energy": 0.5, "mischief": 0.5},
         )
+
+    async def note_reaction(self, text: str, chat_id: str | None = None, speaker: dict[str, Any] | None = None) -> None:
+        self.reactions.append((text, chat_id, speaker))
 
     async def companion_turn(
         self,

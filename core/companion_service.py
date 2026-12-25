@@ -65,11 +65,16 @@ WS messages, server -> client:
 - ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?,
   "speaker"?}``
   before the reply: Discord-typed turns go to every client, terminal-typed turns to Discord clients only.
-  ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages, and
-  ``discord-voice`` for something said in a Discord call
+  ``source`` is ``discord-reaction`` when the user put an emoji on one of the bot's messages (that is kept for the next
+  prompt and the nightly reflection, without a model call, and gets no reply), and ``discord-voice`` for something said
+  in a Discord call
   A chat message that comes while another one is answered waits for its turn. Plain messages that one person sent to one
   chat meanwhile become one turn, with their texts on lines of their own: it has the ``request_id`` of the last, and
-  ``merged`` (also in an error) lists those of the others. ``watch`` never waits, because its picture would be old.
+  ``merged`` (also in an error) lists those of the others. One of them may have a picture. ``watch`` never waits,
+  because its picture would be old.
+  If the message that is answered was typed in Discord too, and nothing has come of it yet (no tool was used), then its turn
+  starts over with the new one in it, so that three quick messages get one answer. That is why the ``user_message`` of a
+  Discord turn comes only just before its reply.
 - ``{"type": "error", "error", "detail"?, "request_id"?, "merged"?}`` (to the sender only). ``busy``: too many are waiting. ``timeout``: the turn
   took over two minutes and was given up. ``detail`` is our own Gemini error text, e.g. the invalid-JSON snippet.
 
@@ -163,6 +168,7 @@ MAX_WAITING_PIECES = 15  # the same for one that will share a turn with the last
 TURN_TIMEOUT_S = 120.0  # everybody waits for a turn, so one that hangs must end. The slowest good answer so far took 52 s
 SEND_TIMEOUT_S = 5.0  # a client that takes nothing for this long is dropped
 MERGED_SOURCES = ("terminal", "discord", "discord-voice")  # what a person says in pieces
+MAX_RESTARTS = 3  # of one turn, for messages that come while the model thinks; each costs a request. More wait
 ALLOWED_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp"}
 DISCONNECT_POLL_S = 0.05
 DEFAULT_PROACTIVE_SEED = "Say hi and check in briefly."
@@ -196,6 +202,7 @@ class Brain(Protocol):
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
     ) -> Any: ...
+    async def note_reaction(self, text: str, chat_id: str | None = None, speaker: dict[str, Any] | None = None) -> None: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
     async def roleplay_title(self, scenario: str) -> str: ...
     async def record_turns(self, chat: str, turns: Any, speaker: dict[str, Any]) -> int | None: ...
@@ -386,6 +393,8 @@ class CompanionService:
         self.clock = clock
         self._busy = asyncio.Lock()  # one turn at a time; it lets those who wait in one after the other
         self._waiting: list[tuple[web.WebSocketResponse, dict[str, Any]]] = []  # chat messages without a turn yet
+        # the turn that the model thinks about, while it can start over with what else its writer says
+        self._thinking: tuple[tuple[web.WebSocketResponse, dict[str, Any]], asyncio.Task[Any]] | None = None
         self._replies: OrderedDict[str, str] = OrderedDict()
         self._voices: dict[str, str] = {}  # reply id -> the voice of a roleplay character, if one says it
         self._speeches: dict[str, Speech] = {}  # reply id -> its audio, finished or being made
@@ -840,6 +849,9 @@ class CompanionService:
     async def _handle_chat(self, ws: web.WebSocketResponse, data: dict[str, Any]) -> None:
         entry = (ws, data)
         self._waiting.append(entry)
+        if self._thinking is not None and self._belong_together(self._thinking[0], self._waiting[0]):
+            if getattr(self.brain, "can_start_over", True):
+                self._thinking[1].cancel()
         try:
             await self._busy.acquire()
         except BaseException:
@@ -847,7 +859,9 @@ class CompanionService:
             raise
         try:
             if any(other is entry for other in self._waiting):  # else it went along with an earlier one
-                await self._run_chat(ws, self._take(entry))
+                data, restarts = self._take(entry), 0
+                while not await self._run_chat(ws, data, may_restart=restarts < MAX_RESTARTS):
+                    data, restarts = self._with_more((ws, data)), restarts + 1
         finally:
             self._busy.release()
 
@@ -858,18 +872,20 @@ class CompanionService:
     def _take(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> dict[str, Any]:
         """The message whose turn it is, together with those right behind it that belong to the same thought."""
         start = next(i for i, other in enumerate(self._waiting) if other is entry)
-        end = start + 1
-        while end < len(self._waiting) and self._belong_together(entry, self._waiting[end]):
-            end += 1
-        messages = [data for _, data in self._waiting[start:end]]
-        del self._waiting[start:end]
-        if len(messages) == 1:
-            return messages[0]
-        return {
-            **messages[-1],
-            "text": "\n".join(str(data.get("text") or "") for data in messages),
-            "merged": [str(data["request_id"]) for data in messages[:-1] if data.get("request_id")],
-        }
+        del self._waiting[start]
+        return self._with_more(entry, start)
+
+    def _with_more(self, entry: tuple[web.WebSocketResponse, dict[str, Any]], start: int = 0) -> dict[str, Any]:
+        """The message of ``entry``, and those from ``start`` in the queue that belong to it."""
+        ws, data = entry
+        while start < len(self._waiting) and self._belong_together((ws, data), self._waiting[start]):
+            _, more = self._waiting.pop(start)
+            data = {
+                **data, **more,  # the picture of whichever has one
+                "text": "\n".join(text for one in (data, more) if (text := str(one.get("text") or ""))),
+                "merged": [*data.get("merged", ()), *([str(data["request_id"])] if data.get("request_id") else ())],
+            }
+        return data
 
     def _belong_together(
         self, one: tuple[web.WebSocketResponse, dict[str, Any]], other: tuple[web.WebSocketResponse, dict[str, Any]]
@@ -879,15 +895,17 @@ class CompanionService:
             source = self._input_source(self._kinds.get(ws, "other"), data)
             return ws, source, data.get("chat_id"), data.get("channel_id"), (_discord_speaker(data) or {}).get("id")
 
-        plain = not any(data.get(name) for _, data in (one, other) for name in ("image_b64", "reply_to"))
-        return plain and key(one) == key(other) and key(one)[1] in MERGED_SOURCES
+        plain = not any(data.get("reply_to") for _, data in (one, other))
+        one_picture = not all(data.get("image_b64") for _, data in (one, other))
+        return plain and one_picture and key(one) == key(other) and key(one)[1] in MERGED_SOURCES
 
-    async def _run_chat(self, ws: web.WebSocketResponse, data: dict[str, Any]) -> None:
+    async def _run_chat(self, ws: web.WebSocketResponse, data: dict[str, Any], *, may_restart: bool = False) -> bool:
+        """One turn. False if it was broken off, because more came that belongs to it."""
         try:
             image = self._decode_image(data)
         except ValueError as exc:
             await self._send(ws, _error_event(str(exc), data))
-            return
+            return True
         text = str(data.get("text") or "")
         kind = self._kinds.get(ws, "other")
         input_source = self._input_source(kind, data)
@@ -897,25 +915,49 @@ class CompanionService:
         if data.get("channel_id"):
             print(f"companion service: {input_source} turn, chat {chat_id!r}, channel {data['channel_id']!r}",
                   file=sys.stderr)
-        await self._announce_user_message(
-            input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
-        )
+
+        async def announce() -> None:
+            await self._announce_user_message(
+                input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
+            )
+
+        if input_source != "discord":  # the text of those can still grow
+            await announce()
+        if input_source == "discord-reaction":  # feedback for her to learn from: a reply would be a second message
+            await self.brain.note_reaction(text, str(chat_id) if chat_id else None, speaker)
+            return True
+
+        async def think() -> Any:
+            if self.warming is not None:
+                await asyncio.wait({self.warming})
+            return await self.brain.companion_turn(
+                text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
+                speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
+            )
+
+        thinking = asyncio.create_task(think())
+        if may_restart and input_source == "discord":
+            self._thinking = ((ws, data), thinking)
         limit = asyncio.timeout(TURN_TIMEOUT_S)
         try:
             async with limit:
-                if self.warming is not None:
-                    await asyncio.wait({self.warming})
-                result = await self.brain.companion_turn(
-                    text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
-                    speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
-                )
+                result = await thinking
+        except asyncio.CancelledError:
+            if self._thinking is None or asyncio.current_task().cancelling():  # type: ignore[union-attr]
+                raise  # the service stops
+            return False
         except Exception as exc:  # noqa: BLE001
+            if input_source == "discord":
+                await announce()
             code = "timeout" if limit.expired() else _short_error(exc)
             print(f"companion service: a turn failed ({code if limit.expired() else f'{code} in {_place(exc)}'})", file=sys.stderr)
             await self._send(ws, _error_event(code, data, exc))
-            return
+            return True
         finally:
+            self._thinking = None
             self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
+        if input_source == "discord":
+            await announce()
         event = self._event(result, input_source=input_source)
         request_id = data.get("request_id")
         event["request_id"] = str(request_id) if request_id else None
@@ -926,6 +968,7 @@ class CompanionService:
             event["merged"] = data["merged"]
         # Every client gets every turn; ``display`` tells each one whether to show it.
         await self._broadcast(event)
+        return True
 
     @staticmethod
     def _input_source(kind: str, data: dict[str, Any]) -> str:
