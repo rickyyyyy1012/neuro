@@ -24,6 +24,7 @@ from typing import Any, NamedTuple, Protocol
 from core.config import AppConfig
 from core.emoji import is_emoji, strip_emoji
 from core.features.cast import parse_cast, split_speaker
+from core.features.episodes import episodes_block
 from core.features.persona_notes import notes_block
 from core.history import ChatHistory, parse_ts
 from core.learned import Learned
@@ -37,6 +38,7 @@ HISTORY_TURNS = 30  # last N chat messages sent as context
 MOOD_DELTA_LIMIT = 0.2
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
+WEB_ANSWER = "(looked it up on the web and answered)"  # what the notes for later keep of such a reply
 EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
 MAX_REACT_CHARS = 8  # one emoji; joined sequences such as families need several code points
 REPLY_QUOTE_CHARS = 300  # how much of a replied-to message goes into the prompt
@@ -437,20 +439,25 @@ class CompanionBrain:
         """What the nightly pass wrote down, or None without a memory."""
         return getattr(self.memory, "learned", None) if getattr(self.memory, "enabled", False) else None
 
-    def _learn_from(self, speaker_id: str, text: str, reply: str, reflect_at: datetime | None) -> None:
+    def _learn_from(
+        self, speaker_id: str, chat_id: str, text: str, reply: str, at: datetime, *, own_words: bool, from_web: bool
+    ) -> None:
         """Notes for later about a turn that was answered. Losing them must not cost the user the reply.
 
-        ``reflect_at``: when it was, or None if the nightly reflection should not see it.
+        ``own_words``: whether ``text`` is what the speaker said. ``from_web``: the reply has what a web page says, so it is not noted.
         """
         learned = self._learned
         if learned is None:
             return
         try:
             learned.answered(speaker_id, reply)
+            reply = WEB_ANSWER if from_web else reply
             if self.config.memory.summaries.enabled:
                 learned.log_turn(speaker_id, text, reply)
-            if reflect_at is not None and speaker_id == OWNER and self.config.reflection.enabled:
-                learned.log_for_reflection(text, reply, reflect_at.isoformat())
+                if own_words and speaker_id == OWNER:
+                    learned.log_exchange(chat_id, text, reply, at.isoformat())
+            if own_words and not from_web and speaker_id == OWNER and self.config.reflection.enabled:
+                learned.log_for_reflection(text, reply, at.isoformat())
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
@@ -484,7 +491,7 @@ class CompanionBrain:
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
         may_use_tools: bool = False,
-        reflect: bool = False,
+        own_words: bool = False,
     ) -> BrainResult:
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
@@ -506,6 +513,7 @@ class CompanionBrain:
         learned = None if in_roleplay else self._learned
         to_owner = memory_of == OWNER and not in_roleplay
         personality = selected(self.mood_path.parent) if to_owner else DEFAULT
+        visible_since = next((parse_ts(message.get("ts")) for message in history_messages[-HISTORY_TURNS:]), None)
         system = build_system_instruction(
             mood, now, "" if in_roleplay else self._summary(memory_of), max_reply_chars=max_reply_chars,
             speaker=speaker or {"id": None, "name": self.config.discord.owner_name, "is_owner": True},
@@ -517,6 +525,8 @@ class CompanionBrain:
             owner_notes=notes_block(learned.dir) if learned and memory_of == OWNER else "",
             worn=() if in_roleplay else worn_phrases(history_messages),
             personality=personality, switched=to_owner and in_another_voice(history_messages, personality),
+            episodes=episodes_block(self.memory, query, now, chat_id, visible_since)
+            if learned and to_owner and self.config.memory.summaries.enabled else "",
         )
         cast = parse_cast(scenario) if scenario and self.config.roleplay.cast_enabled else []
         if scenario is not None:
@@ -534,9 +544,9 @@ class CompanionBrain:
                 max_rounds=self.config.tools.max_rounds, source=source,
             )
         result = parse_and_validate(raw, max_reply_chars, source=source)
-        if tools is not None and tools.read_the_web(turn_id):
+        from_web = tools is not None and tools.read_the_web(turn_id)
+        if from_web:
             result.new_memory = None  # what a web page says must not become a fact about the user
-            reflect = False  # nor an insight
         character = None
         if cast:
             character, result.reply = split_speaker(result.reply, cast)
@@ -554,7 +564,9 @@ class CompanionBrain:
         else:
             await self._store_fact(result.new_memory, memory_of)
             if user_text_to_save is not None:
-                self._learn_from(memory_of, user_text_to_save, result.reply, now if reflect else None)
+                self._learn_from(
+                    memory_of, chat_id, user_text_to_save, result.reply, now, own_words=own_words, from_web=from_web
+                )
             mood.apply_delta(result.mood_delta)
             mood.save(self.mood_path)
         result.mood = mood.to_dict()
@@ -598,7 +610,7 @@ class CompanionBrain:
             speaker=speaker,
             channel_id=channel_id,
             may_use_tools=input_source not in SOURCES_WITHOUT_TOOLS,
-            reflect=input_source != "watch",  # those are a timer's words, not the owner's
+            own_words=input_source != "watch",  # those are a timer's
         )
 
     async def roleplay_title(self, scenario: str) -> str:

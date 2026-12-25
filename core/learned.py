@@ -6,13 +6,15 @@
     summaries/<speaker_id>.jsonl     their messages since then, the owner's too, waiting to be summarised
     curiosity.json                   {speaker_id: [questions Neuro would like to ask]}
     reflections/                     the owner only, see core/features/reflection.py
+    episodes.jsonl                   the owner only: one line per conversation, see core/features/episodes.py
+    episodes_waiting.jsonl           the exchanges that no line of it covers yet
 
 Except for the notes, what is about one speaker is only ever shown to that speaker. All of it is used on the event loop.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 import json
 import os
 from pathlib import Path
@@ -63,9 +65,26 @@ def _read(path: Path, limit: int) -> str:
         return ""
 
 
+def _json_lines(path: Path) -> list[dict[str, Any]]:
+    """The objects in a file with one per line. A damaged line stays in as ``{}``, so that the numbers of the others are right."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    found: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            raw = None
+        found.append(raw if isinstance(raw, dict) else {})
+    return found
+
+
 class Learned:
     def __init__(self, memory_dir: Path) -> None:
         self.dir = Path(memory_dir)
+        self._episodes: tuple[tuple[int, int], list[dict[str, Any]]] | None = None  # the file's time and size, and what is in it
 
     def _of(self, folder: str, speaker_id: str, suffix: str = ".md") -> Path:
         if not valid_speaker(speaker_id):
@@ -193,6 +212,54 @@ class Learned:
         path = self.dir / "reflections" / f"{day}.md"
         before = path.read_text(encoding="utf-8") if path.exists() else f"# {day}\n\n"
         _write(path, before + text.strip() + "\n")
+
+    # ----------------------------------------------------------- episodes
+
+    @property
+    def episodes_path(self) -> Path:
+        return self.dir / "episodes.jsonl"
+
+    @property
+    def _waiting_path(self) -> Path:
+        return self.dir / "episodes_waiting.jsonl"
+
+    def log_exchange(self, chat_id: str, text: str, reply: str, at: str) -> None:
+        """Remember one exchange with the owner until its conversation is over."""
+        line = json.dumps({"ts": at, "chat_id": chat_id, "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
+        with self._waiting_path.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def waiting_exchanges(self) -> list[dict[str, Any]]:
+        """``[{"ts", "chat_id", "user", "neuro"}]`` as they were written; ``{}`` for a damaged line."""
+        return _json_lines(self._waiting_path)
+
+    def replace_waiting(self, exchanges: Sequence[dict[str, Any]]) -> None:
+        _write(self._waiting_path, "".join(json.dumps(item) + "\n" for item in exchanges))
+
+    def drop_waiting(self, numbers: Collection[int]) -> None:
+        """Drop these exchanges, by their place in ``waiting_exchanges``. What was said since stays."""
+        self.replace_waiting([item for n, item in enumerate(self.waiting_exchanges()) if n not in numbers and item])
+
+    def episodes(self) -> list[dict[str, Any]]:
+        """Every line of the file, oldest first. Not to be changed: it is read again only when the file has changed."""
+        try:
+            stat = self.episodes_path.stat()
+        except OSError:
+            return []
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if self._episodes is None or self._episodes[0] != stamp:
+            self._episodes = (stamp, [item for item in _json_lines(self.episodes_path) if item])
+        return self._episodes[1]
+
+    def add_episode(self, episode: dict[str, Any]) -> None:
+        """Append one line, in one write. If the last one was cut off, by a power cut say, this one still gets a line of its own."""
+        with self.episodes_path.open("ab+") as f:
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                torn = f.read(1) != b"\n"
+            else:
+                torn = False
+            f.write(b"\n" * torn + json.dumps(episode).encode("ascii") + b"\n")
 
     # ------------------------------------------------------------ curiosity
 

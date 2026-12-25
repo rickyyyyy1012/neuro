@@ -13,6 +13,9 @@ An entry's worth in a search is similarity x importance x freshness (``relevance
 (``core/features/consolidation.py``) sets the importance, and marks an entry that another one replaces with
 ``superseded_by``: such an entry stays in the database but is not found any more.
 
+The points of the owner's old conversations (``core/features/episodes.py``) are entries of kind ``episode``, with a search of their
+own, so that they never take the place of a fact.
+
 Every entry in ``vectors.db`` belongs to one speaker: ``OWNER``, or a guest's Discord user id. The
 recent buffer and the summary are made from the owner's terminal chats only.
 """
@@ -43,6 +46,12 @@ MAX_KNN = 4096  # sqlite-vec's limit for k
 # 0.21 with any fact, a question about one 0.3 and more. Messages are all alike in tone, so they need more.
 MIN_FACT_SIMILARITY = 0.22
 MIN_TURN_SIMILARITY = 0.4
+MIN_EPISODE_SIMILARITY = 0.3  # "resit is in 2 weeks" reaches 0.33 with its own point, small talk mostly less than 0.25 with any
+MIN_SIMILARITY = {"fact": MIN_FACT_SIMILARITY, "turn": MIN_TURN_SIMILARITY, "episode": MIN_EPISODE_SIMILARITY}
+# From here on a point of an old conversation says the same as a fact, so if the fact was forgotten, the point is hidden. Such
+# pairs reached 0.48 to 0.77, others at most 0.47.
+FORGOTTEN_SIMILARITY = 0.5
+FORGOTTEN = "manual"  # in superseded_by: the owner forgot it on the brain page, or asked Neuro to
 MIN_TURN_CHARS = 20  # a shorter message ("hi", "alright cya") matches every other one, and says nothing
 MAX_LINKED = 2  # facts per search that are only there because of a link
 # Facts say "the user", who says "I". Without this, "what am I working on" is no closer to its facts than "lol".
@@ -272,6 +281,8 @@ class MemoryStore:
         self._embedding_dim = embedding_dim
         self._conn: sqlite3.Connection | None = None
         self._last_summarized_turn_count: int = 0
+        self._last_query: tuple[str, list[bytes]] | None = None
+        self._hidden: tuple[tuple[list[Any], int], set[str]] | None = None  # see forgotten_episode_points
 
         if self.enabled:
             self._init_db()
@@ -342,12 +353,12 @@ class MemoryStore:
     def _now_iso(self) -> str:
         return self._now().isoformat()
 
-    def _store_entry(self, role: str, content: str, kind: str, speaker_id: str = OWNER) -> int:
+    def _store_entry(self, role: str, content: str, kind: str, speaker_id: str = OWNER, ts: str | None = None) -> int:
         if not self.enabled or self._conn is None:
             return -1
 
         vec = self.embed(content)  # before the INSERT: if it fails, no entry without a vector may stay behind
-        ts = self._now_iso()
+        ts = ts or self._now_iso()
         cur = self._conn.execute(
             "INSERT INTO memory_entries (ts, role, kind, content, speaker_id) VALUES (?, ?, ?, ?, ?)",
             (ts, role, kind, content, speaker_id),
@@ -404,6 +415,53 @@ class MemoryStore:
         ).fetchone()
         return row is not None
 
+    def add_episode_point(self, content: str, at: str) -> int:
+        """Store one sentence about an old conversation of the owner's, for ``episode_points``. ``at``: when that was."""
+        return self._store_entry(role="system", content=content, kind="episode", ts=at)
+
+    def known_episode_points(self) -> set[str]:
+        """Every such sentence that was ever stored."""
+        if not self.enabled or self._conn is None:
+            return set()
+        return {str(row[0]) for row in self._conn.execute("SELECT content FROM memory_entries WHERE kind = 'episode'")}
+
+    def episode_points(self, query: str, limit: int) -> list[str]:
+        """The sentences about old conversations that are like the query, the best first."""
+        if not self.enabled or self._conn is None or not query.strip():
+            return []
+        found = self._closest(self._query_vectors(query), "episode", limit, OWNER, self._now())
+        return [item["content"] for item in found]
+
+    def forgotten_episode_points(self) -> set[str]:
+        """The sentences about old conversations that say what a fact said which the owner made Neuro forget.
+
+        Once the fact is restored, or was told again, they count again.
+        """
+        if not self.enabled or self._conn is None:
+            return set()
+        forgotten = self._conn.execute(
+            """
+            SELECT id FROM memory_entries e WHERE kind = 'fact' AND speaker_id = ?1 AND superseded_by = ?2 AND NOT EXISTS (
+                SELECT 1 FROM memory_entries again WHERE again.kind = 'fact' AND again.speaker_id = ?1
+                AND again.superseded_by IS NULL AND again.content = e.content)
+            """,
+            (OWNER, FORGOTTEN),
+        ).fetchall()
+        points = self._conn.execute("SELECT COUNT(*) FROM memory_entries WHERE kind = 'episode'").fetchone()[0]
+        if self._hidden is None or self._hidden[0] != (forgotten, points):  # some ms per fact, on every turn
+            hidden: set[str] = set()
+            for (fact_id,) in forgotten if points else []:
+                hidden.update(str(row[0]) for row in self._conn.execute(
+                    """
+                    SELECT e.content FROM memory_vectors v JOIN memory_entries e ON e.id = v.entry_id
+                    WHERE v.embedding MATCH (SELECT embedding FROM memory_vectors WHERE entry_id = ?) AND k = ? AND v.distance <= ?
+                      AND v.entry_id IN (SELECT id FROM memory_entries WHERE kind = 'episode')
+                    """,
+                    (fact_id, MAX_KNN, 1.0 - FORGOTTEN_SIMILARITY),
+                ))
+            self._hidden = ((forgotten, points), hidden)
+        return self._hidden[1]
+
     def turn_count(self) -> int:
         """Return total number of stored conversation turns."""
         if not self.enabled or self._conn is None:
@@ -456,7 +514,7 @@ class MemoryStore:
             return []
 
         now = self._now()
-        vectors = [_serialize_vector(self.embed(text)) for text in dict.fromkeys((query, third_person(query)))]
+        vectors = self._query_vectors(query)
         results = self._closest(vectors, "fact", requested_k, speaker_id, now)
         results += self._linked([item["id"] for item in results], min(MAX_LINKED, requested_k - len(results)), speaker_id)
         if len(results) < requested_k:
@@ -465,6 +523,13 @@ class MemoryStore:
         self._mark_retrieved([item["id"] for item in results], now)
         return results
 
+    def _query_vectors(self, query: str) -> list[bytes]:
+        """As it was said, and in the third person if that is something else. A turn asks twice, for facts and for episodes."""
+        if self._last_query is None or self._last_query[0] != query:
+            texts = dict.fromkeys((query, third_person(query)))
+            self._last_query = (query, [_serialize_vector(self.embed(text)) for text in texts])
+        return self._last_query[1]
+
     def _closest(
         self, vectors: Sequence[bytes], kind: str, limit: int, speaker_id: str | None, now: datetime,
         excluded: Set[int] = frozenset(),
@@ -472,7 +537,7 @@ class MemoryStore:
         """The best ``limit`` entries of a kind that are similar enough to one of ``vectors``, by ``relevance``."""
         assert self._conn is not None
         is_turn = kind == "turn"
-        min_similarity = MIN_TURN_SIMILARITY if is_turn else MIN_FACT_SIMILARITY
+        min_similarity = MIN_SIMILARITY[kind]
         # Inside the search, not on its result: k counts only the entries that may be returned, so another
         # speaker's closer ones cannot crowd them out.
         only = "" if speaker_id is None else "AND speaker_id = ?"
