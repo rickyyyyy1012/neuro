@@ -1173,6 +1173,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
     )
     if context is not None:
         context.listening, context.announce = server.discord_connected, server.announce
+        warming = asyncio.create_task(context.model.warm_up())  # noqa: F841 - a task that nobody holds may be dropped
     info_path = Path(args.service_file) if args.service_file else None if args.fake else service_file(config)
     try:
         try:
