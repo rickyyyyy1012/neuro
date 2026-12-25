@@ -453,7 +453,7 @@ class CompanionBrain:
             learned.answered(speaker_id, reply)
             reply = WEB_ANSWER if from_web else reply
             if self.config.memory.summaries.enabled:
-                learned.log_turn(speaker_id, text, reply)
+                learned.log_turn(speaker_id, text, reply, at.isoformat())
                 if own_words and speaker_id == OWNER:
                     learned.log_exchange(chat_id, text, reply, at.isoformat())
             if own_words and not from_web and speaker_id == OWNER and self.config.reflection.enabled:

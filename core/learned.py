@@ -119,12 +119,12 @@ class Learned:
     def summary(self, speaker_id: str) -> str:
         return _read(self._summary_path(speaker_id), SUMMARY_MAX_CHARS) if valid_speaker(speaker_id) else ""
 
-    def log_turn(self, speaker_id: str, text: str, reply: str) -> None:
-        """Remember one exchange until it is summarised."""
+    def log_turn(self, speaker_id: str, text: str, reply: str, at: str = "") -> None:
+        """Remember one exchange until it is summarised. ``at``: when it was, in local time."""
         path = self._of("summaries", speaker_id, ".jsonl")
         path.parent.mkdir(parents=True, exist_ok=True)
         # ASCII only: ``splitlines`` also splits at characters such as U+2028, which JSON leaves as they are.
-        line = json.dumps({"user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
+        line = json.dumps({**({"ts": at} if at else {}), "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
         with path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
 
@@ -133,7 +133,7 @@ class Learned:
         return sorted(p.stem for p in (self.dir / "summaries").glob("*.jsonl") if valid_speaker(p.stem))
 
     def waiting_turns(self, speaker_id: str) -> list[dict[str, str]]:
-        """``[{"user", "neuro"}]``, oldest first. A damaged line stays in as an empty exchange, so the count is right."""
+        """``[{"user", "neuro"}]``, with "ts" if it is known, oldest first. A damaged line stays in as an empty exchange, so the count is right."""
         try:
             lines = self._of("summaries", speaker_id, ".jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -142,7 +142,7 @@ class Learned:
         for line in lines:
             try:
                 raw = json.loads(line)
-                turns.append({"user": str(raw["user"]), "neuro": str(raw["neuro"])})
+                turns.append({"user": str(raw["user"]), "neuro": str(raw["neuro"])} | ({"ts": str(raw["ts"])} if raw.get("ts") else {}))
             except (ValueError, KeyError, TypeError):
                 turns.append({"user": "", "neuro": ""})
         return turns
