@@ -6,6 +6,9 @@ Layers:
   3. Semantic retrieval: ``memory/vectors.db`` using ``sqlite-vec`` + local MiniLM
      embeddings from ``fastembed`` (ONNX, no torch, zero API calls).
 
+A search finds facts first, then facts that the nightly pass linked to them, and old messages only in the places that
+are left. What is hardly like the query is not found at all, so small talk brings up nothing.
+
 An entry's worth in a search is similarity x importance x freshness (``relevance``). The nightly pass
 (``core/features/consolidation.py``) sets the importance, and marks an entry that another one replaces with
 ``superseded_by``: such an entry stays in the database but is not found any more.
@@ -16,11 +19,12 @@ recent buffer and the summary are made from the owner's terminal chats only.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import sqlite3
 import struct
 import sys
@@ -35,6 +39,25 @@ DEFAULT_IMPORTANCE = 1.5  # of 1 to 5
 FRESHNESS_PER_DAY = 0.97
 CANDIDATES_PER_RESULT = 8  # how many of the closest entries are ranked for each one returned
 MAX_KNN = 4096  # sqlite-vec's limit for k
+# How like the query an entry must be (1 = the same). Measured with all-MiniLM-L6-v2 on real facts: "lol" and "what's up" reach
+# 0.21 with any fact, a question about one 0.3 and more. Messages are all alike in tone, so they need more.
+MIN_FACT_SIMILARITY = 0.22
+MIN_TURN_SIMILARITY = 0.4
+MIN_TURN_CHARS = 20  # a shorter message ("hi", "alright cya") matches every other one, and says nothing
+MAX_LINKED = 2  # facts per search that are only there because of a link
+# Facts say "the user", who says "I". Without this, "what am I working on" is no closer to its facts than "lol".
+_THIRD_PERSON = (
+    (re.compile(r"\b(?:i['\u2019]?m|i am|am i)\b", re.IGNORECASE), "the user is"),
+    (re.compile(r"\b(?:my|mine)\b", re.IGNORECASE), "the user's"),
+    (re.compile(r"\b(?:i|me)\b", re.IGNORECASE), "the user"),
+)
+# A slash command, or the answer that was stored right after it (``CompanionBrain.record_turns``).
+_NOT_A_COMMAND = """
+    AND NOT (role = 'user' AND content LIKE '/%')
+    AND NOT (role = 'assistant' AND EXISTS (
+        SELECT 1 FROM memory_entries asked WHERE asked.id = memory_entries.id - 1 AND asked.kind = 'turn'
+        AND asked.role = 'user' AND asked.speaker_id = memory_entries.speaker_id AND asked.content LIKE '/%'))
+"""
 LEARNING_COLUMNS = {
     "importance": f"REAL DEFAULT {DEFAULT_IMPORTANCE}",
     "last_retrieved": "TEXT",
@@ -161,6 +184,13 @@ def relevance(distance: float, importance: float | None, seen_at: str | None, no
         days = 0.0
     weight = DEFAULT_IMPORTANCE if importance is None else float(importance)
     return max(0.0, 1.0 - distance) * weight * FRESHNESS_PER_DAY**days
+
+
+def third_person(text: str) -> str:
+    """``text`` the way a fact about its writer would put it: "my cat" becomes "the user's cat"."""
+    for pattern, replacement in _THIRD_PERSON:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def _log_embedder(name: str, dim: int) -> None:
@@ -413,67 +443,104 @@ class MemoryStore:
     def retrieve(
         self, query: str, top_k: int | None = None, speaker_id: str | None = None
     ) -> list[dict[str, Any]]:
-        """Retrieve the top-k entries for a query, by ``relevance``, that are not already in the recent buffer.
+        """Up to ``top_k`` entries for a query: facts by ``relevance``, facts linked to them, then old messages.
 
-        What is returned counts as used now, which keeps it fresh. Only ``speaker_id``'s entries are searched; None searches everyone's.
+        Only what is similar enough is returned, so often there is nothing. Slash commands, their answers and what is in
+        the recent buffer are left out. What is returned counts as used now, which keeps it fresh. Only ``speaker_id``'s
+        entries are searched; None searches everyone's.
         """
         if not self.enabled or self._conn is None or not query.strip():
             return []
-        total = self.vector_count()
-        if total == 0:
-            return []
-
         requested_k = top_k if top_k is not None else self.retrieval_top_k
-        if requested_k <= 0:
+        if requested_k <= 0 or self.vector_count() == 0:
             return []
-
-        recent_ids = {
-            int(item["id"])
-            for item in self.read_recent()
-            if "id" in item and isinstance(item["id"], int)
-        }
-        # Enough candidates to rank, and to still return up to requested_k after excluding recent turns.
-        fetch_k = min(total, requested_k * CANDIDATES_PER_RESULT + len(recent_ids), MAX_KNN)
-        embed = self._ensure_embedder()
-        qvec = _serialize_vector(embed(query))
-
-        # Inside the search, not on its result: k counts only this speaker's entries, so another
-        # speaker's closer ones cannot crowd them out.
-        only = "" if speaker_id is None else "AND speaker_id = ?"
-        rows = self._conn.execute(
-            f"""
-            SELECT e.id, e.ts, e.role, e.kind, e.content, v.distance, e.importance, e.last_retrieved
-            FROM memory_vectors v
-            JOIN memory_entries e ON e.id = v.entry_id
-            WHERE v.embedding MATCH ? AND k = ?
-              AND v.entry_id IN (SELECT id FROM memory_entries WHERE superseded_by IS NULL {only})
-            ORDER BY v.distance
-            """,
-            (qvec, fetch_k, *([] if speaker_id is None else [speaker_id])),
-        ).fetchall()
 
         now = self._now()
-        results: list[dict[str, Any]] = []
-        for r in rows:
-            entry_id = int(r[0])
-            kind = str(r[3])
-            if kind == "turn" and entry_id in recent_ids:
-                continue
-            results.append(
-                {
-                    "id": entry_id,
-                    "ts": r[1],
-                    "role": r[2],
-                    "kind": kind,
-                    "content": r[4],
-                    "distance": float(r[5]),
-                    "score": relevance(float(r[5]), r[6], r[7] or r[1], now),
-                }
-            )
-        results.sort(key=lambda item: item["score"], reverse=True)  # stable: a tie goes to the closer one
-        del results[requested_k:]
+        vectors = [_serialize_vector(self.embed(text)) for text in dict.fromkeys((query, third_person(query)))]
+        results = self._closest(vectors, "fact", requested_k, speaker_id, now)
+        results += self._linked([item["id"] for item in results], min(MAX_LINKED, requested_k - len(results)), speaker_id)
+        if len(results) < requested_k:
+            recent = {item["id"] for item in self.read_recent() if isinstance(item.get("id"), int)}
+            results += self._closest(vectors[:1], "turn", requested_k - len(results), speaker_id, now, recent)
         self._mark_retrieved([item["id"] for item in results], now)
         return results
+
+    def _closest(
+        self, vectors: Sequence[bytes], kind: str, limit: int, speaker_id: str | None, now: datetime,
+        excluded: Set[int] = frozenset(),
+    ) -> list[dict[str, Any]]:
+        """The best ``limit`` entries of a kind that are similar enough to one of ``vectors``, by ``relevance``."""
+        assert self._conn is not None
+        is_turn = kind == "turn"
+        min_similarity = MIN_TURN_SIMILARITY if is_turn else MIN_FACT_SIMILARITY
+        # Inside the search, not on its result: k counts only the entries that may be returned, so another
+        # speaker's closer ones cannot crowd them out.
+        only = "" if speaker_id is None else "AND speaker_id = ?"
+        only += f" AND length(content) >= {MIN_TURN_CHARS} {_NOT_A_COMMAND}" if is_turn else ""
+        k = min(limit * CANDIDATES_PER_RESULT + len(excluded), MAX_KNN)
+        found: dict[int, dict[str, Any]] = {}
+        for vector in vectors:
+            rows = self._conn.execute(
+                f"""
+                SELECT e.id, e.ts, e.role, e.kind, e.content, v.distance, e.importance, e.last_retrieved
+                FROM memory_vectors v
+                JOIN memory_entries e ON e.id = v.entry_id
+                WHERE v.embedding MATCH ? AND k = ?
+                  AND v.entry_id IN (SELECT id FROM memory_entries WHERE superseded_by IS NULL AND kind = ? {only})
+                ORDER BY v.distance
+                """,
+                (vector, k, kind, *([] if speaker_id is None else [speaker_id])),
+            ).fetchall()
+            for entry_id, ts, role, _kind, content, distance, importance, last_retrieved in rows:
+                if entry_id in excluded or 1.0 - distance < min_similarity:
+                    continue
+                if entry_id in found and found[entry_id]["distance"] <= distance:
+                    continue
+                found[entry_id] = {
+                    "id": entry_id, "ts": ts, "role": role, "kind": kind, "content": content, "distance": distance,
+                    "score": relevance(distance, importance, last_retrieved or ts, now),
+                }
+        return sorted(found.values(), key=lambda item: (-item["score"], item["distance"]))[:limit]
+
+    def _linked(self, ids: Sequence[int], limit: int, speaker_id: str | None) -> list[dict[str, Any]]:
+        """Facts that the nightly pass linked to one of ``ids``, those of the first id first.
+
+        A link to a fact that was replaced since leads to the one that stands for it now; one to a forgotten fact, nowhere.
+        """
+        assert self._conn is not None
+        seen, found = set(ids), []
+        for entry_id in ids:
+            neighbours = self._conn.execute(
+                "SELECT dst_id FROM relations WHERE src_id = ?1 UNION SELECT src_id FROM relations WHERE dst_id = ?1",
+                (str(entry_id),),
+            ).fetchall()
+            for (neighbour,) in neighbours:
+                if len(found) >= limit:
+                    return found
+                fact = self._current_fact(neighbour)
+                if fact is None or fact["id"] in seen or speaker_id not in (None, fact.pop("speaker_id")):
+                    continue
+                seen.add(fact["id"])
+                found.append(fact)
+        return found
+
+    def _current_fact(self, entry_id: str) -> dict[str, Any] | None:
+        """The fact with this id, or the one that replaced it. None if it was forgotten or never existed."""
+        assert self._conn is not None
+        visited: set[str] = set()
+        while entry_id not in visited:
+            visited.add(entry_id)
+            row = self._conn.execute(
+                "SELECT id, ts, role, content, speaker_id, superseded_by FROM memory_entries "
+                "WHERE CAST(id AS TEXT) = ? AND kind = 'fact'",
+                (entry_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if row[5] is None:
+                return {"id": row[0], "ts": row[1], "role": row[2], "kind": "fact", "content": row[3], "speaker_id": row[4]}
+            entry_id = str(row[5])
+        return None
 
     def _mark_retrieved(self, ids: Sequence[int], now: datetime) -> None:
         """One small write per search. It is only statistics, so a locked database must not cost the user the answer."""

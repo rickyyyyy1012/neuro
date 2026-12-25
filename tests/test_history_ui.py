@@ -276,10 +276,10 @@ async def test_switching_chats_scopes_memory_recent_buffer(tmp_path: Path) -> No
                 assert recent_contents() == ["Old question about rust", "Old answer"]
 
                 # New turns land in this chat's buffer (via MemoryStore.add_turn).
-                await pilot.press(*"more rust", "enter")
+                await pilot.press(*"more rust, and a lot of it", "enter")
                 await app.workers.wait_for_complete()
                 await pilot.pause()
-                assert recent_contents()[-2:] == ["more rust", "Fresh reply"]
+                assert recent_contents()[-2:] == ["more rust, and a lot of it", "Fresh reply"]
                 assert "Newer answer" not in recent_contents()
 
                 await pilot.press("ctrl+n")

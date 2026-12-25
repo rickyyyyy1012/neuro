@@ -157,8 +157,8 @@ def test_other_speakers_closer_facts_do_not_crowd_out_the_result(tmp_path: Path)
     try:
         for number in range(8):
             store.add_fact(f"Coffee fact {number}.")
-        store.add_fact("Alice has a cat.", "987")  # far from the query, but all there is about Alice
-        assert [item["content"] for item in store.retrieve("coffee?", 2, speaker_id="987")] == ["Alice has a cat."]
+        store.add_fact("Alice drinks coffee.", "987")
+        assert [item["content"] for item in store.retrieve("coffee?", 2, speaker_id="987")] == ["Alice drinks coffee."]
     finally:
         store.close()
 

@@ -16,7 +16,7 @@ from core.config import AppConfig
 from core.features.persona_notes import add_note
 from core.history import ChatHistory
 from core.learned import Learned, is_asked, valid_speaker
-from core.memory import LEARNING_COLUMNS, MemoryStore, relevance
+from core.memory import LEARNING_COLUMNS, MemoryStore, relevance, third_person
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
 ENTRIES = "SELECT id, ts, role, kind, content, speaker_id FROM memory_entries"
@@ -142,7 +142,71 @@ def test_what_was_used_is_noted(store: MemoryStore) -> None:
     store.retrieve("cats?", 1)
     store.get_context("cats?")
     assert _get(store, cats, "retrieve_count") == 2 and _get(store, cats, "last_retrieved") == NOW.isoformat()
-    assert _get(store, other, "retrieve_count") == 1
+    assert _get(store, other, "retrieve_count") == 0  # nothing like the query: not found, so not kept fresh
+
+
+def _found(store: MemoryStore, query: str = "cats?", top_k: int = 5) -> list[str]:
+    return [item["content"] for item in store.retrieve(query, top_k)]
+
+
+def _link(store: MemoryStore, src: int, dst: int) -> None:
+    assert store.connection is not None
+    store.connection.execute("INSERT INTO relations VALUES (?, ?, 'because of', '')", (str(src), str(dst)))
+    store.connection.commit()
+
+
+def test_nothing_is_found_when_nothing_is_similar(store: MemoryStore) -> None:
+    store.add_fact("something else")
+    store.add_turn("user", "something else that is long enough", recent=False)
+    assert _found(store) == []
+
+
+def test_messages_only_fill_the_places_that_facts_leave(store: MemoryStore) -> None:
+    turn = "cats are what I talked about"
+    store.add_turn("user", turn, recent=False)
+    store.add_fact("dogs one")
+    store.add_fact("dogs two")
+    found = _found(store)
+    assert set(found[:2]) == {"dogs one", "dogs two"} and found[2:] == [turn]  # although it is the closest
+    assert set(_found(store, top_k=2)) == {"dogs one", "dogs two"}
+
+
+def test_commands_their_answers_and_very_short_messages_are_not_found(store: MemoryStore) -> None:
+    for role, text in (
+        ("user", "/search cats and their habits"), ("assistant", "cats sleep for most of the day"),
+        ("user", "cats"), ("assistant", "cats are not a command's answer"),
+    ):
+        store.add_turn(role, text, recent=False)
+    store.connection.execute("UPDATE memory_vectors SET embedding = '[1.0, 0.0]'")  # all of them match perfectly
+    assert _found(store) == ["cats are not a command's answer"]
+
+
+def test_linked_facts_come_along(store: MemoryStore) -> None:
+    cats, why, more, third = (store.add_fact(text) for text in ("cats", "why", "more", "third"))
+    old, forgotten = store.add_fact("old"), store.add_fact("forgotten")
+    stranger = store.add_fact("a guest's", "42")
+    _set(store, old, superseded_by=str(why))
+    _set(store, forgotten, superseded_by="manual")
+    for other in (forgotten, stranger, old):
+        _link(store, cats, other)
+    assert [item["content"] for item in store.retrieve("cats?", 5, "owner")] == ["cats", "why"]
+    assert _get(store, why, "retrieve_count") == 1
+    _link(store, more, cats)  # in either direction
+    _link(store, cats, third)
+    assert len(store.retrieve("cats?", 5, "owner")) == 1 + memory_module.MAX_LINKED
+    assert [item["content"] for item in store.retrieve("cats?", 1, "owner")] == ["cats"]
+
+
+def test_a_question_about_oneself_is_also_asked_in_the_third_person(tmp_path: Path) -> None:
+    assert third_person("What am I doing with my cat? I'm lost, tell me") == (
+        "What the user is doing with the user's cat? the user is lost, tell the user"
+    )
+    assert third_person("mimic the army") == "mimic the army"
+    memory = MemoryStore(AppConfig(), embedder=lambda t: [1.0, 0.0] if "the user" in t else [0.0, 1.0], embedding_dim=2,
+                         base_dir=tmp_path)
+    memory.add_fact("the user has a cat")
+    assert _found(memory, "what do I have?") == ["the user has a cat"] and _found(memory, "lol") == []
+    memory.close()
 
 
 # ------------------------------------------------------------------- files
