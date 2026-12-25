@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+import re
 from typing import Any
 
 from core.features.cast import Character, cast_block, without_voices
@@ -111,16 +112,35 @@ def _time_line(now: datetime) -> str:
     return f"Current time: {date}, {now:%H:%M} ({now.tzname()}). Time of day: {_part_of_day(now)}."
 
 
-def _gap(now: datetime, then: datetime) -> str:
-    """How long ago ``then`` was, in the largest whole unit up to days."""
-    seconds = (now - then).total_seconds()
-    if seconds < 60:
-        return "just now"
+def _how_long(seconds: float) -> str:
+    """In the largest whole unit up to days; empty below a minute."""
     for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
         if seconds >= size:
             n = int(seconds // size)
-            break
-    return f"{n} {unit}{'' if n == 1 else 's'} ago"
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+    return ""
+
+
+def _gap(now: datetime, then: datetime) -> str:
+    """How long ago ``then`` was."""
+    long = _how_long((now - then).total_seconds())
+    return f"{long} ago" if long else "just now"
+
+
+def pause_note(before: datetime | None, then: datetime) -> str:
+    """Stands between two messages of the prompt where the chat went on after a pause; ``before`` None: where it begins."""
+    later = f"{_how_long((then - before).total_seconds())} later, " if before else ""
+    return f"[{later}{then:%A} {then.day} {then:%B, %H:%M}]"
+
+
+_NOTE = re.compile(r"^\s*(?:\[(?:image|(?:\d+ (?:hour|day)s? later, )?[A-Z][a-z]+day \d+ [A-Z][a-z]+, \d\d:\d\d)\]\s*)+")
+
+
+def without_notes(raw: Any) -> Any:
+    """The model's answer without a note of ours that it copied to the start of its reply."""
+    if isinstance(raw, dict) and isinstance(raw.get("reply"), str):
+        return {**raw, "reply": _NOTE.sub("", raw["reply"])}
+    return raw
 
 
 def build_system_instruction(

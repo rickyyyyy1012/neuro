@@ -29,11 +29,14 @@ from core.history import ChatHistory, parse_ts
 from core.learned import Learned
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
-from core.persona import build_system_instruction, roleplay_block, with_tools
+from core.persona import build_system_instruction, pause_note, roleplay_block, with_tools, without_notes
 from core.personality import DEFAULT, selected
 from providers.gemini import attach_image
 
 HISTORY_TURNS = 30  # last N chat messages sent as context
+PAUSE_S = 3600.0  # after a silence this long the prompt says that the chat paused there
+IMAGE_MARK = "[image]"  # before a past message that came with a picture, and what is stored if that was all of it
+MAX_UNANSWERED = 5
 MOOD_DELTA_LIMIT = 0.2
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
@@ -252,8 +255,12 @@ def build_contents(
     user_text: str,
     image: tuple[bytes, str] | None = None,
     reply_to: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Gemini contents in order: [Memory] turn, last chat messages, current user message (+image).
+
+    With ``now`` (timezone-aware local time) a note stands wherever the chat paused for ``PAUSE_S``, and before the
+    first message if that is as old: the messages can be from several days, and look like one conversation without it.
 
     Vocal cues are stripped from past text only (stored history keeps them); a message
     that was nothing but a cue is skipped rather than sent as an empty part. ``reply_to`` (see
@@ -264,14 +271,29 @@ def build_contents(
     if facts:
         memory_block = "[Memory]\n" + "\n".join(f"- {f}" for f in facts)
         contents.append({"role": "user", "parts": [{"text": memory_block}]})
+    before: datetime | None = None
+
+    def note_pause(then: datetime | None) -> None:
+        nonlocal before
+        if now is None or then is None:
+            return
+        if (then - before if before else now - then).total_seconds() >= PAUSE_S:
+            contents.append({"role": "user", "parts": [{"text": pause_note(before, then.astimezone(now.tzinfo))}]})
+        before = then
+
     for msg in list(history_messages)[-HISTORY_TURNS:]:
         text = _strip_cues(str(msg.get("content", "")))
         if not text:
             continue
+        note_pause(parse_ts(msg.get("ts")))
+        if msg.get("image") and text != IMAGE_MARK:
+            text = f"{IMAGE_MARK} {text}"
         if msg.get("as"):
             text = f"[as: {msg['as']}] {text}"
         role = "model" if msg.get("role") == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": text}]})
+    if before is not None:
+        note_pause(now)
     if reply_to is not None:
         user_text = reply_prefix(reply_to) + user_text
     contents.append({"role": "user", "parts": [{"text": user_text}]})
@@ -387,6 +409,9 @@ class CompanionBrain:
         self._clock = clock or (lambda: datetime.now().astimezone())
         self._schema = schema
         self.tools = tools  # None: a turn is one model call, without tools
+        # What the user said in turns that failed, per chat. It goes into the next prompt and is stored with the next
+        # answer, because a chat file has a message only together with its answer.
+        self._unanswered: dict[str, list[dict[str, Any]]] = {}
 
     @property
     def schema(self) -> Any:
@@ -429,16 +454,22 @@ class CompanionBrain:
             return []
         # MemoryStore's sqlite connection is bound to its creating thread, so it is
         # called inline (same as the TUI does); a local MiniLM embed is a few ms.
-        found = self.memory.retrieve(query, speaker_id=speaker_id)
+        try:
+            found = self.memory.retrieve(query, speaker_id=speaker_id)
+        except Exception as exc:  # noqa: BLE001 - an answer without the facts is better than none
+            print(f"brain warning: could not search the memory ({type(exc).__name__})", file=sys.stderr)
+            return []
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
         return [str(item.get("content", "")) for item in found]
 
     async def _store_fact(self, fact: str | None, speaker_id: str) -> None:
         if not fact or self.memory is None or not getattr(self.memory, "enabled", False):
             return
-        if self.memory.has_fact(fact, speaker_id=speaker_id):
-            return
-        self.memory.add_fact(fact, speaker_id=speaker_id)
+        try:
+            if not self.memory.has_fact(fact, speaker_id=speaker_id):
+                self.memory.add_fact(fact, speaker_id=speaker_id)
+        except Exception as exc:  # noqa: BLE001 - the reply is there and must still go out
+            print(f"brain warning: could not store a fact ({type(exc).__name__})", file=sys.stderr)
 
     def _summary(self, speaker_id: str) -> str:
         """The rolling summary of the owner's chats, or for a guest the one of their own."""
@@ -480,12 +511,13 @@ class CompanionBrain:
             return []
 
     def _save_message(
-        self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None
+        self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None,
+        image: bool = False,
     ) -> None:
-        """Append to history; a missing or corrupt chat file must not cost the user the reply."""
+        """Append to history; a missing, corrupt or locked chat file must not cost the user the reply."""
         try:
-            self.history.append(chat_id, role, content, character, personality)
-        except (FileNotFoundError, UnicodeDecodeError) as exc:
+            self.history.append(chat_id, role, content, character, personality, image)
+        except (OSError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
 
     async def _turn(
@@ -502,6 +534,7 @@ class CompanionBrain:
         channel_id: int | None = None,
         may_use_tools: bool = False,
         reflect: bool = False,
+        keep_if_failed: bool = False,
     ) -> BrainResult:
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
@@ -519,7 +552,9 @@ class CompanionBrain:
         spoken_to = user_text_to_save is not None  # not a proactive turn
         if not spoken_to and (earlier := unprompted(history_messages)):
             prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
-        contents = build_contents(history_messages, facts, prompt_text, image, reply_to)
+        # A message that is sent again takes the place of its first try.
+        missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and m["content"] != user_text_to_save]
+        contents = build_contents([*history_messages, *missed], facts, prompt_text, image, reply_to, None if in_roleplay else now)
         learned = None if in_roleplay else self._learned
         to_owner = memory_of == OWNER and not in_roleplay
         personality = selected(self.mood_path.parent) if to_owner else DEFAULT
@@ -542,16 +577,22 @@ class CompanionBrain:
 
         turn_id = uuid.uuid4().hex
         tools = self.tools if may_use_tools and not in_roleplay and self.config.tools.enabled else None
-        if tools is None:
-            raw = await self.model.generate_json(system, contents, self.schema, source=source)
-        else:
-            caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
-            raw = await self.model.generate_json_with_tools(
-                with_tools(system, tools.already_done(caller)), contents, self.schema, tools.declarations(caller),
-                lambda name, args: tools.run(name, args, caller, turn_id),
-                max_rounds=self.config.tools.max_rounds, source=source,
-            )
-        result = parse_and_validate(raw, max_reply_chars, source=source)
+        try:
+            if tools is None:
+                raw = await self.model.generate_json(system, contents, self.schema, source=source)
+            else:
+                caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
+                raw = await self.model.generate_json_with_tools(
+                    with_tools(system, tools.already_done(caller)), contents, self.schema, tools.declarations(caller),
+                    lambda name, args: tools.run(name, args, caller, turn_id),
+                    max_rounds=self.config.tools.max_rounds, source=source,
+                )
+            result = parse_and_validate(raw if in_roleplay else without_notes(raw), max_reply_chars, source=source)
+        except Exception:
+            if user_text_to_save is not None and keep_if_failed:
+                said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None}
+                self._unanswered[chat_id] = [*missed, said][-MAX_UNANSWERED:]
+            raise
         if tools is not None and tools.read_the_web(turn_id):
             result.new_memory = None  # what a web page says must not become a fact about the user
             reflect = False  # nor an insight
@@ -562,7 +603,10 @@ class CompanionBrain:
         result.reply = enforce_cues(result.reply, history_messages)
 
         if user_text_to_save is not None:
-            self._save_message(chat_id, "user", user_text_to_save)
+            for m in missed:
+                self._save_message(chat_id, "user", m["content"], image=m["image"])
+            self._unanswered.pop(chat_id, None)
+            self._save_message(chat_id, "user", user_text_to_save, image=image is not None)
         self._save_message(
             chat_id, "assistant", result.reply, character.name if character else None,
             personality if personality != DEFAULT else None,
@@ -572,9 +616,13 @@ class CompanionBrain:
         else:
             await self._store_fact(result.new_memory, memory_of)
             if user_text_to_save is not None:
-                self._learn_from(memory_of, user_text_to_save, result.reply, now if reflect else None)
+                said_now = "\n".join([*(m["content"] for m in missed), user_text_to_save])
+                self._learn_from(memory_of, said_now, result.reply, now if reflect else None)
             mood.apply_delta(result.mood_delta)
-            mood.save(self.mood_path)
+            try:
+                mood.save(self.mood_path)
+            except OSError as exc:  # somebody reads the file at this moment
+                print(f"brain warning: could not save the mood ({type(exc).__name__})", file=sys.stderr)
         result.mood = mood.to_dict()
         return result
 
@@ -599,7 +647,7 @@ class CompanionBrain:
         text = user_text.strip()
         if not text and image is None:
             raise BrainValidationError("empty message")
-        saved = text or "[image]"
+        saved = text or IMAGE_MARK
         if chat_id and (input_source.startswith("discord") or input_source == "watch") and not self.history.exists(chat_id):
             # Never the Companion fallback: one channel's messages must not land in another's chat.
             chat_id = self._chat_titled(chat_id)
@@ -616,6 +664,7 @@ class CompanionBrain:
             speaker=speaker,
             channel_id=channel_id,
             may_use_tools=input_source not in SOURCES_WITHOUT_TOOLS,
+            keep_if_failed=input_source not in SOURCES_WITHOUT_TOOLS,
             reflect=input_source != "watch",  # those are a timer's words, not the owner's
         )
 
