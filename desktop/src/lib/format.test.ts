@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  ago, count, droppedLines, duration, factLabels, modelRows, number, parseTime, percent, quotaNote, searchFacts, share, shorten,
+  ago, count, droppedLines, duration, factLabels, modelRows, number, parseTime, percent, quotaNote, searchFacts, searchTalks, share, shorten,
   sortFacts,
 } from "./format";
 import type { Fact } from "./types";
@@ -101,6 +101,12 @@ describe("facts", () => {
     expect(ids(searchFacts(facts, " MORNING  coffee "))).toEqual([1]);
     expect(ids(searchFacts(facts, "piano coffee"))).toEqual([]);
     expect(searchFacts(facts, "  ")).toBe(facts);
+  });
+  it("searches all notes on a conversation together", () => {
+    const talks = [["A cat called Biscuit.", "Moving in May."], ["Moving is off."]].map((points, n) => (
+      { id: `${n}`, start: "2026-12-20T12:00:00Z", end: null, exchanges: 5, points }));
+    expect(searchTalks(talks, "moving CAT").map(({ id }) => id)).toEqual(["0"]);
+    expect(searchTalks(talks, "moving")).toHaveLength(2);
   });
   it("sorts, equal ones by age", () => {
     expect(ids(sortFacts(facts, "newest"))).toEqual([2, 3, 1]);

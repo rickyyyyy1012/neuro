@@ -42,7 +42,7 @@ from core.learned import IMPRESSION, OWNER, Learned, read_lesson
 
 INPUT_MAX_CHARS = 40_000  # about 10,000 tokens; the whole prompt must stay below 15,000
 FACTS_MAX_CHARS = 10_000
-FORGOTTEN_SHOWN = 20
+FORGOTTEN_SHOWN = 30
 USER_MAX_CHARS = 600  # of one message in the prompt
 NEURO_MAX_CHARS = 300
 FACT_MAX_CHARS = 300
@@ -139,9 +139,9 @@ def read_owner_facts(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
 
 
 def read_forgotten(conn: sqlite3.Connection) -> list[str]:
-    """What the owner made her forget, the newest first."""
+    """What the owner made her forget, facts and notes on conversations, the newest first."""
     rows = conn.execute(
-        "SELECT content FROM memory_entries WHERE kind = 'fact' AND speaker_id = ? AND superseded_by = ? ORDER BY id DESC LIMIT ?",
+        "SELECT content FROM memory_entries WHERE kind IN ('fact', 'episode') AND speaker_id = ? AND superseded_by = ? ORDER BY id DESC LIMIT ?",
         (OWNER, FORGOTTEN, FORGOTTEN_SHOWN),
     ).fetchall()
     return [str(row[0]) for row in rows]

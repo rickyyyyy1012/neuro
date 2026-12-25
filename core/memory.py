@@ -433,9 +433,9 @@ class MemoryStore:
         return [item["content"] for item in found]
 
     def forgotten_episode_points(self) -> set[str]:
-        """The sentences about old conversations that say what a fact said which the owner made Neuro forget.
+        """The sentences about old conversations that the owner hid, and those that say what a fact said which the owner made Neuro forget.
 
-        Once the fact is restored, or was told again, they count again.
+        Once the fact is restored, or was told again, the latter count again.
         """
         if not self.enabled or self._conn is None:
             return set()
@@ -460,7 +460,22 @@ class MemoryStore:
                     (fact_id, MAX_KNN, 1.0 - FORGOTTEN_SIMILARITY),
                 ))
             self._hidden = ((forgotten, points), hidden)
-        return self._hidden[1]
+        by_hand = self._conn.execute("SELECT content FROM memory_entries WHERE kind = 'episode' AND superseded_by = ?", (FORGOTTEN,))
+        return self._hidden[1] | {str(row[0]) for row in by_hand}
+
+    def hide_episode_points(self, points: Sequence[str], hidden: bool) -> bool:
+        """Hide these sentences, or show them again. False, and nothing is changed, if one is not in the database yet."""
+        if self._conn is None or not self.known_episode_points().issuperset(points):
+            return False
+        old, new = (None, FORGOTTEN) if hidden else (FORGOTTEN, None)
+        if self._conn.in_transaction:  # left open by a write that failed
+            self._conn.commit()
+        with self._conn:
+            self._conn.executemany(
+                "UPDATE memory_entries SET superseded_by = ? WHERE kind = 'episode' AND content = ? AND superseded_by IS ?",
+                [(new, point, old) for point in points],
+            )
+        return True
 
     def turn_count(self) -> int:
         """Return total number of stored conversation turns."""
