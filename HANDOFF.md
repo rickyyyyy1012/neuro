@@ -102,6 +102,11 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `vectors.db` keeps facts, and slash commands with their answers, per speaker and across chats. Ordinary turns through the service are only in
   the chat history; a terminal without the service adds its turns too. A search ranks by similarity x importance x freshness (0.97 a day since
   last use). Old databases are upgraded when opened, after a copy (`vectors.db.bak`, `vectors.db.pre-consolidation.bak`).
+- A search returns facts first, then up to 2 facts that the nightly pass linked to them, then old messages if places are left. Slash
+  commands, their answers and very short messages are stored but never recalled. What is not similar enough is left out, so small talk
+  recalls little or nothing. The limits in `core/memory.py` were measured with MiniLM: another embedding model needs new ones.
+- Facts say "the user" and the user says "I", so a query is also searched in the third person. With the user's name instead of "the
+  user" it matched every fact with that name in it.
 - `recent.jsonl` belongs to the chat that is open in the terminal. `summary.md` is the owner's, guests have
   `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps

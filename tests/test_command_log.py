@@ -303,8 +303,7 @@ async def test_the_recent_buffer_is_the_owners_terminal_chat_only(world: World) 
     await world.append(mine, GUEST)
     assert world.memory.read_recent() == []
     assert [speaker for _kind, speaker, _text in world.stored()] == ["owner", "owner", "8", "8"]
-    assert {hit["content"] for hit in world.memory.retrieve("weather", speaker_id="8")} == {t["content"] for t in TURNS}
-    assert len(world.memory.retrieve("weather", 10, speaker_id="owner")) == 2
+    assert world.memory.retrieve("weather", 10) == []  # commands and their answers are not recalled
 
 
 async def test_a_title_finds_its_chat_and_an_unknown_one_makes_none(world: World) -> None:

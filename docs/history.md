@@ -48,6 +48,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
 - **Rich presence** (2026-12-24): "Training Neuro" with live numbers on the user's own Discord profile.
 - **Deleting chats in the desktop app** (2026-12-24): a bin in the chat list, and `POST /history/delete`.
 - **`/note remove <number>`** (2026-12-24): before, a note could only be removed by editing the file.
+- **Better recall** (2026-12-25): facts before old messages, no command output, a minimum similarity, linked facts. Before, about 69% of
+  what was recalled were old messages and commands, also for a "lol".
 
 There were no phases 12b, 18 and 19 in the documents.
 
