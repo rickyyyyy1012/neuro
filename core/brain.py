@@ -667,18 +667,24 @@ class CompanionBrain:
         past = fit_messages([*history_messages, *missed][-HISTORY_TURNS:], room - len(prompt_text) - 2 * MARKS_CHARS)
         contents = build_contents(past, facts, prompt_text, image, reply_to, None if in_roleplay else now)
         try:
-            if tools is None:
-                raw = await self.model.generate_json(system, contents, self.schema, source=source)
-            else:
-                def run_tool(name: str, args: dict[str, Any]) -> Any:
-                    self.can_start_over = False
-                    return tools.run(name, args, caller, turn_id)
+            for last_try in (False, True):  # a tool that changed something is not run twice: see ``ToolBox.run``
+                if tools is None:
+                    raw = await self.model.generate_json(system, contents, self.schema, source=source)
+                else:
+                    def run_tool(name: str, args: dict[str, Any]) -> Any:
+                        self.can_start_over = False
+                        return tools.run(name, args, caller, turn_id)
 
-                raw = await self.model.generate_json_with_tools(
-                    system, contents, self.schema, tools.declarations(caller), run_tool,
-                    max_rounds=self.config.tools.max_rounds, source=source,
-                )
-            result = parse_and_validate(raw if in_roleplay else without_notes(raw), max_reply_chars, source=source)
+                    raw = await self.model.generate_json_with_tools(
+                        system, contents, self.schema, tools.declarations(caller), run_tool,
+                        max_rounds=self.config.tools.max_rounds, source=source,
+                    )
+                try:
+                    result = parse_and_validate(raw if in_roleplay else without_notes(raw), max_reply_chars, source=source)
+                    break
+                except BrainValidationError:  # now and then the answer is JSON with an empty reply
+                    if last_try:
+                        raise
             self.can_start_over = False
         except (GeminiBlockedError, PromptBudgetExceeded):  # with this in it the next prompt would fail too, and so on
             self._unanswered.pop(chat_id, None)

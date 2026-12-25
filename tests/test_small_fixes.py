@@ -72,3 +72,20 @@ async def test_a_second_answer_to_the_same_request_is_not_posted() -> None:
     await bridge.on_event(event)
     await bridge.on_event({**event, "id": "s"})
     assert channel.send.await_count == 1
+
+
+async def test_an_empty_reply_is_asked_for_once_more(tmp_path: Path) -> None:
+    from core.brain import BrainValidationError, CompanionBrain
+    from core.config import AppConfig
+    from core.history import ChatHistory
+
+    good = {"reply": "two", "mood_delta": {"energy": 0, "mischief": 0}, "new_memory": None, "react": None}
+    model = SimpleNamespace(generate_json=AsyncMock(side_effect=[{**good, "reply": ""}, good, {**good, "reply": ""}, {**good, "reply": " "}]))
+    history = ChatHistory(tmp_path / "history")
+    brain = CompanionBrain(AppConfig(), model, history, None, mood_path=tmp_path / "mood.json", schema=object())  # type: ignore[arg-type]
+    chat = history.create_chat("Companion")
+    assert (await brain.companion_turn("how many?", chat)).reply == "two"
+    assert [m["content"] for m in history.load_messages(chat)] == ["how many?", "two"]
+    with pytest.raises(BrainValidationError):
+        await brain.companion_turn("and now?", chat)
+    assert model.generate_json.await_count == 4
