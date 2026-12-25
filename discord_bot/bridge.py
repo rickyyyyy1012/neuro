@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import logging
@@ -195,6 +195,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 except asyncio.TimeoutError:
                     log.warning("typing timed out for request_id=%s", request_id)
                     late = True
+                    self._turns.pop(request_id, None)  # the user is told to try again, so nobody asks this once more
         except (discord.DiscordException, *NETWORK_ERRORS) as exc:  # Forbidden: no Send Messages here
             log.debug("could not show typing (%s)", type(exc).__name__)
         finally:
@@ -292,12 +293,19 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                                      reply_to=reply_to):
             await send(message.channel, SERVICE_DOWN + KEPT)
 
-    async def on_missed(self, messages: list[Any], now: datetime | None = None) -> None:
-        """What someone wrote in a channel while the bot was away, oldest first: one turn, unless it was answered after all."""
+    async def on_missed(
+        self, messages: list[Any], feature_takes: Callable[[Any], Awaitable[bool]] | None = None, now: datetime | None = None
+    ) -> None:
+        """What someone wrote in a channel while the bot was away, oldest first: one turn, unless it was answered after all.
+
+        A single message is offered to ``feature_takes`` first.
+        """
         messages = [message for message in messages if not message.is_system()]
         if not messages or await self._was_answered(messages):
             return
         *earlier, last = messages
+        if not earlier and feature_takes is not None and await feature_takes(last):
+            return
         now, first_at = now or datetime.now(timezone.utc), messages[0].created_at
         before = [f"[written {_ago(first_at, now)} ago, while you were offline]"] if now - first_at > LATE_AFTER else []
         for message in earlier:

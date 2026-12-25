@@ -255,9 +255,11 @@ class NeuroBot(discord.Client):
                         missed.append(message)
                 self._seen.extend(message.id for message in missed)
                 missed.reverse()
-                if len(missed) == 1 and await self._feature_takes(missed[0]):
-                    continue
-                await self.bridge.on_missed(missed)
+                await self.bridge.on_missed(missed, self._feature_takes)
+            except ServiceUnavailable as exc:  # nothing was asked yet, so the next time finds them again
+                log.warning("could not see whether missed messages were answered (%s)", exc)
+                for message in missed:
+                    self._seen.remove(message.id)
             except Exception as exc:  # noqa: BLE001 - the rest of the start must go on
                 log.warning("could not look for messages from while the bot was away (%s)", type(exc).__name__)
 
