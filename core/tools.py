@@ -37,7 +37,7 @@ from core.features.diary import read_entry, strip_cues
 from core.features.reminders import MAIN_CHANNEL, TIMES, Reminder, ReminderError, cancel, hand_over, pending_for, schedule
 from core.features.web_search import SearchError, WebSearch, clean_query
 from core.history import one_line
-from core.memory import DEFAULT_IMPORTANCE, OWNER
+from core.memory import DEFAULT_IMPORTANCE, OWNER, without_day
 from core.mood import MoodState
 from core.quota import daily_limit
 from core.telemetry import requests_today
@@ -474,7 +474,7 @@ class ToolBox:
 
     async def _meant(self, facts: list[Fact], query: str, speaker_id: str) -> tuple[Fact | None, list[Fact]]:
         """The fact that ``query`` means, or else None and the ones that it may mean."""
-        query = " ".join(query.split())
+        query = without_day(" ".join(query.split()))
         matches = [facts[i] for i in named([fact.text for fact in facts], query, self.ctx.config.discord.owner_name)]
         if not matches:
             ranked = await self._ranked(facts, query, speaker_id, CANDIDATES_SHOWN)

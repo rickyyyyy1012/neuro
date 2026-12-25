@@ -98,36 +98,37 @@ def test_a_failed_upgrade_changes_nothing(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_relevance() -> None:
-    today = NOW.isoformat()
-    assert relevance(0.0, 2.0, today, NOW) == 2.0
-    assert relevance(0.5, None, today, NOW) == pytest.approx(0.75)
-    assert relevance(0.0, 1.0, (NOW - timedelta(days=10)).isoformat(), NOW) == pytest.approx(0.97**10)
-    assert relevance(1.4, 5.0, today, NOW) == 0.0  # further away than unrelated
-    assert relevance(0.0, 1.0, (NOW + timedelta(days=3)).isoformat(), NOW) == 1.0  # the clock was wrong
-    assert relevance(0.0, 1.0, "rubbish", NOW) == 1.0
+    today, long_ago = NOW.isoformat(), (NOW - timedelta(days=365)).isoformat()
+    assert relevance(0.5, 2.0, today, NOW) == pytest.approx(0.54)
+    assert relevance(0.5, None, today, NOW) == relevance(0.5, 1.5, today, NOW)
+    assert relevance(0.5, 2.0, long_ago, NOW) < relevance(0.5, 2.0, today, NOW) < relevance(0.5, 5.0, today, NOW)
+    assert relevance(0.5, 1.0, long_ago, NOW) > relevance(0.42, 5.0, today, NOW)  # what is clearly more similar wins
+    assert relevance(0.5, 2.0, (NOW + timedelta(days=3)).isoformat(), NOW) == pytest.approx(0.54)  # the clock was wrong
+    assert relevance(0.5, 2.0, "rubbish", NOW) == pytest.approx(0.54)
 
 
-def test_importance_and_freshness_beat_a_little_similarity(store: MemoryStore) -> None:
-    cats, dogs = store.add_fact("cats one"), store.add_fact("dogs one")
-
-    def order() -> list[int]:
-        for entry_id in (cats, dogs):
-            _set(store, entry_id, retrieve_count=0)
-        return [item["id"] for item in store.retrieve("cats?")]
-
-    assert order() == [cats, dogs]
-    _set(store, dogs, importance=3.0)
-    assert order() == [dogs, cats]
-    _set(store, dogs, last_retrieved=(NOW - timedelta(days=60)).isoformat())
-    assert order() == [cats, dogs]
-
-
-def test_an_important_entry_is_found_behind_many_closer_ones(store: MemoryStore) -> None:
+def test_an_old_fact_is_found_although_many_newer_ones_matter_more(store: MemoryStore) -> None:
+    old = store.add_fact("cats make the user sneeze")
+    _set(store, old, ts=(NOW - timedelta(days=200)).isoformat(), importance=1.0)
     for number in range(20):
-        store.add_fact(f"cats {number}")
-    dogs = store.add_fact("dogs matter")
-    _set(store, dogs, importance=5.0)
-    assert store.retrieve("cats?", 3)[0]["id"] == dogs
+        _set(store, store.add_fact(f"dogs {number}"), importance=5.0, last_retrieved=NOW.isoformat())
+    assert store.retrieve("cats?", 3)[0]["id"] == old
+
+
+def test_importance_and_then_age_decide_between_equals(store: MemoryStore) -> None:
+    old, new = store.add_fact("cats one"), store.add_fact("cats two")
+    _set(store, old, ts=(NOW - timedelta(days=60)).isoformat())
+    assert [item["id"] for item in store.retrieve("cats?")] == [new, old]
+    _set(store, old, importance=4.0)
+    assert [item["id"] for item in store.retrieve("cats?")] == [old, new]
+
+
+def test_what_was_said_before_finds_facts_too_but_the_query_counts_more(store: MemoryStore) -> None:
+    cats, other = store.add_fact("cats"), store.add_fact("something else")
+    assert [item["id"] for item in store.retrieve("what now")] == [other]
+    assert [item["id"] for item in store.retrieve("what now", context=["cats?", " "])] == [other, cats]
+    assert [item["id"] for item in store.retrieve("what now", 1, context=["cats?"])] == [other]
+    assert store.retrieve("cats?", speaker_id="42", context=["cats?"]) == []
 
 
 def test_superseded_entries_are_not_found(store: MemoryStore) -> None:
