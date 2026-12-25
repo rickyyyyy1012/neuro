@@ -187,6 +187,15 @@ async def test_what_does_not_belong_together_gets_turns_of_its_own_in_order(othe
     assert [e["reply"].removeprefix("you said: ") for e in events] == ["first", "a", "b", "c"]
 
 
+async def test_many_short_messages_from_one_person_are_not_too_many() -> None:
+    """They are one turn, so none of them has to be sent again."""
+    most = service_module.MAX_WAITING_PIECES
+    events, _ = await _while_busy([{"text": str(n)} for n in range(most + 1)])
+    assert [e["request_id"] for e in events if e.get("error") == "busy"] == [f"r{most + 1}"]
+    [_first, merged] = [e for e in events if e["type"] == "reply"]
+    assert merged["reply"] == "you said: " + "\n".join(map(str, range(most))) and len(merged["merged"]) == most - 1
+
+
 async def test_too_many_waiting_and_a_watch_are_busy() -> None:
     texts = [{"text": str(n), "chat_id": f"c{n}"} for n in range(service_module.MAX_WAITING_CHATS + 1)]
     events, _ = await _while_busy([{"text": "look", "source": "watch"}, *texts])

@@ -159,6 +159,7 @@ MAX_REPLIES = 64
 MAX_IMAGE_BYTES = 6 * 1024 * 1024
 MAX_BODY_BYTES = 16 * 1024 * 1024  # of a POST: a document for /doc add
 MAX_WAITING_CHATS = 5  # messages that wait while another one is answered; more get ``busy``
+MAX_WAITING_PIECES = 15  # the same for one that will share a turn with the last of them, so that nobody waits longer for it
 TURN_TIMEOUT_S = 120.0  # everybody waits for a turn, so one that hangs must end. The slowest good answer so far took 52 s
 SEND_TIMEOUT_S = 5.0  # a client that takes nothing for this long is dropped
 MERGED_SOURCES = ("terminal", "discord", "discord-voice")  # what a person says in pieces
@@ -815,7 +816,7 @@ class CompanionService:
                     await self._send(ws, {"type": "error", "error": "unknown_type"})
                     continue
                 is_watch = self._input_source(kind_tag, data) == "watch"
-                if self._busy.locked() and (is_watch or len(self._waiting) >= MAX_WAITING_CHATS):
+                if self._busy.locked() and (is_watch or self._full((ws, data))):
                     await self._send(ws, _error_event("busy", data))
                     continue
                 now = self.clock()
@@ -849,6 +850,10 @@ class CompanionService:
                 await self._run_chat(ws, self._take(entry))
         finally:
             self._busy.release()
+
+    def _full(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> bool:
+        shares = bool(self._waiting) and self._belong_together(self._waiting[-1], entry)
+        return len(self._waiting) >= (MAX_WAITING_PIECES if shares else MAX_WAITING_CHATS)
 
     def _take(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> dict[str, Any]:
         """The message whose turn it is, together with those right behind it that belong to the same thought."""
