@@ -265,6 +265,15 @@ class ConsolidationSection:
 
 
 @dataclass(slots=True)
+class ReflectionSection:
+    """The nightly look back at the day's conversations. Edited by hand only, so ``to_dict`` leaves it out."""
+
+    enabled: bool = True
+    hour_local: int = 3  # once a day, after this hour
+    min_exchanges: int = 10  # with fewer, it waits for another day
+
+
+@dataclass(slots=True)
 class AppConfig:
     app: AppSection = field(default_factory=AppSection)
     model: ModelSection = field(default_factory=ModelSection)
@@ -288,6 +297,7 @@ class AppConfig:
     doc_rag: DocRagSection = field(default_factory=DocRagSection)
     brain_ui: BrainUISection = field(default_factory=BrainUISection)
     consolidation: ConsolidationSection = field(default_factory=ConsolidationSection)
+    reflection: ReflectionSection = field(default_factory=ReflectionSection)
     voice_notes: VoiceNotesSection = field(default_factory=VoiceNotesSection)
     rich_presence: RichPresenceSection = field(default_factory=RichPresenceSection)
     tts_say: TTSSaySection = field(default_factory=TTSSaySection)
@@ -401,6 +411,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
     backup_raw = raw.get("backup", {})
     summaries_raw = memory_raw.get("summaries", {})
     consolidation_raw = raw.get("consolidation", {})
+    reflection_raw = raw.get("reflection", {})
     reminders_raw = raw.get("reminders", {})
     brain_ui_raw = raw.get("brain_ui", {})
     voice_notes_raw = raw.get("voice_notes", {})
@@ -546,6 +557,11 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             enabled=bool(consolidation_raw.get("enabled", True)),
             hour_local=int(consolidation_raw.get("hour_local", 3)),
             min_new_facts=int(consolidation_raw.get("min_new_facts", 10)),
+        ),
+        reflection=ReflectionSection(
+            enabled=bool(reflection_raw.get("enabled", True)),
+            hour_local=int(reflection_raw.get("hour_local", 3)),
+            min_exchanges=int(reflection_raw.get("min_exchanges", 10)),
         ),
     )
 

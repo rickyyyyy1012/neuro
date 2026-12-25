@@ -35,7 +35,7 @@ desktop app   (desktop/)     --client=terminal--+
 | Tests | `python -m pytest`; `python scripts/service_check.py` for the service, offline; in `desktop/`: `npm test`, `npm run typecheck`, and `cargo test` in `src-tauri/` |
 
 Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` (each Gemini request), `tts_requests.jsonl`,
-`tool_calls.jsonl`, `consolidation.log`, `brief.log`, `backups.log`.
+`tool_calls.jsonl`, `consolidation.log`, `reflection.log`, `brief.log`, `backups.log`.
 
 ## Working with the user
 
@@ -111,6 +111,14 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps
   paraphrased personal facts out of `notes_to_self.md`; the code catches names, ids and word-for-word copies.
+- `core/features/reflection.py` runs just before it (3:00, from 10 exchanges on, one request, `MEDIUM` thinking): patterns in what the owner
+  said become facts that start with "Impression:", with links to the facts behind them, and reactions become lessons in the prompt
+  (`reflections/lessons.md`, at most 12, may be edited). `reflections/<day>.md` has the evidence and is only there to be read.
+  An impression never replaces a fact, and what was forgotten on the brain page is not concluded again.
+- It reads `reflections/pending.jsonl`, not the chat history: the history does not say who spoke, and also has web answers. The file is
+  not in the backups.
+- A lesson must start with "Do" or "Do not". With a separate field for it, the model wrote "Avoid: Respect their boundaries".
+  `scripts/reflection_check.py` shows what the real model makes of two made-up days (2 requests): run it after a change to the prompt.
 - Other files in `memory/`: `diary/` (one entry per local day, never rewritten: delete the file to redo it), `persona_notes.md` (`/note`,
   written by the bot, may be edited by hand), `doc_vectors.db` (`/doc`, separate from the memory), `mood.json`, `brief_state.json`.
 - fastembed and sentence-transformers give the same vectors. The latter is the stand-in on 3.15, for a terminal without a service.

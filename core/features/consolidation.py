@@ -31,7 +31,7 @@ from typing import Any
 
 from core.features._registry import FeatureContext
 from core.history import one_line, parse_ts
-from core.learned import MAX_QUESTIONS, QUESTION_MAX_CHARS, RELATIONSHIP_MAX_WORDS, Learned, valid_speaker
+from core.learned import IMPRESSION, MAX_QUESTIONS, QUESTION_MAX_CHARS, RELATIONSHIP_MAX_WORDS, Learned, valid_speaker
 from core.memory import DEFAULT_IMPORTANCE
 
 INPUT_MAX_CHARS = 40_000  # about 10,000 tokens; the whole prompt must stay below 15,000
@@ -62,6 +62,7 @@ Speakers are strangers to each other: never combine two speakers, and never ment
 - merges: two facts of one speaker that say the same. "keep" is the id of the better one, "drop" the other.
 - supersedes: two facts of one speaker where the newer makes the older untrue. "old" and "new" are ids, "reason" a few \
 words. Two facts that can both be true do not belong here.
+- A fact that starts with "{IMPRESSION.strip()}" is Neuro's own guess. It never replaces a fact without it, in merges or supersedes.
 - importance: 1 (trivial) to 5 (defines the person). For every NEW fact, and for another only if it should change.
 - topics: 1 to {MAX_TOPICS} short lower-case topics, and a one-word category. For every NEW fact. Reuse the same words.
 - relations: two facts of one speaker that belong together, with a short label such as "because of".
@@ -238,12 +239,14 @@ def _final(entry_id: int, replaced: Mapping[int, int]) -> int:
 
 
 def plan_replacements(
-    raw: Mapping[str, Any], speakers: Mapping[int, str], tally: Tally, pinned: Set[int] = frozenset()
+    raw: Mapping[str, Any], speakers: Mapping[int, str], tally: Tally, pinned: Set[int] = frozenset(),
+    guesses: Set[int] = frozenset(),
 ) -> dict[int, int]:
     """``{replaced id: id of the fact that stands for it}``.
 
     A fact is replaced once at most, and a pair that would close a circle is ignored. So of all facts that are
-    linked with each other, exactly one stays, and every other one points at it. A pinned fact is never replaced.
+    linked with each other, exactly one stays, and every other one points at it. A pinned fact is never replaced,
+    and one of ``guesses`` only replaces another guess.
     """
     replaced: dict[int, int] = {}
     for kind, old_key, new_key in (("merges", "drop", "keep"), ("supersedes", "old", "new")):
@@ -251,7 +254,7 @@ def plan_replacements(
             old, new = item.get(old_key), item.get(new_key)
             ok = (
                 _pair(old, new, speakers) and old not in pinned and old not in replaced
-                and _final(new, replaced) != old
+                and _final(new, replaced) != old and (new not in guesses or old in guesses)
             )
             if tally.note(kind, ok):
                 replaced[old] = new
@@ -277,6 +280,7 @@ def apply_to_database(conn: sqlite3.Connection, raw: Mapping[str, Any], sent: Se
         uses = {int(row[0]): int(row[3] or 0) for row in rows}
         pinned = {int(row[0]) for row in rows if is_pinned(row[4])}
         importance.update(dict.fromkeys(pinned, MAX_IMPORTANCE))
+        guesses = {fact.id for fact in sent if fact.text.startswith(IMPRESSION)}
 
         for item in _items(raw, "importance", tally):
             entry_id, value = item.get("id"), item.get("value")
@@ -284,7 +288,7 @@ def apply_to_database(conn: sqlite3.Connection, raw: Mapping[str, Any], sent: Se
             if tally.note("importance", is_number and _known(entry_id, speakers) and entry_id not in pinned):
                 importance[entry_id] = float(min(MAX_IMPORTANCE, max(1, value)))
 
-        replaced = plan_replacements(raw, speakers, tally, pinned)
+        replaced = plan_replacements(raw, speakers, tally, pinned, guesses)
         for old, new in replaced.items():
             importance[new] = max(importance[new], importance[old])
             uses[new] += uses[old]

@@ -34,7 +34,9 @@ from aiohttp import web
 
 from core.config import AppConfig
 
-FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "consolidation", "guest_summary", "tts_say", "daily_brief", "settings_api", "memory_list", "backups_view"]
+FEATURES: list[str] = ["diary", "web_search", "doc_rag", "brain_ui", "reflection", "consolidation", "guest_summary", "tts_say", "daily_brief", "settings_api", "memory_list", "backups_view"]
+
+# In this order: what the reflection adds to the facts is tidied by the consolidation of the same night.
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 

@@ -113,7 +113,7 @@ TITLES = {
     "memory": "Memory", "memory.summaries": "Summaries", "ui": "Terminal look", "paths": "Folders", "companion": "Replies",
     "roleplay": "Roleplay", "service": "Service", "discord": "Discord", "watch": "Screen watch", "tts": "Voice",
     "quota": "Daily limit", "idle": "Speaking up", "backup": "Backups", "reminders": "Reminders", "diary": "Diary",
-    "search": "Web search", "doc_rag": "Documents", "brain_ui": "Brain page", "consolidation": "Nightly tidying",
+    "search": "Web search", "doc_rag": "Documents", "brain_ui": "Brain page", "consolidation": "Nightly tidying", "reflection": "Nightly reflection",
     "voice_notes": "Voice notes", "rich_presence": "Discord profile", "tts_say": "/say", "brief": "Daily brief", "tools": "Tools",
 }
 
@@ -304,6 +304,12 @@ DETAILS: dict[str, Details] = {
     "consolidation.hour_local": Details(label="Hour", min=0, max=23, restart=LIVE, help="Not before this hour, 0 to 23."),
     "consolidation.min_new_facts": Details(
         label="Or after", min=1, max=1000, restart=LIVE, help="This many new facts, without waiting for the night."),
+    "reflection.enabled": Details(
+        label="Think about the day", restart=LIVE,
+        help="Once a night Neuro looks for patterns in what you said, and for what worked and what did not. One Gemini request."),
+    "reflection.hour_local": Details(label="Hour", min=0, max=23, restart=LIVE, help="Not before this hour, 0 to 23."),
+    "reflection.min_exchanges": Details(
+        label="At least", min=1, max=1000, restart=LIVE, help="With fewer messages than this, she waits for another day."),
     "voice_notes.enabled": Details(
         label="Voice notes", restart=BOT, help="Neuro answers audio files in her channels. They are transcribed on this PC."),
     "voice_notes.max_mb": Details(label="Largest file", min=0.1, max=500, restart=BOT, help="In MB."),

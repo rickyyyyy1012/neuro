@@ -79,7 +79,7 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 - Rows of `vectors.db` are **never deleted**: `superseded_by` hides one. Every read filters `superseded_by IS NULL`.
 - Every memory has a `speaker_id` (`owner`, or a guest's Discord user id). Pass it to `retrieve`, `add_fact` and `has_fact`; never mix
   speakers. A tool takes it from its `Caller`, never from the model's arguments.
-- `memory/notes_to_self.md` is in everybody's prompt, so nothing personal goes in. That file, relationships, guest summaries and
+- `memory/notes_to_self.md` is in everybody's prompt, so nothing personal goes in. That file, relationships, guest summaries, lessons and
   curiosity are written through `core/learned.py` only; call `valid_speaker()` before an id becomes a file name.
 - The text of a reminder is never logged. That of a **private** one is never posted in a channel either, nor recorded with its command.
 - Screenshots of the PC: the owner only. They are never written to disk.

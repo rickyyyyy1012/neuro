@@ -437,8 +437,11 @@ class CompanionBrain:
         """What the nightly pass wrote down, or None without a memory."""
         return getattr(self.memory, "learned", None) if getattr(self.memory, "enabled", False) else None
 
-    def _learn_from(self, speaker_id: str, text: str, reply: str) -> None:
-        """Notes for later about a turn that was answered. Losing them must not cost the user the reply."""
+    def _learn_from(self, speaker_id: str, text: str, reply: str, reflect_at: datetime | None) -> None:
+        """Notes for later about a turn that was answered. Losing them must not cost the user the reply.
+
+        ``reflect_at``: when it was, or None if the nightly reflection should not see it.
+        """
         learned = self._learned
         if learned is None:
             return
@@ -446,6 +449,8 @@ class CompanionBrain:
             learned.answered(speaker_id, reply)
             if self.config.memory.summaries.enabled:
                 learned.log_turn(speaker_id, text, reply)
+            if reflect_at is not None and speaker_id == OWNER and self.config.reflection.enabled:
+                learned.log_for_reflection(text, reply, reflect_at.isoformat())
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
@@ -479,6 +484,7 @@ class CompanionBrain:
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
         may_use_tools: bool = False,
+        reflect: bool = False,
     ) -> BrainResult:
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
@@ -507,6 +513,7 @@ class CompanionBrain:
             notes=learned.notes() if learned else "",
             relationship=learned.relationship(memory_of) if learned else "",
             curiosity=learned.next_question(memory_of) if learned and spoken_to else "",
+            lessons=learned.lessons() if learned and memory_of == OWNER and self.config.reflection.enabled else (),
             owner_notes=notes_block(learned.dir) if learned and memory_of == OWNER else "",
             worn=() if in_roleplay else worn_phrases(history_messages),
             personality=personality, switched=to_owner and in_another_voice(history_messages, personality),
@@ -529,6 +536,7 @@ class CompanionBrain:
         result = parse_and_validate(raw, max_reply_chars, source=source)
         if tools is not None and tools.read_the_web(turn_id):
             result.new_memory = None  # what a web page says must not become a fact about the user
+            reflect = False  # nor an insight
         character = None
         if cast:
             character, result.reply = split_speaker(result.reply, cast)
@@ -546,7 +554,7 @@ class CompanionBrain:
         else:
             await self._store_fact(result.new_memory, memory_of)
             if user_text_to_save is not None:
-                self._learn_from(memory_of, user_text_to_save, result.reply)
+                self._learn_from(memory_of, user_text_to_save, result.reply, now if reflect else None)
             mood.apply_delta(result.mood_delta)
             mood.save(self.mood_path)
         result.mood = mood.to_dict()
@@ -590,6 +598,7 @@ class CompanionBrain:
             speaker=speaker,
             channel_id=channel_id,
             may_use_tools=input_source not in SOURCES_WITHOUT_TOOLS,
+            reflect=input_source != "watch",  # those are a timer's words, not the owner's
         )
 
     async def roleplay_title(self, scenario: str) -> str:

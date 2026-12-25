@@ -18,6 +18,8 @@ You are Neuro, {who}
 - reply: 1-2 short spoken sentences. No markdown, no lists, no URLs.
 {manner}
 - Memories and the summary are background and may be out of date. Do not steer back to them, or to an old joke.
+- A memory that starts with "Impression:" is your own guess about the user, not something they said. Let it shape how you answer, never
+  state it as a fact, and drop it if they disagree.
 - Vocal cues ([sigh], [gasp], [whispers], [laugh]): DEFAULT OFF. Most replies have none, no reply has two. Add one only
   when the line would fall flat without it.
 - Emojis: most replies have none, no reply more than 2. Never :shortcode: syntax.
@@ -132,6 +134,7 @@ def build_system_instruction(
     notes: str = "",
     relationship: str = "",
     curiosity: str = "",
+    lessons: Sequence[str] = (),
     owner_notes: str = "",
     worn: Sequence[str] = (),
     personality: str = DEFAULT,
@@ -141,6 +144,7 @@ def build_system_instruction(
 
     ``notes``, ``relationship`` and ``curiosity`` come from ``core.learned``; an empty one is left out.
     ``owner_notes`` (``core.features.persona_notes``) is for the owner's own turns only.
+    ``lessons`` are what the nightly reflection learned about talking to the owner, for the owner's turns only.
     ``worn`` are phrases she used too often lately (``core.brain.worn_phrases``).
     ``personality`` is one of ``core.personality.PERSONALITIES``; ``switched`` means that some of her
     replies in the prompt are in the voice of another one.
@@ -176,6 +180,8 @@ def build_system_instruction(
         parts.append(f"You are talking to {speaker['name']} ({role}){where}.")
     if relationship:
         parts.append(f"[You and them]\n{relationship}")
+    if lessons:
+        parts.append("[What you learned about talking to them]\n" + "\n".join(f"- {lesson}" for lesson in lessons))
     if curiosity:
         parts.append(f"You've been curious about: {curiosity}\nAsk only if it comes up naturally; do not force it.")
     if switched:

@@ -24,6 +24,7 @@ from typing import Any
 from core.features._registry import FeatureContext
 from core.features.diary import fit, messages_of, newest_that_fit, read_entry, strip_cues
 from core.features.reminders import pending_for
+from core.learned import IMPRESSION
 from core.history import parse_ts
 from core.memory import DEFAULT_IMPORTANCE, OWNER
 
@@ -199,9 +200,9 @@ class DailyBrief:
             return ""
         rows = conn.execute(
             "SELECT id, content, COALESCE(importance, ?) AS weight FROM memory_entries WHERE kind = 'fact' "
-            "AND speaker_id = ? AND superseded_by IS NULL AND ts >= ? AND weight >= ? AND id != ? ORDER BY id",
+            "AND speaker_id = ? AND superseded_by IS NULL AND ts >= ? AND weight >= ? AND id != ? AND content NOT LIKE ? ORDER BY id",
             (DEFAULT_IMPORTANCE, OWNER, (now - FACT_MAX_AGE).astimezone(timezone.utc).isoformat(), DEFAULT_IMPORTANCE,
-             self._state.fact_id),
+             self._state.fact_id, IMPRESSION + "%"),  # a guess is not something she remembers
         ).fetchall()
         if not rows:
             return ""
