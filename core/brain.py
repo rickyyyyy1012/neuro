@@ -38,6 +38,12 @@ HISTORY_TURNS = 30  # last N chat messages sent as context
 PAUSE_S = 3600.0  # after a silence this long the prompt says that the chat paused there
 IMAGE_MARK = "[image]"  # before a past message that came with a picture, and what is stored if that was all of it
 MAX_UNANSWERED = 5
+CHARS_PER_TOKEN = 4  # as the provider estimates it, which refuses a prompt over ``[model] max_prompt_tokens``
+OLD_MESSAGE_CHARS = 800  # what stays of a long past message when there is no room for all of it
+MIN_MESSAGE_CHARS = 2000  # room for the message that she answers, whatever else is in the prompt
+MARKS_CHARS = 80  # for the marks and the pause note that a past message can get
+MEMORY_MAX_CHARS = 1000  # of one retrieved memory: an old message can be a whole pasted text
+LEFT_OUT = " [... a part of this text is left out, because it was too long ...] "
 MOOD_DELTA_LIMIT = 0.2
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 _SENTENCE_END = re.compile(r"[.!?…][\"'”’)]*(?=\s)")
@@ -250,6 +256,29 @@ def reply_prefix(reply_to: dict[str, Any]) -> str:
     whose = "your" if reply_to["is_from_bot"] else f"{reply_to['author_name']}'s"
     quote = _strip_cues(reply_to["content"])[:REPLY_QUOTE_CHARS] or "(no text)"
     return f'[The user is replying to {whose} earlier message: "{quote}"]\n\n'
+
+
+def shortened(text: str, limit: int) -> str:
+    """At most ``limit`` characters: the beginning and the end, because a question can stand before or after a pasted text."""
+    if len(text) <= limit:
+        return text
+    room = max(0, limit - len(LEFT_OUT))
+    return text[:room - room // 3].rstrip() + LEFT_OUT + text[len(text) - room // 3:].lstrip()
+
+
+def fit_messages(messages: Sequence[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """The past messages in about ``room`` characters: the oldest long ones are shortened, and then the oldest left out."""
+    fitted = [dict(message) for message in messages]
+    over = sum(len(message["content"]) + MARKS_CHARS for message in fitted) - room
+    for message in fitted:
+        if over <= 0:
+            break
+        length = len(message["content"])
+        message["content"] = shortened(message["content"], max(OLD_MESSAGE_CHARS, length - over))
+        over -= length - len(message["content"])
+    while fitted and over > 0:
+        over -= len(fitted.pop(0)["content"]) + MARKS_CHARS
+    return fitted
 
 
 def build_contents(
@@ -468,7 +497,7 @@ class CompanionBrain:
             print(f"brain warning: could not search the memory ({type(exc).__name__})", file=sys.stderr)
             return []
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
-        return [str(item.get("content", "")) for item in found]
+        return [str(item.get("content", ""))[:MEMORY_MAX_CHARS] for item in found]
 
     async def _store_fact(self, fact: str | None, speaker_id: str) -> None:
         if not fact or self.memory is None or not getattr(self.memory, "enabled", False):
@@ -568,7 +597,6 @@ class CompanionBrain:
             prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
         # A message that is sent again takes the place of its first try.
         missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and m["content"] != user_text_to_save]
-        contents = build_contents([*history_messages, *missed], facts, prompt_text, image, reply_to, None if in_roleplay else now)
         learned = None if in_roleplay else self._learned
         to_owner = memory_of == OWNER and not in_roleplay
         personality = selected(self.mood_path.parent) if to_owner else DEFAULT
@@ -594,19 +622,26 @@ class CompanionBrain:
 
         turn_id = uuid.uuid4().hex
         tools = self.tools if may_use_tools and not in_roleplay and self.config.tools.enabled else None
+        caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
+        if tools is not None:
+            system = with_tools(system, tools.already_done(caller))
+        # A prompt that is too long is not sent, and as long messages stay among the last ones for a while, neither would the next.
+        room = self.config.model.max_prompt_tokens * CHARS_PER_TOKEN - len(system) - sum(len(fact) + MARKS_CHARS for fact in facts)
+        room -= len(reply_prefix(reply_to)) if reply_to else 0
+        prompt_text = shortened(prompt_text, max(MIN_MESSAGE_CHARS, room - 2 * MARKS_CHARS))
+        past = fit_messages([*history_messages, *missed][-HISTORY_TURNS:], room - len(prompt_text) - 2 * MARKS_CHARS)
+        contents = build_contents(past, facts, prompt_text, image, reply_to, None if in_roleplay else now)
         try:
             if tools is None:
                 raw = await self.model.generate_json(system, contents, self.schema, source=source)
             else:
-                caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
-
                 def run_tool(name: str, args: dict[str, Any]) -> Any:
                     self.can_start_over = False
                     return tools.run(name, args, caller, turn_id)
 
                 raw = await self.model.generate_json_with_tools(
-                    with_tools(system, tools.already_done(caller)), contents, self.schema, tools.declarations(caller),
-                    run_tool, max_rounds=self.config.tools.max_rounds, source=source,
+                    system, contents, self.schema, tools.declarations(caller), run_tool,
+                    max_rounds=self.config.tools.max_rounds, source=source,
                 )
             result = parse_and_validate(raw if in_roleplay else without_notes(raw), max_reply_chars, source=source)
             self.can_start_over = False
