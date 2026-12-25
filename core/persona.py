@@ -169,7 +169,7 @@ def build_system_instruction(
     if episodes:
         parts.append(
             "[Earlier conversations]\nYour own notes on what you two talked about, so that you know what the user refers to. Never say "
-            f"that you do not remember something that is here.\n{episodes}"
+            "that you do not remember something that is here, and do not make up what is not.\n" + episodes
         )
     if notes:
         parts.append(f"[Notes to self]\n{notes}")

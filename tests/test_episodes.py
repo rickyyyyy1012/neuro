@@ -285,6 +285,13 @@ async def test_the_first_start_takes_the_last_conversations_from_the_history(wor
     assert not any(word in text for text in texts for word in ("/mood", "ship", "still there", "talk 2"))
 
 
+async def test_a_damaged_chat_does_not_stop_the_first_start(world: World) -> None:
+    world.learned.episodes_path.unlink()
+    (world.history.base_dir / "2026-01-01-0000.jsonl").write_bytes(b"\xff\xfe\n")
+    world.talk(5)
+    assert len(await world.later(HOUR)) == 1
+
+
 async def test_the_first_start_is_capped_and_an_empty_history_is_fine(world: World) -> None:
     world.learned.episodes_path.unlink()
     assert await world.later(MINUTE) == [] and world.learned.episodes_path.exists()
