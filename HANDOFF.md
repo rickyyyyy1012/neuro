@@ -273,6 +273,11 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, `/personality`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
+- From 2026-12-25, tried with tests, fakes and the real model on made-up chats, but not in the real Discord channel: one answer for several quick
+  messages, the answer to messages from while the bot was away, posting again after an outage, reactions as feedback, pictures that Discord makes
+  smaller, text files, repeating and cancelled reminders, corrections, the second request after 7 s. Episodes ran on a copy of the real chats
+  with a fake model only.
+- The restart of a crashed service or bot by the desktop app (its tests use stand-ins), sleep and wake of the PC.
 - The brain page, and the tray with the real service.
 - The new recall in a real chat (compared with the old one on a copy of the real memory, 2026-12-25), and the nightly reflection on real
   conversations (the real model was tried on made-up days only).
@@ -284,6 +289,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 ## Ideas, nothing decided
 
+- A local model (looked at on 2026-12-25): the user's PC (GTX 1060 6 GB, 16 GB RAM) fits about 4B parameters, clearly worse than Gemini, and quality
+  counts for the user. At most as a backup when Gemini is down. More RAM would change that.
+- Clickable links in the desktop chat: the Rust side refuses every new window, so it needs `ShellExecuteW` there.
+- Reminders with an end date, and on the "first monday"; catching up in roleplay threads; several pictures in one message.
 - Terminal messages through a webhook, so that they look like the user's own. It needs the Manage Webhooks permission, and
   `Bridge.on_message` and `_reply_to` must recognise our own webhook.
 - A terminal that joins a service which starts after it. A screenshot for the proactive check-in (`[idle] screen_checkin` is text only).

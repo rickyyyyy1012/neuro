@@ -45,7 +45,7 @@ Windows, and you need to be comfortable with pasting commands into PowerShell an
 **On your PC**
 
 - A terminal chat, a tray icon, and a desktop app with pages for chat, memory, backups, settings and status.
-- A 3D map of her memories in the browser, where you can pin, boost or forget them.
+- A 3D map of her memories in the browser, where you can pin, boost or forget them. The desktop app also lists her notes on your conversations.
 - Hourly backups of her memory and your chats, and a command that puts one back.
 
 ## How it fits together
