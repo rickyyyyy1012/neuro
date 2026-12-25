@@ -122,6 +122,7 @@ import binascii
 from collections import OrderedDict
 import argparse
 from collections.abc import AsyncIterator, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hmac
 import json
@@ -1233,7 +1234,11 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
 
     config = load_config(args.config)
     memory_dir = Path(config.paths.memory_dir)
-    asyncio.get_running_loop().set_exception_handler(ignore_lost_connections)
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(ignore_lost_connections)
+    # Requests that nobody waits for any more keep their thread for up to 30 s. The usual 8 threads would run out while Google is
+    # slow and the user adds to a message, and the next request would have to wait for one.
+    loop.set_default_executor(ThreadPoolExecutor(32, "worker"))
     # Before numpy is imported: for each processor OpenBLAS sets aside 30 MB, for matrices far larger than any here.
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     ahead: list[Callable[[], Any]] = []
