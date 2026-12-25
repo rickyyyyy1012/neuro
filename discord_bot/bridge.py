@@ -38,6 +38,8 @@ TYPING_TIMEOUT_S = 60.0  # "typing…" ends by then, also if the answer never co
 ERROR_TEXT = {
     "busy": "Still answering the last messages. Try again in a moment.",
     "GeminiRateLimitError": "Rate limited by Gemini. Try again in a bit.",
+    "GeminiBlockedError": "Gemini's filters stopped that one. Try putting it another way.",
+    "GeminiError": "Gemini isn't answering right now. Try again in a moment.",
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
 
