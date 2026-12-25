@@ -231,7 +231,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - Discord: voice notes, `/say`, the daily brief, `/mood`, `/note`, `/personality`, private reminders, Neuro's tools, `/remind`, `/diary`, `/doc`, `/rp` and the cast,
   `/watch`, `/import`, `/vmute`, `/vcstatus`, `/leave`, the voice screenshot trigger, auto follow (join, move, leave, `/autovoice off`).
-- The nightly pass with the real Gemini, the brain page, and the tray with the real service.
+- The brain page, and the tray with the real service.
+- The new recall in a real chat (compared with the old one on a copy of the real memory, 2026-12-25), and the nightly reflection on real
+  conversations (the real model was tried on made-up days only).
 - The desktop app with the real bot, model and keys. Its exe was tried on 2026-12-23 against throwaway folders with a stub model,
   and deleting chats in the same way on 2026-12-24.
 - `python -m core.restore` on the real memory (all backups up to 2026-12-24 were restored into a throwaway folder), hourly backups in the real
