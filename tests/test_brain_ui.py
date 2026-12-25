@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -387,6 +388,14 @@ async def test_a_damaged_database_is_an_error_and_not_an_empty_brain(tmp_path: P
     (tmp_path / "memory" / "vectors.db").write_bytes(b"not a database " * 100)
     async with serving(feature(tmp_path)) as (session, *_), session.get("/brain/data") as r:
         assert r.status == 200 and await r.json() == {"error": "database_unreadable"}
+
+
+async def test_the_layout_is_not_made_on_the_event_loop(tmp_path: Path, store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    lay_out, threads = brain_ui.brain_layout.lay_out, []
+    monkeypatch.setattr(brain_ui.brain_layout, "lay_out", lambda *args: threads.append(threading.current_thread()) or lay_out(*args))
+    async with serving(feature(tmp_path, store)) as (session, *_):
+        assert await shown(session) == await shown(session) != {}
+    assert len(threads) == 1 and threads[0] is not threading.current_thread()
 
 
 async def test_static_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

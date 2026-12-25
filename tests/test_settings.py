@@ -231,7 +231,7 @@ def test_the_theme_key_replaces_the_file_in_one_step(tmp_path: Path, monkeypatch
         assert cfg_path.read_bytes() == before  # what the service would read now
         raise OSError("disk full")
 
-    monkeypatch.setattr("core.config.tomli_w.dump", fail)
+    monkeypatch.setattr("core.config.os.fsync", fail)
     with pytest.raises(OSError):
         persist_ui_theme(cfg_path, "mono")
     assert cfg_path.read_bytes() == before and [file.name for file in tmp_path.iterdir()] == ["config.toml"]

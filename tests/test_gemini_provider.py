@@ -112,7 +112,7 @@ async def test_budget_guard_raises_prompt_budget_exceeded(tmp_path: Path) -> Non
     client.models.generate_content_stream.assert_not_called()
 
 
-async def test_429_logs_failure_and_raises_without_retry(tmp_path: Path) -> None:
+async def test_429_from_both_models_raises(tmp_path: Path) -> None:
     log_path = tmp_path / "requests.jsonl"
     client = _make_mock_client(_Fake429Error())
     provider = GeminiProvider(config=_make_config(), client=client, log_path=log_path)
@@ -121,12 +121,9 @@ async def test_429_logs_failure_and_raises_without_retry(tmp_path: Path) -> None
         _ = [chunk async for chunk in provider.stream_chat([{"role": "user", "content": "hi"}], system="")]
 
     assert isinstance(exc_info.value, GeminiError)
-    assert client.models.generate_content_stream.call_count == 1
-
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert len(entries) == 1
-    assert entries[0]["ok"] is False
-    assert entries[0]["error"] == "rate_limited_429"
+    assert [(e["model"], e["ok"], e["error"]) for e in entries] == [
+        ("gemini-3.5-flash-lite", False, "rate_limited_429 (retrying)"), ("gemini-3.1-flash-lite", False, "rate_limited_429")]
 
 
 async def test_transient_network_error_retries_once(tmp_path: Path) -> None:
@@ -143,8 +140,30 @@ async def test_transient_network_error_retries_once(tmp_path: Path) -> None:
     assert client.models.generate_content_stream.call_count == 2
 
     entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert len(entries) == 1
-    assert entries[0]["ok"] is True
+    assert [(e["ok"], e["error"]) for e in entries] == [(False, "ConnectionError (retrying)"), (True, None)]
+
+
+async def test_a_stream_that_breaks_off_is_not_started_again(tmp_path: Path) -> None:
+    def broken():
+        yield SimpleNamespace(text="Hello ")
+        raise ConnectionError("reset")
+
+    client = MagicMock()
+    client.models.generate_content_stream.side_effect = [broken(), iter([SimpleNamespace(text="Hello there")])]
+    provider = GeminiProvider(config=_make_config(), client=client, log_path=tmp_path / "requests.jsonl")
+    chunks: list[str] = []
+    with pytest.raises(GeminiError):
+        async for chunk in provider.stream_chat([{"role": "user", "content": "hi"}], system=""):
+            chunks.append(chunk)
+    assert chunks == ["Hello "]
+
+
+async def test_warm_up_keeps_a_missing_key_for_the_first_message(tmp_path: Path) -> None:
+    provider = GeminiProvider(config=_make_config(), log_path=tmp_path / "requests.jsonl")
+    with patch("providers.gemini.resolve_api_key", side_effect=MissingAPIKeyError("no key")):
+        await provider.warm_up()
+        with pytest.raises(MissingAPIKeyError):
+            _ = [chunk async for chunk in provider.stream_chat([{"role": "user", "content": "hi"}], system="")]
 
 
 def test_resolve_api_key_prefers_env_over_keyring(monkeypatch: pytest.MonkeyPatch) -> None:

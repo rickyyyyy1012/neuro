@@ -57,6 +57,7 @@ ERROR_TEXT = {
     "PromptBudgetExceeded": "That is too much text for me at once. Try a shorter message.",
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
+UNHEARD = ("busy", "timeout")  # errors before or without the brain, which keeps what it could not answer by itself
 NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
 KEPT = " I kept what you wrote: I'll read it together with your next message."
 
@@ -458,7 +459,9 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 log.warning("a watch capture got no answer (%s)", code)
                 return
             text = ERROR_TEXT.get(code, f"That didn't work ({code}).")
-            await send(channel, text + (KEPT if self._keep_unread(asked) else ""))
+            if code in UNHEARD:
+                self._keep_unread(asked)
+            await send(channel, text + (KEPT if any(turn.typed for turn in asked) else ""))
 
     # ----------------------------------------------------------------- voice
 

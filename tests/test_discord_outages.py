@@ -73,7 +73,7 @@ async def test_a_message_without_an_answer_goes_along_with_the_next_one() -> Non
     bridge, channel, service = _bridge()
     picture = FakeAttachment("a.png", "image/png", b"png")
     await bridge.on_message(_message("look at this", channel=channel, attachments=(picture,)))
-    await bridge.on_event({"type": "error", "error": "GeminiError", "request_id": service.sent[0]["request_id"]})
+    await bridge.on_event({"type": "error", "error": "timeout", "request_id": service.sent[0]["request_id"]})
     assert len(channel.sent) == 1 and channel.sent[0].endswith(KEPT)
     service.up = False
     await bridge.on_message(_message("well", channel=channel))
@@ -99,6 +99,14 @@ async def test_the_same_message_again_is_not_there_twice(monkeypatch: pytest.Mon
     monkeypatch.setattr(bridge_module, "UNREAD_S", -1.0)
     await bridge.on_message(_message("much later", channel=channel))
     assert service.sent[-1]["text"] == "much later"
+
+
+async def test_what_the_brain_could_not_answer_is_kept_there_and_not_here() -> None:
+    bridge, channel, service = _bridge()
+    await bridge.on_message(_message("one", channel=channel))
+    await bridge.on_event({"type": "error", "error": "GeminiError", "request_id": service.sent[0]["request_id"]})
+    await bridge.on_message(_message("two", channel=channel))
+    assert channel.sent[0].endswith(KEPT) and service.sent[1]["text"] == "two"
 
 
 async def test_a_restarted_service_is_asked_again() -> None:

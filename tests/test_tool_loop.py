@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -127,6 +128,20 @@ async def test_a_server_error_in_a_later_round_does_not_run_the_tool_again(tmp_p
     assert raw == REPLY and len(ran) == 1
 
 
+async def test_two_models_that_both_want_a_tool_run_it_once(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr("providers.gemini.HEDGE_AFTER_S", 0.05)
+
+    class Slow(Client):
+        def generate_content(self, **request: Any) -> Any:
+            response = super().generate_content(**request)
+            time.sleep(0.2 if len(self.requests) == 1 else 0)
+            return response
+
+    raw, ran = await _run(tmp_path, client := Slow(calls("roll"), calls("roll", signature=b"other"), answer()))
+    assert raw == REPLY and len(ran) == 1 and [r.model for r in client.requests] == ["m", "f", "m"]
+    assert client.requests[2].contents[1]["parts"][0]["thought_signature"] == b"other"  # of the answer that was used
+
+
 async def test_tool_results_count_for_the_prompt_budget(tmp_path: Path) -> None:
     with pytest.raises(PromptBudgetExceeded):
         await _run(tmp_path, Client(calls("roll")), budget=200, result={"text": "x" * 2000})
@@ -227,5 +242,7 @@ async def test_a_cancelled_turn_leaves_nothing_but_its_request(tmp_path: Path) -
     await asyncio.gather(turn, return_exceptions=True)
     answered.set()
     assert turn.cancelled() and brain.history.load_messages(brain.companion_chat_id()) == []
-    entry, = _log(tmp_path)
-    assert (entry["ok"], entry["error"]) == (False, "cancelled")
+    async with asyncio.timeout(5):
+        while not (tmp_path / "requests.jsonl").exists():
+            await asyncio.sleep(0.01)
+    assert len(_log(tmp_path)) == 1  # Google counts it

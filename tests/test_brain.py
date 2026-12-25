@@ -20,6 +20,7 @@ from core.brain import (
     build_contents,
     build_schema,
     enforce_cues,
+    last_openers,
     last_reply_at,
     parse_and_validate,
     speaker_key,
@@ -304,8 +305,9 @@ async def test_time_and_gap_are_rebuilt_every_turn_and_never_stored(tmp_path: Pa
     assert "22 December 2026, 21:47" in first and "Your last message to this user was" not in first
     assert "Wednesday, 23 December 2026, 01:47 (Europe/London). Time of day: night." in second
     assert "Your last message to this user was 4 hours ago." in second
-    # Neither the prompt's messages nor the stored ones carry a time.
-    assert [c["parts"][0]["text"] for c in model.calls[1]["contents"]] == ["hi", GOOD["reply"], "hey"]
+    # The prompt shows the pause, but neither its messages nor the stored ones carry a time.
+    assert [c["parts"][0]["text"] for c in model.calls[1]["contents"]] == [
+        "[Tuesday 22 December, 21:47]", "hi", GOOD["reply"], "[4 hours later, Wednesday 23 December, 01:47]", "hey"]
     path = tmp_path / "history" / f"{brain.companion_chat_id()}.jsonl"
     stored = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()[1:]]
     assert [m["content"] for m in stored] == ["hi", GOOD["reply"], "hey", GOOD["reply"]]
@@ -381,6 +383,129 @@ async def test_proactive_turn_saves_only_assistant(tmp_path: Path) -> None:
     assert brain.history.load_messages(brain.companion_chat_id()) == [
         {"role": "assistant", "content": "hey you [laughs]"}
     ]
+
+
+def _at(ts: datetime, role: str, content: str, **more: Any) -> dict[str, Any]:
+    return {"ts": ts.astimezone(timezone(timedelta(hours=9))).isoformat(), "role": role, "content": content, **more}
+
+
+def _texts(contents: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    return [(c["role"], c["parts"][0]["text"]) for c in contents]
+
+
+def test_the_prompt_shows_where_the_chat_paused() -> None:
+    """Without it 30 messages from three days look like one conversation, and "tonight" in all of them is today."""
+    history = [
+        _at(NOW - timedelta(days=2, minutes=1), "user", "packing tonight"), _at(NOW - timedelta(days=2), "assistant", "Good luck."),
+        _at(NOW - timedelta(hours=9), "assistant", "Are you up?"), _at(NOW - timedelta(minutes=59), "user", "yes"),
+        {"role": "assistant", "content": "no time stored"}, {"ts": "nonsense", "role": "user", "content": "hm"},
+    ]
+    assert _texts(build_contents(history, ["a fact"], "hey", now=NOW)) == [
+        ("user", "[Memory]\n- a fact"),
+        ("user", "[Friday 18 December, 21:14]"), ("user", "packing tonight"), ("model", "Good luck."),
+        ("user", "[1 day later, Sunday 20 December, 12:15]"), ("model", "Are you up?"),  # never inside a message of hers
+        ("user", "[8 hours later, Sunday 20 December, 20:16]"), ("user", "yes"), ("model", "no time stored"), ("user", "hm"), ("user", "hey"),
+    ]
+    assert _texts(build_contents(history[3:4], [], "hey", now=NOW)) == [("user", "yes"), ("user", "hey")]  # all of it just now
+    assert _texts(build_contents(history[3:4], [], "hey", now=NOW + timedelta(minutes=30)))[-2:] == [
+        ("user", "[1 hour later, Sunday 20 December, 21:45]"), ("user", "hey")]
+
+
+async def test_a_roleplay_has_no_notes_about_real_time(tmp_path: Path) -> None:
+    now = NOW - timedelta(days=1)
+    model = _FakeModel({**GOOD, "reply": "[3 hours later, Friday 25 December, 08:30] The ship lands."})
+    brain = CompanionBrain(
+        _config(), model, ChatHistory(tmp_path / "history", clock=lambda: now), mood_path=tmp_path / "mood.json", clock=lambda: now)
+    scene = brain.history.create_roleplay_chat("Space", "On a ship.")
+    first = await brain.companion_turn("we fly", chat_id=scene)
+    now = NOW
+    await brain.companion_turn("and now?", chat_id=scene)
+    assert first.reply == model.raw["reply"]  # there it can be part of the story
+    assert _texts(model.calls[1]["contents"]) == [("user", "we fly"), ("model", first.reply), ("user", "and now?")]
+
+
+@pytest.mark.parametrize(("reply", "said"), [
+    ("[9 hours later, Friday 25 December, 08:30] Morning.", "Morning."), ("[Friday 25 December, 08:30]\n[image] Nice cat.", "Nice cat."),
+    ("[sigh] Fine.", "[sigh] Fine."), ("It says [image] there.", "It says [image] there."), ("[3 people later] ok", "[3 people later] ok"),
+])
+async def test_a_note_that_the_model_copies_is_cut_off(tmp_path: Path, reply: str, said: str) -> None:
+    result = await _brain(tmp_path, _FakeModel({**GOOD, "reply": reply})).companion_turn("hi")
+    assert result.reply == said
+
+
+async def test_the_prompt_says_which_message_came_with_a_picture(tmp_path: Path) -> None:
+    model = _FakeModel()
+    brain = _brain(tmp_path, model)
+    for text, image in (("look at him", (b"jpg", "image/jpeg")), ("", (b"jpg", "image/jpeg")), ("cute, right?", None)):
+        await brain.companion_turn(text, image=image)
+    sent = [text for role, text in _texts(model.calls[-1]["contents"]) if role == "user"]
+    assert sent == ["[image] look at him", "[image]", "cute, right?"]
+    entries = brain.history.load_entries(brain.companion_chat_id())
+    assert [bool(e.get("image")) for e in entries if e["role"] == "user"] == [True, True, False]
+
+
+async def test_what_was_said_in_a_failed_turn_is_not_lost(tmp_path: Path) -> None:
+    """The user sees it in the channel and does not say it again, so she must know it."""
+    model = _FakeModel()
+    brain = _brain(tmp_path, model)
+    chat = brain.companion_chat_id()
+
+    async def fails(text: str, **more: Any) -> None:
+        model.raw = {**GOOD, "reply": ""}
+        with pytest.raises(BrainValidationError):
+            await brain.companion_turn(text, chat, **more)
+        model.raw = dict(GOOD)
+
+    await fails("my exam is on friday", image=(b"jpg", "image/jpeg"))
+    await fails("hello?")
+    await fails("(a timer)", input_source="watch")  # nobody said that
+    assert brain.history.load_messages(chat) == []
+    await brain.companion_turn("so?", chat)
+    assert _texts(model.calls[-1]["contents"]) == [("user", "[image] my exam is on friday"), ("user", "hello?"), ("user", "so?")]
+    assert [m["content"] for m in brain.history.load_messages(chat)] == ["my exam is on friday", "hello?", "so?", GOOD["reply"]]
+    await brain.companion_turn("ok", chat)
+    assert len(brain.history.load_messages(chat)) == 6  # written once
+
+    await fails("same again")
+    await brain.companion_turn("same again", chat)  # "try again" in the app, or typed again
+    assert [text for _, text in _texts(model.calls[-1]["contents"])].count("same again") == 1
+    assert [m["content"] for m in brain.history.load_messages(chat)].count("same again") == 1
+
+
+async def test_trouble_with_memory_or_files_does_not_cost_the_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Broken:
+        enabled = True
+        learned = None
+
+        def read_summary(self) -> str:
+            return ""
+
+        def retrieve(self, *_: Any, **__: Any) -> None:
+            raise RuntimeError("database is locked")
+
+        has_fact = add_fact = retrieve
+
+    def in_use(*_: Any) -> None:
+        raise PermissionError("in use by another program")
+
+    brain = _brain(tmp_path, _FakeModel(), Broken())  # type: ignore[arg-type]
+    brain.companion_chat_id()
+    monkeypatch.setattr(MoodState, "save", in_use)
+    monkeypatch.setattr(ChatHistory, "append", in_use)
+    assert (await brain.companion_turn("hi")).reply == GOOD["reply"]
+    warned = capsys.readouterr().err
+    assert all(words in warned for words in ("search the memory", "store a fact", "save the mood", "save to chat history"))
+
+
+@pytest.mark.parametrize(("text", "limit", "cut"), [
+    ("One is short. Two is longer. Three never ends", 30, "One is short. Two is longer."), ("He said \"no.\" Then he left at once", 20, 'He said "no."'),
+    ("One is short. Two is longer.", 28, "One is short. Two is longer."), ("Ok. It costs 3.50 euros in the shop", 20, "Ok. It costs 3.50…"),
+])
+def test_a_long_reply_ends_with_a_whole_sentence(text: str, limit: int, cut: str) -> None:
+    result = parse_and_validate({"reply": text}, limit).reply
+    assert result == cut and len(result) <= limit
 
 
 async def test_failed_validation_writes_nothing(tmp_path: Path) -> None:
@@ -521,11 +646,11 @@ async def test_generate_json_call_shape_and_telemetry_source(tmp_path: Path) -> 
     client.models.generate_content_stream.assert_not_called()
 
 
-async def test_generate_json_429_no_retry(tmp_path: Path) -> None:
+async def test_generate_json_429_asks_each_model_once(tmp_path: Path) -> None:
     provider, client, log = _provider(tmp_path, _RL("429 RESOURCE_EXHAUSTED"))
     with pytest.raises(GeminiRateLimitError):
         await provider.generate_json("S", [{"role": "user", "parts": [{"text": "x"}]}], None, source="chat")
-    assert client.models.generate_content.call_count == 1
+    assert client.models.generate_content.call_count == 2
     entry = json.loads(log.read_text().splitlines()[-1])
     assert entry["ok"] is False and entry["error"] == "rate_limited_429" and entry["source"] == "chat"
 
@@ -562,15 +687,18 @@ def test_persona_emoji_and_react_rules() -> None:
     assert "- react: one emoji" in COMPANION_SYSTEM_PROMPT
 
 
-def test_worn_phrases_are_openers_and_what_was_said_twice() -> None:
+def test_worn_phrases_are_a_habit_and_not_plain_english() -> None:
     def said(*replies: str) -> list[dict[str, str]]:
         return [m for r in replies for m in ({"role": "user", "content": "hi"}, {"role": "assistant", "content": r})]
 
     history = said("Oh, look at that thing.", "One two three.", "[sigh] Famous last words, Sam.", "Four five six.", "Well, famous last words ✨",
                    "Seven!")
     history += [{"role": "user", "content": "/status"}, {"role": "assistant", "content": "Requests today: 5"}]
-    assert worn_phrases(history) == ["four five six", "well famous last", "seven", "famous last words"]
-    assert worn_phrases([]) == []
+    assert last_openers(history) == ["four five six", "well famous last", "seven"]
+    assert worn_phrases(history) == []  # twice is no habit
+    history += said("Famous last words again.", "Do you want to know.", "Yes, you want to.", "If you want to.")
+    assert worn_phrases(history) == ["famous last words"]  # "you want to" are words that everybody needs
+    assert worn_phrases([]) == last_openers([]) == []
 
 
 async def test_worn_phrases_are_in_the_prompt_but_not_in_a_roleplay(tmp_path: Path) -> None:

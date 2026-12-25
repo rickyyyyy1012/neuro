@@ -14,6 +14,7 @@ is logged for the page.
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from contextlib import closing
@@ -349,25 +350,30 @@ def build_edges(
 
 
 class Layout:
-    """The last layout, kept while the same facts are shown: with some hundred of them it takes a third of a second."""
+    """The last layout, kept while the same facts are shown: with some hundred of them it takes a third of a second.
+
+    Two threads may use it at once, so what belongs together is replaced together.
+    """
 
     def __init__(self) -> None:
-        self._key: object = None
-        self._positions: dict[int, brain_layout.Position] = {}
+        self._last: tuple[object, dict[int, brain_layout.Position]] = (None, {})
 
     def of(self, shown: Sequence[Fact], memory: Memory, groups: dict[int, int]) -> dict[int, brain_layout.Position]:
         facts = [(fact.id, fact.speaker_id) for fact in shown]
         speakers = {speaker for _, speaker in facts}
         guests = [guest for guest in memory.guests if guest in speakers]
         key = (facts, guests, set(memory.embeddings), groups)  # the vector of a fact never changes
-        if key != self._key:
-            self._key, self._positions = key, brain_layout.lay_out(facts, memory.embeddings, guests, groups)
-        return self._positions
+        known, positions = self._last
+        if key != known:
+            positions = brain_layout.lay_out(facts, memory.embeddings, guests, groups)
+            self._last = key, positions
+        return positions
 
 
-def build_graph(
-    memory: Memory, limit: int = MAX_FACT_NODES, layout: Layout | None = None
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+Graph = tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]
+
+
+def build_graph(memory: Memory, limit: int = MAX_FACT_NODES, layout: Layout | None = None) -> Graph:
     """The nodes, the edges and the groups."""
     shown = shown_facts(memory.facts, limit)
     groups, names = build_groups(shown)
@@ -503,7 +509,10 @@ class BrainUI:
 
     async def data(self, _request: web.Request) -> web.Response:
         try:
-            answer = self.snapshot()
+            memory = read_memory(self.memory_dir / "vectors.db")
+            # In a thread, because the bot asks every minute for the numbers in here: with a new fact the layout is made again,
+            # and that must not hold up an answer.
+            answer = self.snapshot(memory, await asyncio.to_thread(build_graph, memory, layout=self._layout))
         except sqlite3.Error as exc:  # an empty graph would look as if she had forgotten everything
             print(f"brain dashboard: vectors.db not readable ({type(exc).__name__})", file=sys.stderr)
             answer = {"error": "database_unreadable"}
@@ -555,11 +564,11 @@ class BrainUI:
         memory = self.ctx.memory
         return memory.connection if memory is not None and memory.enabled else None
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, memory: Memory | None = None, graph: Graph | None = None) -> dict[str, Any]:
         now = self.ctx.clock()
         owner_name = self.ctx.config.discord.owner_name
-        memory = read_memory(self.memory_dir / "vectors.db")
-        nodes, edges, groups = build_graph(memory, layout=self._layout)
+        memory = memory or read_memory(self.memory_dir / "vectors.db")
+        nodes, edges, groups = graph or build_graph(memory, layout=self._layout)
         people = build_people(memory, owner_name)
         passes = read_consolidation_log(Path(self.ctx.logs_dir) / "consolidation.log")
         self._read_changed_diary()
