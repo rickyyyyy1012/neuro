@@ -101,7 +101,7 @@ class NeuroBot(discord.Client):
         await interaction.response.defer(thinking=True)
 
         async def respond(text: str, **extra: Any) -> None:  # ``file=discord.File(...)``
-            await interaction.followup.send(text[:MESSAGE_LIMIT], **extra)
+            await interaction.followup.send(text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…", **extra)
             interaction.extras[REPLY_KEY] = text  # for the command log
 
         try:
@@ -249,8 +249,9 @@ class NeuroBot(discord.Client):
             missed: list[Any] = []
             try:
                 async for message in channel.history(limit=MISSED_MESSAGES):  # newest first
-                    if message.author.id == self.bridge.bot_user_id or message.created_at < since:
-                        break
+                    by_her = message.author.id == self.bridge.bot_user_id
+                    if message.created_at < since or (by_her and not message.content.startswith(SERVICE_DOWN)):
+                        break  # that the service was away is no answer
                     if message.id not in self._seen and message.author.id == self.config.owner_user_id:
                         missed.append(message)
                 self._seen.extend(message.id for message in missed)

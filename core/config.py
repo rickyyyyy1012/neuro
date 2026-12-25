@@ -391,6 +391,11 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     return _parse(raw) if raw else AppConfig()
 
 
+def _listed(value: Any) -> Any:
+    """One text without its brackets is a list of one, not of its letters: those would match every message."""
+    return [value] if isinstance(value, str) else value
+
+
 def _parse(raw: dict[str, Any]) -> AppConfig:
 
     app_raw = raw.get("app", {})
@@ -482,7 +487,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             # A blank phrase would match every message.
             screen_trigger_phrases=[
                 phrase
-                for raw_phrase in discord_raw.get("screen_trigger_phrases", DEFAULT_SCREEN_TRIGGER_PHRASES)
+                for raw_phrase in _listed(discord_raw.get("screen_trigger_phrases", DEFAULT_SCREEN_TRIGGER_PHRASES))
                 if (phrase := str(raw_phrase).strip())
             ],
             voice_listen=str(discord_raw.get("voice_listen", "owner")).strip().lower(),

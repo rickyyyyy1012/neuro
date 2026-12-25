@@ -102,6 +102,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         self._lost_task: asyncio.Task[None] | None = None  # waits for the service to come back
         self._messages: OrderedDict[str, Any] = OrderedDict()  # request id -> the user's message in Discord
         self._typing_tasks: dict[str, asyncio.Task[None]] = {}  # request id -> shows "typing…" in its channel
+        self._answered: OrderedDict[str, None] = OrderedDict()  # request ids that got their reply or error
         self._done_events: dict[str, asyncio.Event] = {}  # request id -> set once the turn is answered
         self._logged_no_message = False
         self.voice = VoiceController(VoiceReceiver(config, self.on_speech))
@@ -427,6 +428,12 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         asked: list[Turn] = []
         if kind in ("reply", "error"):
             request_id = str(event.get("request_id"))
+            if event.get("request_id") is not None:
+                if request_id in self._answered:
+                    return  # asked again after a lost connection, while the service was still at it: one answer is enough
+                self._answered[request_id] = None
+                while len(self._answered) > REMEMBERED_REQUESTS:
+                    self._answered.popitem(last=False)
             self._stop_typing(request_id)  # before posting: Discord shows a late one for 10 s
             asked = self._forget(map(str, event.get("merged") or ()))  # earlier messages that are answered by this one
             if (turn := self._turns.pop(request_id, None)) is not None:

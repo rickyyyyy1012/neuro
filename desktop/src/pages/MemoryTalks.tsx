@@ -56,6 +56,7 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
   const act = async (talk: Talk) => {
     if (!api || busy) return;
     const forget = !gone.has(talk.id);
+    requests.current++; // a list that was asked for before this would undo it
     setBusy(talk.id);
     try {
       await api.talkAction(forget ? "forget" : "restore", talk.id);

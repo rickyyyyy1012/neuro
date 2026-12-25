@@ -71,8 +71,9 @@ class ThreadRegistry:
         self._save()
 
     def rename(self, thread_id: int, title: str) -> None:
-        self._entries[str(thread_id)]["title"] = title
-        self._save()
+        if (entry := self._entries.get(str(thread_id))) is not None:  # else it was ended meanwhile
+            entry["title"] = title
+            self._save()
 
     def remove(self, thread_id: int) -> None:
         if self._entries.pop(str(thread_id), None) is not None:

@@ -133,7 +133,8 @@ class FishTTS:
 
         key = resolve_fish_key()
         session = await self._get_session()
-        timeout = aiohttp.ClientTimeout(total=self.config.tts.timeout_s)
+        limit = self.config.tts.timeout_s  # of silence, not of the whole answer: a long one takes longer than that to arrive
+        timeout = aiohttp.ClientTimeout(total=None, connect=limit, sock_connect=limit, sock_read=limit)
         start = time.perf_counter()
 
         for attempt in range(2):

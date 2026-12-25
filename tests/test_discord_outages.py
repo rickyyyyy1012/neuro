@@ -197,8 +197,10 @@ def _at(minutes: float) -> datetime:
     return NOW - timedelta(minutes=minutes)
 
 
-def _own(channel: FakeChannel, minutes: float) -> Any:
-    return _message("hey", channel=channel, author_id=BOT_ID, bot=True, at=_at(minutes))
+def _own(channel: FakeChannel, minutes: float, text: str = "hey") -> Any:
+    message = _message(text, channel=channel, author_id=BOT_ID, bot=True, at=_at(minutes))
+    message.content = text
+    return message
 
 
 async def _started(channel: FakeChannel, responses: dict[str, Any] | None = None) -> NeuroBot:
@@ -212,6 +214,19 @@ async def _started(channel: FakeChannel, responses: dict[str, Any] | None = None
     bot._connection.user = discord.Object(BOT_ID)  # type: ignore[assignment]  # noqa: SLF001
     await bot.on_ready()
     return bot
+
+
+async def test_that_the_service_was_away_is_no_answer_to_what_was_missed() -> None:
+    channel = FakeChannel()
+    channel.past = [
+        _message("answered", channel=channel, at=_at(300)), _own(channel, 299),
+        _message("you there?", channel=channel, at=_at(5)), _own(channel, 4, SERVICE_DOWN + " Try later."),
+    ]
+    bot = await _started(channel)
+    try:
+        assert [sent["text"] for sent in bot.service.sent] == ["you there?"]  # type: ignore[attr-defined]
+    finally:
+        await bot.close()
 
 
 async def test_what_was_written_while_the_bot_was_away_gets_one_answer() -> None:

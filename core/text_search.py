@@ -41,6 +41,7 @@ STOP_WORDS = frozenset("""
     want wanted wants was we were what when where which who why will with would yes you your
 """.split())
 _WORD = re.compile(r"\w+")
+_WITH_APOSTROPHE = re.compile(r"\w+(?:['’]\w+)*")
 _NOT_SAID = re.compile(r'/[a-z]|\[[^\]"]* reacted \S+ to your message: "')  # slash commands, and reactions that quote her
 
 
@@ -117,7 +118,8 @@ def _part(text: str, wanted: Collection[str], limit: int) -> str:
     """At most ``limit`` characters of ``text``, around the first word that is wanted."""
     if len(text) <= limit:
         return text
-    first = next((match.start() for match in _WORD.finditer(text) if stem(match[0].casefold()) in wanted), 0)
+    first = next((match.start() for match in _WITH_APOSTROPHE.finditer(text)
+                  if any(stem(word) in wanted for word in words(match[0]))), 0)
     start = max(0, min(first - limit // 3, len(text) - limit))
     return ("…" if start else "") + one_line(text[start:], limit) + ("…" if start + limit < len(text) else "")
 
