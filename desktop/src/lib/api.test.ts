@@ -37,7 +37,7 @@ test("an answer that breaks off is an error, not null", async () => {
 
 test("an error without JSON keeps its status", async () => {
   send.mockResolvedValue(broken(404));
-  expect(await failure(api.messages("x"))).toEqual(["http_404", 404, "http 404"]);
+  expect(await failure(api.messages("x"))).toEqual(["http_404", 404, "Neuro's service answered with an error (404)."]);
 });
 
 test("the service's own errors, also those in a 200", async () => {

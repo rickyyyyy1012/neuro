@@ -11,7 +11,7 @@ const TIMEOUT_MS = 15_000;
 export class ApiError extends Error {
   /** `code` is the service's own, "unreachable", or "http_<status>"; the message is for the user. */
   constructor(readonly code: string, readonly status: number, message?: string) {
-    super(message ?? code.replaceAll("_", " "));
+    super(message ?? (code.startsWith("http_") ? `Neuro's service answered with an error (${status}).` : code.replaceAll("_", " ")));
     this.name = "ApiError";
   }
 }
