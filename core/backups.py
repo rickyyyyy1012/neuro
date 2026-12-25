@@ -6,7 +6,7 @@
         vectors.db                                          copied with SQLite's backup API, then checked
         doc_vectors.db                                      the same way, if /doc was used
         summary.md  mood.json  idle_state.json  recent.jsonl  and the other files in MEMORY_FILES
-        diary/  relationships/  summaries/                  the folders in MEMORY_DIRS
+        diary/  relationships/  summaries/  reflections/    the folders in MEMORY_DIRS
         reminders_inbox/*.json                              reminders that the bot has not taken over yet
         history/*.jsonl
         config.toml                                         only with [backup] include_config = true
@@ -39,9 +39,10 @@ DATABASES = ("vectors.db", "doc_vectors.db")
 MEMORY_FILES = (
     "summary.md", "mood.json", "idle_state.json", "recent.jsonl", "mood_history.jsonl", "reminders.json",
     "notes_to_self.md", "persona_notes.md", "personality.json", "personalities.toml", "curiosity.json", "consolidation.json",
+    "reflection.json",
     "brief_state.json",
 )
-MEMORY_DIRS = ("diary", "relationships", "summaries")  # of .md files
+MEMORY_DIRS = ("diary", "relationships", "summaries", "reflections")  # of .md files
 NAME_FORMAT = "%Y-%m-%d-%H%M"
 MIN_EVERY_HOURS = 0.25
 LOCK_TIMEOUT_S = 10.0  # how long another process may keep vectors.db locked before the backup gives up

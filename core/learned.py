@@ -5,6 +5,7 @@
     summaries/<speaker_id>.md        what a guest and Neuro talked about (the owner's is summary.md, next to the folder)
     summaries/<speaker_id>.jsonl     their messages since then, the owner's too, waiting to be summarised
     curiosity.json                   {speaker_id: [questions Neuro would like to ask]}
+    reflections/                     the owner only, see core/features/reflection.py
 
 Except for the notes, what is about one speaker is only ever shown to that speaker. All of it is used on the event loop.
 """
@@ -27,6 +28,9 @@ RELATIONSHIP_MAX_CHARS = 1000
 SUMMARY_MAX_CHARS = 2000
 MAX_QUESTIONS = 5  # per speaker
 QUESTION_MAX_CHARS = 200
+MAX_LESSONS = 12
+LESSON_MAX_CHARS = 160
+IMPRESSION = "Impression: "  # how a fact begins that Neuro concluded by herself
 TURN_MAX_CHARS = 1000  # of one message that waits to be summarised
 _SPEAKER_RE = re.compile(r"owner|[0-9]{1,20}")
 _WORD_RE = re.compile(r"\w{4,}")
@@ -133,6 +137,62 @@ class Learned:
             _write(path, "".join(rest))
         else:
             path.unlink(missing_ok=True)
+
+    # --------------------------------------------------------- reflection
+
+    @property
+    def _pending(self) -> Path:
+        return self.dir / "reflections" / "pending.jsonl"
+
+    def log_for_reflection(self, text: str, reply: str, at: str) -> None:
+        """Remember one exchange with the owner until the nightly reflection."""
+        self._pending.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"ts": at, "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})  # ASCII, as above
+        with self._pending.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def waiting_reflection(self) -> list[dict[str, str]]:
+        """``[{"ts", "user", "neuro"}]``, oldest first. A damaged line stays in as an empty exchange, so the count is right."""
+        try:
+            lines = self._pending.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        turns: list[dict[str, str]] = []
+        for line in lines:
+            try:
+                raw = json.loads(line)
+                turns.append({key: str(raw[key]) for key in ("ts", "user", "neuro")})
+            except (ValueError, KeyError, TypeError):
+                turns.append({"ts": "", "user": "", "neuro": ""})
+        return turns
+
+    def reflected(self, count: int) -> None:
+        """Drop the first ``count`` waiting exchanges. What was said since stays."""
+        try:
+            rest = self._pending.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)[count:]
+        except FileNotFoundError:
+            return
+        if rest:
+            _write(self._pending, "".join(rest))
+        else:
+            self._pending.unlink(missing_ok=True)
+
+    def lessons(self) -> list[str]:
+        """What works with the owner and what does not, the oldest first."""
+        lines = _read(self.dir / "reflections" / "lessons.md", MAX_LESSONS * (LESSON_MAX_CHARS + 20)).splitlines()
+        return [line for raw in lines if (line := " ".join(raw.split()).removeprefix("- "))][-MAX_LESSONS:]
+
+    def change_lessons(self, new: Sequence[str], dropped: Sequence[str]) -> None:
+        """Beyond ``MAX_LESSONS`` the oldest go."""
+        kept = [lesson for lesson in self.lessons() if lesson not in dropped]
+        kept += [lesson for lesson in new if lesson not in kept]
+        _write(self.dir / "reflections" / "lessons.md", "".join(f"- {lesson}\n" for lesson in kept[-MAX_LESSONS:]))
+
+    def write_reflection(self, day: str, text: str) -> None:
+        """Add to the night's file. ``day`` is YYYY-MM-DD, from our own clock."""
+        path = self.dir / "reflections" / f"{day}.md"
+        before = path.read_text(encoding="utf-8") if path.exists() else f"# {day}\n\n"
+        _write(path, before + text.strip() + "\n")
 
     # ------------------------------------------------------------ curiosity
 

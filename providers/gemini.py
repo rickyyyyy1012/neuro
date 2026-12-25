@@ -351,6 +351,7 @@ class GeminiProvider(LLMProvider):
         declarations: Sequence[dict[str, Any]] = (),
         *,
         may_call: bool = True,
+        thinking_level: str | None = None,
     ) -> Any:
         from google.genai import types
 
@@ -363,7 +364,7 @@ class GeminiProvider(LLMProvider):
                 "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
             }
 
-        level_name = self._config.model.thinking_level.strip().upper()
+        level_name = (thinking_level or self._config.model.thinking_level).strip().upper()
         return types.GenerateContentConfig(
             system_instruction=system_instruction or None,
             response_mime_type="application/json",
@@ -382,6 +383,7 @@ class GeminiProvider(LLMProvider):
         *,
         source: str = "chat",
         max_output_tokens: int | None = None,
+        thinking_level: str | None = None,
     ) -> dict[str, Any]:
         """One non-streaming structured-output call; returns the parsed JSON object.
 
@@ -393,13 +395,15 @@ class GeminiProvider(LLMProvider):
         JSON, plain text) is retried once with the same request and model. The text is
         parsed leniently (```json fences, prose around the object). The final invalid-JSON error
         carries a short snippet of the response. Every attempt outcome is logged with ``source``.
-        ``max_output_tokens`` replaces ``[companion] max_output_tokens``, which is meant for a chat reply.
+        ``max_output_tokens`` replaces ``[companion] max_output_tokens``, which is meant for a chat reply,
+        and ``thinking_level`` replaces the one of ``[model]``.
         """
         if image is not None:
             contents = attach_image(contents, image)
 
         return await self._generate(
-            system_instruction, contents, lambda: self._build_json_config(system_instruction, schema, max_output_tokens),
+            system_instruction, contents,
+            lambda: self._build_json_config(system_instruction, schema, max_output_tokens, thinking_level=thinking_level),
             _read_json, source=source, unusable="invalid_json",
             complaint="Gemini returned a response that is not a JSON object",
         )

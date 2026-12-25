@@ -50,6 +50,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
 - **`/note remove <number>`** (2026-12-24): before, a note could only be removed by editing the file.
 - **Better recall** (2026-12-25): facts before old messages, no command output, a minimum similarity, linked facts. Before, about 69% of
   what was recalled were old messages and commands, also for a "lol".
+- **Nightly reflection** (2026-12-25): Neuro draws her own conclusions from the day's conversations, with evidence, and keeps lessons about
+  what works with the user.
 
 There were no phases 12b, 18 and 19 in the documents.
 

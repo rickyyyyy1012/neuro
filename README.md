@@ -346,8 +346,8 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
 - **Small corrections.** `/note add stop ending every message with a question` stays in force until you remove it with
   `/note remove <number>` (the number is in `/note list`). She keeps the last 40.
 - **Her voice.** Put the id of another voice from [Fish Audio](https://fish.audio) into `voice_id`, under `[tts]`.
-- **Her name.** There is no setting for it. It is written into the prompts in `core/persona.py` and in four files in `core/features/`:
-  `diary.py`, `daily_brief.py`, `guest_summary.py` and `consolidation.py`.
+- **Her name.** There is no setting for it. It is written into the prompts in `core/persona.py` and in five files in `core/features/`:
+  `diary.py`, `daily_brief.py`, `guest_summary.py`, `consolidation.py` and `reflection.py`.
 
 All settings are in [`config.toml`](config.toml), with a comment where the name does not say enough. Restart Neuro after a change. The
 desktop app has a page that explains them all; a few, such as the Discord ids, can only be changed in the file. The first time you save
@@ -383,7 +383,7 @@ This is what leaves your PC:
 |---|---|---|
 | Google (Gemini) | your message and picture, the last 12 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, each reaction to one of hers, and when she speaks up by herself |
 | Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
-| Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, the diary, the daily brief, the nightly tidying, `/doc ask` and `/search` |
+| Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, the diary, the daily brief, the nightly tidying and reflection, `/doc ask` and `/search` |
 | Fish Audio | the text that she speaks | in calls and with `/say` |
 | LangSearch | the words she searches for | web search |
 | Discord | everything you write to her, on the PC too unless `mirror_terminal = false`, files you give her, her answers, and the sound of the call | while the bot runs |
@@ -491,7 +491,7 @@ The reason is usually in `logs\service.log` or `logs\discord_bot.log`.
 | Folder | What is in it |
 |---|---|
 | `core/` | the service: brain, character, memory, history, tools, voice |
-| `core/features/` | plug-ins of the service: diary, search, documents, brain page, nightly tidying |
+| `core/features/` | plug-ins of the service: diary, search, documents, brain page, nightly tidying and reflection |
 | `discord_bot/` | the Discord bot, with its own plug-ins in `features/` |
 | `providers/` | the connection to Gemini, and a fake model for tests |
 | `ui/`, `app.py` | the terminal chat (Textual) |
