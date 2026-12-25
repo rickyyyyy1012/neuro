@@ -32,7 +32,9 @@ SNIPPET_CHARS = 120
 # Without these a request waits forever, and with it every later message. Google refuses a limit under 10 s.
 REQUEST_TIMEOUT_S = 30.0  # one request
 ANSWER_TIMEOUT_S = 60.0  # one answer, with its retries
+TURN_TIMEOUT_S = 90.0  # all answers of a turn with tools; must end well before the service gives up on the turn
 BACKGROUND_TIMEOUT_S = 120.0  # one request that writes a lot, while nobody waits
+BACKGROUND_ANSWER_TIMEOUT_S = 300.0  # and with its retries
 BACKGROUND_SOURCES = frozenset({"consolidation", "reflection", "summary", "diary", "brief"})
 
 # A request takes about 2 s, but one in ten waits much longer at Google. By then the other model is asked too, and the first
@@ -510,13 +512,14 @@ class GeminiProvider(LLMProvider):
         ``declarations`` are keyword arguments of ``types.FunctionDeclaration``.
         """
         contents = list(contents)
+        turn_ends = time.perf_counter() + TURN_TIMEOUT_S
         for done in range(max_rounds + 1):
             may_call = done < max_rounds
             answer = await self._generate(
                 system_instruction, contents,
                 lambda: self._build_json_config(system_instruction, schema, None, declarations, may_call=may_call),
                 _read_json_or_calls if may_call else _read_json,
-                source=source, unusable="invalid_json", tool_rounds=done,
+                source=source, unusable="invalid_json", tool_rounds=done, turn_ends=turn_ends,
                 complaint="Gemini returned a response that is not a JSON object",
             )
             if not isinstance(answer, ToolCalls):
@@ -571,6 +574,7 @@ class GeminiProvider(LLMProvider):
         complaint: str,
         tool_rounds: int | None = None,
         thinking_level: str | None = None,
+        turn_ends: float | None = None,
     ) -> Any:
         """The call and its retries. ``read`` gives what the caller wants of a response, or None if it is unusable."""
         est_tokens = _estimate_contents_tokens(contents, system_instruction)
@@ -585,7 +589,12 @@ class GeminiProvider(LLMProvider):
         gen_config = _with_timeout(build_config(), BACKGROUND_TIMEOUT_S if in_background else REQUEST_TIMEOUT_S)
         first, other, other_has_quota = await self._models()
         may_hedge = source in HEDGED_SOURCES and other != first and other_has_quota
-        give_up_at = None if in_background else time.perf_counter() + ANSWER_TIMEOUT_S
+        started = time.perf_counter()
+        give_up_at = started + (BACKGROUND_ANSWER_TIMEOUT_S if in_background else ANSWER_TIMEOUT_S)
+        if turn_ends is not None:
+            give_up_at = min(give_up_at, turn_ends)
+        if started >= give_up_at:  # the tools took all the time
+            raise GeminiError("Gemini did not answer in time")
         sent = network_retries = server_retries = invalid_retries = 0
         refused: set[str] = set()  # by a 429
         running: dict[asyncio.Task[Any], _Request] = {}
@@ -609,14 +618,13 @@ class GeminiProvider(LLMProvider):
         send(first)
         try:
             while True:
-                now = time.perf_counter()
-                hedge_at = min(r.started for r in running.values()) + HEDGE_AFTER_S if may_hedge else None
-                until = min((t for t in (hedge_at, give_up_at) if t is not None), default=None)
+                hedge_at = min(r.started for r in running.values()) + HEDGE_AFTER_S if may_hedge else give_up_at
+                until = min(hedge_at, give_up_at)
                 done, _ = await asyncio.wait(
-                    running, timeout=None if until is None else max(0.0, until - now), return_when=asyncio.FIRST_COMPLETED)
+                    running, timeout=max(0.0, until - time.perf_counter()), return_when=asyncio.FIRST_COMPLETED)
                 if not done:
                     if until == give_up_at:
-                        raise GeminiError(f"Gemini did not answer within {ANSWER_TIMEOUT_S:.0f} seconds")
+                        raise GeminiError("Gemini did not answer in time")
                     may_hedge = False
                     busy = {r.model for r in running.values()}
                     if spare := [m for m in (first, other) if m not in busy | refused]:
