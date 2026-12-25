@@ -133,7 +133,7 @@ DETAILS: dict[str, Details] = {
         help="How long the model thinks first. Thinking uses up the reply budget: raise \"Reply budget\" too, or replies fail."),
     "model.max_prompt_tokens": Details(
         label="Longest prompt", min=1, max=1_000_000, restart=LIVE_TERMINAL,
-        help="In tokens. A longer prompt is not sent, and that message gets no answer."),
+        help="In tokens. If a prompt gets longer, the oldest messages of the chat are left out of it."),
     "personality.system_prompt": Details(
         label="System prompt", kind="text", restart=TERMINAL,
         help="Only for the terminal chat without the service. How Neuro talks is set with /personality on Discord."),

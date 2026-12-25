@@ -161,6 +161,19 @@ async def test_tool_results_count_for_the_prompt_budget(tmp_path: Path) -> None:
         await _run(tmp_path, Client(calls("roll")), budget=200, result={"text": "x" * 2000})
 
 
+async def test_the_oldest_messages_make_room_for_the_result_of_a_tool(tmp_path: Path) -> None:
+    async def run_tool(_name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"text": "x" * 2000}
+
+    client = Client(calls("roll"), answer())
+    provider = GeminiProvider(_config(750), client=client, log_path=tmp_path / "requests.jsonl")
+    contents = [{"role": "user", "parts": [{"text": letter * 700}]} for letter in "abc"] + [{"role": "user", "parts": [{"text": "roll"}]}]
+    raw = await provider.generate_json_with_tools("sys", contents, build_schema(), [ROLL], run_tool, max_rounds=3)
+    assert raw == REPLY and len(contents) == 4
+    texts = [item["parts"][0].get("text") for item in client.requests[1].contents[:-2]]
+    assert texts == ["c" * 700, "roll"]
+
+
 class FakeTools:
     def __init__(self, *, web: bool = False) -> None:
         self.callers: list[Any] = []

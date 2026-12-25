@@ -388,6 +388,34 @@ async def test_told_again_it_counts_again(world: World) -> None:
     assert "smokes" in await world.block()
 
 
+async def test_what_is_hidden_is_right_after_every_change(world: World) -> None:
+    """It is worked out step by step, because comparing everything with everything takes too long for a turn."""
+    memory, facts = world.memory, [world.memory.add_fact(f"The user: {subject}.") for subject in SUBJECTS]
+    apply_action(memory.connection, "forget", facts[0])
+    apply_action(memory.connection, "forget", facts[1])
+
+    def hidden() -> str:
+        found = memory.forgotten_episode_points()
+        fresh = MemoryStore(world.config, embedder=embed, embedding_dim=len(SUBJECTS) + 1, base_dir=memory.memory_dir.parent)
+        assert found == fresh.forgotten_episode_points()
+        fresh.close()
+        return " ".join(sorted(found))
+
+    assert hidden() == ""
+    for text in ("laptop 1", "cat 1", "exam 1"):
+        memory.add_episode_point(text, START.isoformat())
+    assert hidden() == "exam 1 laptop 1"
+    memory.add_episode_point("laptop 2", START.isoformat())
+    assert hidden() == "exam 1 laptop 1 laptop 2"
+    apply_action(memory.connection, "restore", facts[0])
+    assert hidden() == "exam 1"
+    memory.add_episode_point("laptop 3", START.isoformat())  # while the fact counts
+    apply_action(memory.connection, "forget", facts[2])
+    assert hidden() == "cat 1 exam 1"
+    apply_action(memory.connection, "forget", facts[0])
+    assert hidden() == "cat 1 exam 1 laptop 1 laptop 2 laptop 3"
+
+
 # ----------------------------------------------------------------- the brain
 
 

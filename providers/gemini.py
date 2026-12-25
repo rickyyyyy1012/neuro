@@ -512,6 +512,7 @@ class GeminiProvider(LLMProvider):
         ``declarations`` are keyword arguments of ``types.FunctionDeclaration``.
         """
         contents = list(contents)
+        before = len(contents) - 1  # of the message that is answered
         turn_ends = time.perf_counter() + TURN_TIMEOUT_S
         for done in range(max_rounds + 1):
             may_call = done < max_rounds
@@ -530,6 +531,11 @@ class GeminiProvider(LLMProvider):
                 response = {"name": call.name, "response": await run_tool(str(call.name), dict(call.args or {}))}
                 parts.append({"function_response": {"id": call.id, **response} if call.id else response})
             contents.append({"role": "user", "parts": parts})
+            # A tool may have changed something by now, so its results must not make the turn fail: the oldest messages make room.
+            budget = self._config.model.max_prompt_tokens
+            while before > 0 and _estimate_contents_tokens(contents, system_instruction) > budget:
+                del contents[0]
+                before -= 1
         raise AssertionError("the last round has no tools")
 
     async def generate_text(

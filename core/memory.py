@@ -282,7 +282,9 @@ class MemoryStore:
         self._conn: sqlite3.Connection | None = None
         self._last_summarized_turn_count: int = 0
         self._last_query: tuple[str, list[bytes]] | None = None
-        self._hidden: tuple[tuple[list[Any], int], set[str]] | None = None  # see forgotten_episode_points
+        # See forgotten_episode_points: a forgotten fact's id -> the points that say the same, of those up to an id
+        self._hidden: dict[int, set[str]] = {}
+        self._points_compared = 0
 
         if self.enabled:
             self._init_db()
@@ -439,29 +441,45 @@ class MemoryStore:
         """
         if not self.enabled or self._conn is None:
             return set()
-        forgotten = self._conn.execute(
+        forgotten = [int(row[0]) for row in self._conn.execute(
             """
-            SELECT id FROM memory_entries e WHERE kind = 'fact' AND speaker_id = ?1 AND superseded_by = ?2 AND NOT EXISTS (
-                SELECT 1 FROM memory_entries again WHERE again.kind = 'fact' AND again.speaker_id = ?1
-                AND again.superseded_by IS NULL AND again.content = e.content)
+            SELECT id FROM memory_entries WHERE kind = 'fact' AND speaker_id = ?1 AND superseded_by = ?2 AND content NOT IN (
+                SELECT content FROM memory_entries WHERE kind = 'fact' AND speaker_id = ?1 AND superseded_by IS NULL)
             """,
             (OWNER, FORGOTTEN),
-        ).fetchall()
-        points = self._conn.execute("SELECT COUNT(*) FROM memory_entries WHERE kind = 'episode'").fetchone()[0]
-        if self._hidden is None or self._hidden[0] != (forgotten, points):  # some ms per fact, on every turn
-            hidden: set[str] = set()
-            for (fact_id,) in forgotten if points else []:
-                hidden.update(str(row[0]) for row in self._conn.execute(
-                    """
-                    SELECT e.content FROM memory_vectors v JOIN memory_entries e ON e.id = v.entry_id
-                    WHERE v.embedding MATCH (SELECT embedding FROM memory_vectors WHERE entry_id = ?) AND k = ? AND v.distance <= ?
-                      AND v.entry_id IN (SELECT id FROM memory_entries WHERE kind = 'episode')
-                    """,
-                    (fact_id, MAX_KNN, 1.0 - FORGOTTEN_SIMILARITY),
-                ))
-            self._hidden = ((forgotten, points), hidden)
+        )]
+        self._hidden = {fact_id: points for fact_id, points in self._hidden.items() if fact_id in forgotten}
+        # Each search takes some ms and this runs on every turn, so only what is new is compared: a new point with the facts
+        # that are known here, and a new fact with every point.
+        new = self._conn.execute(
+            "SELECT id, content FROM memory_entries WHERE kind = 'episode' AND id > ? ORDER BY id", (self._points_compared,)).fetchall()
+        if len(new) >= len(self._hidden):
+            self._hidden.clear()
+        else:
+            for point_id, content in new:
+                for fact_id, _ in self._says_the_same(point_id, "fact"):
+                    if fact_id in self._hidden:
+                        self._hidden[fact_id].add(str(content))
+        if new:
+            self._points_compared = int(new[-1][0])
+        for fact_id in forgotten:
+            if fact_id not in self._hidden:
+                self._hidden[fact_id] = {content for _, content in self._says_the_same(fact_id, "episode")}
         by_hand = self._conn.execute("SELECT content FROM memory_entries WHERE kind = 'episode' AND superseded_by = ?", (FORGOTTEN,))
-        return self._hidden[1] | {str(row[0]) for row in by_hand}
+        return {str(row[0]) for row in by_hand}.union(*(self._hidden[fact_id] for fact_id in forgotten))
+
+    def _says_the_same(self, entry_id: int, kind: str) -> list[tuple[int, str]]:
+        """The entries of a kind, id and text, that say what this one says. Of facts, only the forgotten ones."""
+        assert self._conn is not None
+        rows = self._conn.execute(
+            f"""
+            SELECT e.id, e.content FROM memory_vectors v JOIN memory_entries e ON e.id = v.entry_id
+            WHERE v.embedding MATCH (SELECT embedding FROM memory_vectors WHERE entry_id = ?) AND k = ? AND v.distance <= ?
+              AND v.entry_id IN (SELECT id FROM memory_entries WHERE kind = ? {"AND superseded_by = ?" if kind == "fact" else ""})
+            """,
+            (entry_id, MAX_KNN, 1.0 - FORGOTTEN_SIMILARITY, kind, *([FORGOTTEN] if kind == "fact" else [])),
+        )
+        return [(int(found), str(content)) for found, content in rows]
 
     def hide_episode_points(self, points: Sequence[str], hidden: bool) -> bool:
         """Hide these sentences, or show them again. False, and nothing is changed, if one is not in the database yet."""

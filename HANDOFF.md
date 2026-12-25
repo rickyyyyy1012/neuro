@@ -105,6 +105,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down.
 - She sees only 30 messages, so she cannot notice her habits: `worn_phrases` lists what she said three times in 150 replies (without plain
   English such as "i want to"), `last_openers` how her last replies began.
+- A prompt over `max_prompt_tokens` loses its oldest messages instead of failing (`fit_messages`); before, a few pasted files silenced her.
+- Before the model call a turn takes about 60 ms with 1000 messages and 600 facts. Whatever is added there runs on every turn: measure it.
 - `build_contents` adds notes such as `[9 hours later, Friday 25 December, 08:30]` where the chat paused for an hour, and `[image]` for a past
   picture. They are never stored, and cut off if she copies them into a reply.
 - `MEDIUM` lets the model skip the thinking, so the prompt itself asks it to work sums and dates out.

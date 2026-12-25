@@ -123,6 +123,7 @@ import binascii
 from collections import OrderedDict
 import argparse
 from collections.abc import AsyncIterator, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hmac
 import json
@@ -825,6 +826,7 @@ class CompanionService:
                 if kind != "chat":
                     await self._send(ws, {"type": "error", "error": "unknown_type"})
                     continue
+                data["client"] = kind_tag  # it may be gone when its message has its turn
                 source = self._input_source(kind_tag, data)
                 is_watch, is_reaction = source == "watch", source == "discord-reaction"
                 if self._busy.locked() and not is_reaction and (is_watch or self._full((ws, data))):
@@ -903,7 +905,7 @@ class CompanionService:
     ) -> bool:
         def key(entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> tuple[Any, ...]:
             ws, data = entry
-            source = self._input_source(self._kinds.get(ws, "other"), data)
+            source = self._input_source(data.get("client", "other"), data)
             return ws, source, data.get("chat_id"), data.get("channel_id"), (_discord_speaker(data) or {}).get("id")
 
         plain = not any(data.get("reply_to") for _, data in (one, other))
@@ -918,7 +920,7 @@ class CompanionService:
             await self._send(ws, _error_event(str(exc), data))
             return True
         text = str(data.get("text") or "")
-        kind = self._kinds.get(ws, "other")
+        kind = data.get("client", "other")
         input_source = self._input_source(kind, data)
         chat_id = data.get("chat_id")
         reply_to = _reply_to(data)
@@ -1243,7 +1245,11 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
 
     config = load_config(args.config)
     memory_dir = Path(config.paths.memory_dir)
-    asyncio.get_running_loop().set_exception_handler(ignore_lost_connections)
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(ignore_lost_connections)
+    # Requests that nobody waits for any more keep their thread for up to 30 s. The usual 8 threads would run out while Google is
+    # slow and the user adds to a message, and the next request would have to wait for one.
+    loop.set_default_executor(ThreadPoolExecutor(32, "worker"))
     # Before numpy is imported: for each processor OpenBLAS sets aside 30 MB, for matrices far larger than any here.
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     ahead: list[Callable[[], Any]] = []

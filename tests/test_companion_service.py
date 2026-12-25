@@ -246,6 +246,34 @@ async def test_the_others_see_a_growing_message_once() -> None:
         await server.stop()
 
 
+async def test_what_waits_is_dropped_when_the_bot_is_gone() -> None:
+    """The bot asks it again when it is back. Until 2026-12-25 it was answered as if the owner had typed it at the PC, in another chat."""
+    gate, brain, asked = asyncio.Event(), FakeBrain(), []
+    answer = brain.companion_turn
+
+    async def held(text: str, **kwargs: Any) -> Any:
+        asked.append((text, kwargs["input_source"], kwargs["speaker"], kwargs["channel_id"]))
+        await gate.wait()
+        return await answer(text, **kwargs)
+
+    brain.companion_turn = held  # type: ignore[method-assign, assignment]
+    server, base = await _start(brain=brain)
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as other:
+            await other.send_json({"type": "chat", "text": "first", "chat_id": "x"})
+            await _until(lambda: len(asked) == 1)
+            async with s.ws_connect(f"{base}/ws", params={"token": server.token, "client": "discord"}) as bot:
+                await bot.send_json({"type": "chat", "text": "hi", "chat_id": "c", "speaker": ALICE, "channel_id": 7})
+                await _until(lambda: len(server._waiting) == 1)  # noqa: SLF001
+            await _until(lambda: not server.discord_connected())
+            gate.set()
+            assert (await _events(other, "reply"))[-1]["input_source"] == "terminal"
+            await _until(lambda: not server._busy.locked())  # noqa: SLF001
+        assert [text for text, *_ in asked] == ["first"] and server._waiting == []  # noqa: SLF001
+    finally:
+        await server.stop()
+
+
 async def test_stopping_the_service_during_a_turn_is_no_restart() -> None:
     server, base = await _start(brain=FakeBrain(delay_s=30))
     async with aiohttp.ClientSession() as s, \
