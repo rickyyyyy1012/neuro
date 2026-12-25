@@ -46,7 +46,7 @@ function Outdated() {
 
 export default function App() {
   const [page, setPage] = useState<Page>("chat");
-  const { outdated } = useService();
+  const { info, outdated } = useService();
   const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
   useEffect(() => {
     window.addEventListener("contextmenu", onContextMenu);
@@ -63,6 +63,7 @@ export default function App() {
             <button key={name} aria-current={page === name ? "page" : undefined} onClick={() => setPage(name)}>
               {PAGES[name]}
               {name === "settings" && unsaved && <span className="dot"><span className="visually-hidden">, unsaved changes</span></span>}
+              {name === "status" && info?.problem && <span className="dot bad" title={info.problem}><span className="visually-hidden">, something is wrong</span></span>}
             </button>
           ))}
         </nav>

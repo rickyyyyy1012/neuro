@@ -1,8 +1,8 @@
 //! Keeps the service and the bot running for as long as the app does, like the tray (`neuro_tray.pyw`).
 //!
-//! What already runs is used as it is, and only what the app has started is ever stopped. Nothing is started again by
-//! itself. All of it happens on one thread, which takes requests between two looks at the service. So nothing here can
-//! wait for each other, and nobody else ever waits for a lock longer than it takes to copy a few values.
+//! What already runs is used as it is, and only what the app has started is ever stopped, or started again after a crash
+//! (`Revival`). All of it happens on one thread, which takes requests between two looks at the service. So nothing here
+//! can wait for each other, and nobody else ever waits for a lock longer than it takes to copy a few values.
 
 use std::mem;
 use std::path::PathBuf;
@@ -25,6 +25,11 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 const START_INTERVAL: Duration = Duration::from_millis(200); // while the service starts
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(4); // Windows ends an app after 5
 const CLOSING: &str = "Neuro is closing.";
+/// How long to wait before a crashed program is started again: longer each time, and after the last one never. The first
+/// is long enough for Windows to end the app too, if it is the one who ended the program.
+const REVIVE_AFTER: [Duration; 5] =
+    [Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600), Duration::from_secs(1200)];
+const REVIVE_WINDOW: Duration = Duration::from_secs(3600); // starts that are longer ago do not count any more
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -123,6 +128,34 @@ impl Supervisor {
     }
 }
 
+/// Starts a program again that has crashed: the bot without a network after the PC was started, for example, while the
+/// user is away and only sees that Neuro does not answer in Discord. What crashes at every start is left alone in the end.
+#[derive(Default)]
+struct Revival {
+    /// Of the last hour.
+    starts: Vec<Instant>,
+    due: Option<Instant>,
+}
+
+impl Revival {
+    /// It has crashed. What to add to the text for the user.
+    fn plan(&mut self, now: Instant) -> &'static str {
+        self.starts.retain(|start| now.duration_since(*start) < REVIVE_WINDOW);
+        self.due = REVIVE_AFTER.get(self.starts.len()).map(|pause| now + *pause);
+        if self.due.is_some() { ". It is started again soon." } else { ". It was started again a few times, and stays off now." }
+    }
+
+    /// Whether to start it now. True once for each plan.
+    fn is_due(&mut self, now: Instant) -> bool {
+        let due = self.due.is_some_and(|due| now >= due);
+        if due {
+            self.due = None;
+            self.starts.push(now);
+        }
+        due
+    }
+}
+
 /// What there is of the service.
 #[derive(Debug, PartialEq)]
 enum Found {
@@ -165,6 +198,8 @@ pub struct Worker {
     last: Option<ServiceFile>,
     /// The bot is started once, when the service is there for the first time.
     bot_due: bool,
+    service_revival: Revival,
+    bot_revival: Revival,
     service_problem: Option<String>,
     bot_problem: Option<String>,
 }
@@ -173,7 +208,7 @@ impl Worker {
     fn new(root: Result<PathBuf, String>, with_bot: bool, requests: Receiver<Request>, shared: Arc<Shared>) -> Self {
         Self {
             root, with_bot, requests, shared, service: None, bot: None, waiting: None, last: None, bot_due: true,
-            service_problem: None, bot_problem: None,
+            service_revival: Revival::default(), bot_revival: Revival::default(), service_problem: None, bot_problem: None,
         }
     }
 
@@ -253,6 +288,9 @@ impl Worker {
     /// Look at everything once, and tell the app if something has changed.
     fn check(&mut self, on_change: &dyn Fn()) {
         self.notice_ended();
+        if self.service_revival.is_due(Instant::now()) {
+            self.start(); // or use the one that somebody else has started meanwhile
+        }
         let Some(config) = self.config() else {
             return self.publish(State::Down, None, on_change);
         };
@@ -268,7 +306,9 @@ impl Worker {
                 self.last = Some(file);
                 self.waiting = None;
                 self.service_problem = None;
-                if mem::take(&mut self.bot_due) {
+                self.service_revival.due = None;
+                let revive_bot = self.bot_revival.is_due(Instant::now());
+                if mem::take(&mut self.bot_due) || revive_bot {
                     self.bot_problem = self.start_bot(&config).err();
                 }
                 State::Up
@@ -289,22 +329,27 @@ impl Worker {
         self.publish(state, Some(&config), on_change);
     }
 
-    /// Forget what the app has started and what has ended by itself. If that was an error, the user is told.
+    /// Forget what the app has started and what has ended by itself. If that was an error, the user is told, and it is
+    /// started again later. Without an error somebody has stopped it, or it is switched off.
     fn notice_ended(&mut self) {
+        let now = Instant::now();
         if let Some(service) = &mut self.service
             && !service.running()
         {
-            self.service_problem = service.problem();
-            if self.waiting.take().is_some() {
-                let log = service.log().display();
-                self.service_problem = Some(format!("The companion service did not start. See {log}"));
-            }
+            let crash = service.problem();
+            let next = crash.as_ref().map_or("", |_| self.service_revival.plan(now));
+            let problem = if self.waiting.take().is_some() {
+                Some(format!("The companion service did not start. See {}", service.log().display()))
+            } else {
+                crash
+            };
+            self.service_problem = problem.map(|problem| problem + next);
             self.service = None;
         }
         if let Some(bot) = &mut self.bot
             && !bot.running()
         {
-            self.bot_problem = bot.problem();
+            self.bot_problem = bot.problem().map(|problem| problem + self.bot_revival.plan(now));
             self.bot = None;
         }
     }
@@ -341,6 +386,7 @@ impl Worker {
             return Err("The service was not started by the app. Restart it where it was started.".to_owned());
         }
         (self.service_problem, self.last) = (None, None);
+        self.service_revival = Revival::default();
         self.publish(State::Starting, Some(&config), on_change);
         process::stop_all(self.service.take().into_iter().collect(), process::STOP_TIMEOUT);
         let started = self.start_service(&config);
@@ -358,6 +404,7 @@ impl Worker {
             return Err("The bot was not started by the app. Restart it where it was started.".to_owned());
         }
         self.bot_due = false;
+        self.bot_revival = Revival::default();
         let started = self.start_bot(&config);
         self.bot_problem = started.clone().err();
         started
@@ -450,7 +497,7 @@ mod tests {
         worker.check(&count);
         worker.check(&count);
         assert_eq!(supervisor.info(), ServiceInfo { state: State::Down, ..Default::default() });
-        assert!(worker.service.is_none() && worker.waiting.is_none(), "it is not started behind the user's back");
+        assert!(worker.service.is_none() && worker.waiting.is_none(), "one that the app has not started is not started behind the user's back");
         assert_eq!(changes.get(), 3);
     }
 
@@ -508,6 +555,90 @@ mod tests {
         assert!(supervisor.is_quitting());
         assert_eq!(supervisor.restart(Part::Service).unwrap_err(), "Neuro is closing.");
         supervisor.end_session();
+    }
+
+    /// `root` gets an environment for `part` whose Python is another program: one that fails at once, or that ends well.
+    fn python_in(root: &Path, part: &str, program: &str) {
+        let folder = root.join(part).join(r".venv\Scripts");
+        fs::create_dir_all(&folder).unwrap();
+        fs::copy(Path::new(r"C:\Windows\System32").join(program), folder.join("python.exe")).unwrap();
+    }
+
+    fn wait_for_end(process: &mut Option<Background>) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while process.as_mut().unwrap().running() {
+            assert!(Instant::now() < until, "it does not end");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn what_crashes_is_started_again_later_each_time_and_in_the_end_not_any_more() {
+        let (mut revival, start) = (Revival::default(), Instant::now());
+        let mut now = start;
+        for pause in REVIVE_AFTER {
+            assert!(revival.plan(now).contains("started again soon"));
+            assert!(!revival.is_due(now + pause - Duration::from_millis(1)));
+            now += pause;
+            assert!(revival.is_due(now));
+            assert!(!revival.is_due(now + REVIVE_WINDOW), "once");
+        }
+        assert!(now - start < REVIVE_WINDOW, "or it would never end");
+        assert!(revival.plan(now).contains("stays off"));
+        assert!(!revival.is_due(now + REVIVE_WINDOW));
+        now += REVIVE_WINDOW; // it was started by hand, and ran for long
+        assert!(revival.plan(now).contains("started again soon"));
+        assert!(revival.is_due(now + REVIVE_AFTER[0]));
+    }
+
+    #[test]
+    fn a_crashed_service_is_started_again() {
+        let temp = TempDir::new();
+        write(temp.path(), 1, 1, "of the crashed one");
+        python_in(temp.path(), "service", "where.exe"); // it does not know what `-m` is
+        let (supervisor, mut worker) = worker(temp.path());
+        worker.start();
+        wait_for_end(&mut worker.service);
+        worker.check(&|| {});
+        let info = supervisor.info();
+        assert_eq!((info.state, info.service_started_by_app), (State::Down, false));
+        let problem = info.problem.unwrap();
+        assert!(problem.starts_with("The companion service did not start. See ") && problem.ends_with("started again soon."), "{problem}");
+        let log = fs::read_to_string(temp.path().join("logs/service.log")).unwrap();
+        assert!(log.lines().last().unwrap().ends_with(" ended with exit code 1 (0x00000001)"), "{log}");
+
+        worker.service_revival.due = Some(Instant::now());
+        worker.check(&|| {});
+        assert!(worker.waiting.is_some() && worker.service_revival.starts.len() == 1);
+        wait_for_end(&mut worker.service);
+        assert!(worker.restart_service(&|| {}).is_ok());
+        assert!(worker.service_revival.starts.is_empty(), "the user begins anew");
+    }
+
+    #[test]
+    fn a_crashed_bot_is_started_again_but_not_one_that_was_stopped() {
+        let temp = TempDir::new();
+        let service = FakeService::new();
+        write(temp.path(), service.port, service.port, "secret");
+        python_in(temp.path(), "discord_bot", "where.exe");
+        let (supervisor, mut worker) = Supervisor::new(Ok(temp.path().to_owned()), true);
+        worker.start();
+        worker.check(&|| {});
+        wait_for_end(&mut worker.bot);
+        worker.check(&|| {});
+        let problem = supervisor.info().problem.unwrap();
+        assert!(problem.starts_with("The Discord bot stopped (exit code 1). See ") && problem.ends_with("started again soon."), "{problem}");
+        worker.check(&|| {});
+        assert!(worker.bot.is_none(), "not at once");
+
+        worker.bot_revival.due = Some(Instant::now());
+        python_in(temp.path(), "discord_bot", "cmd.exe"); // it has nothing to read, and ends well
+        worker.check(&|| {});
+        assert_eq!((supervisor.info().bot_running, supervisor.info().problem), (true, None));
+        wait_for_end(&mut worker.bot);
+        worker.check(&|| {});
+        assert!(worker.bot.is_none() && worker.bot_revival.due.is_none());
+        assert_eq!(supervisor.info().problem, None);
     }
 
     #[test]

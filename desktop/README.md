@@ -33,7 +33,10 @@ project: it looks for Neuro in the folders above it. The first build takes some 
 - Closing the window only hides it. Click the icon in the notification area to get it back, or start the app again.
 - Right-click the icon for the menu: Neuro's status, **Restart service**, **Restart bot** and **Quit Neuro**.
 - **Quit Neuro** stops the service and the bot, but only if the app started them. The same goes for the two restarts.
-- The app does not start something again that has ended. Do it in the menu, or on the **Status** page.
+- If the service or the bot crashes, the app starts it again after 5 seconds. If it goes on crashing it tries later, at most 5 times in an
+  hour, and then leaves it off. Then a red dot is next to **Status**, which says what is wrong, and the icon's tooltip says it too. Start it
+  there or in the menu. The app does this only for what it has started itself, and not for what was stopped without an error.
+- What you have typed, and messages that got no answer, are still there after the app was closed.
 
 To delete a chat, point at it in the list and click the bin, or press `Delete` on it. The app asks first. What Neuro remembers from
 the chat stays, and so do the copies in the backups. It is refused while Neuro is answering.

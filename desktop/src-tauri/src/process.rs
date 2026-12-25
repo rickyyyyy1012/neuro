@@ -98,12 +98,15 @@ impl Background {
         &self.program.log
     }
 
-    /// What to tell the user if it ended by itself with an error.
+    /// What to tell the user if it ended by itself with an error. The log gets it too: a crash in a library leaves nothing there.
     pub fn problem(&mut self) -> Option<String> {
         let status = self.child.try_wait().ok()??;
-        let log = self.program.log.display();
-        (!status.success())
-            .then(|| format!("{} stopped (exit code {}). See {log}", self.program.name, status.code().unwrap_or(-1)))
+        if status.success() {
+            return None;
+        }
+        let (log, code) = (&self.program.log, status.code().unwrap_or(-1));
+        logs::note(log, &format!("ended with exit code {code} (0x{code:08X})"));
+        Some(format!("{} stopped (exit code {code}). See {}", self.program.name, log.display()))
     }
 
     /// Ctrl+Break, which Python turns into a clean end. Only a process on the same console can send it: a helper does.
@@ -236,13 +239,14 @@ mod tests {
         let temp = TempDir::new();
         let ended = |code: &str| {
             let child = Command::new("cmd").args(["/c", "exit", code]).spawn().unwrap();
-            let mut process = Background { program: Program::service(temp.path(), Path::new("logs")), child };
+            let mut process = Background { program: Program::service(temp.path(), &temp.path().join("logs")), child };
             process.child.wait().unwrap();
             assert!(!process.running());
             process.problem()
         };
         assert_eq!(ended("0"), None);
-        assert_eq!(ended("3").unwrap(), r"The companion service stopped (exit code 3). See logs\service.log");
+        let log = temp.path().join("logs").join("service.log");
+        assert_eq!(ended("3").unwrap(), format!("The companion service stopped (exit code 3). See {}", log.display()));
     }
 
     #[test]

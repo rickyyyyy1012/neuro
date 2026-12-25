@@ -64,6 +64,17 @@ pub fn hide(app: &AppHandle) -> Result<(), String> {
     app.get_webview(LABEL).map_or(Ok(()), |webview| webview.hide()).map_err(|error| error.to_string())
 }
 
+/// After the window was hidden. Our page asks for it again when it is seen again.
+pub fn close(app: &AppHandle) {
+    let brain = app.state::<Brain>();
+    let mut shown = lock(&brain.shown);
+    let is_seen = app.get_window(MAIN).is_some_and(|window| window.is_visible().unwrap_or(false)); // opened again already
+    if let (false, Some(webview)) = (is_seen, app.get_webview(LABEL)) {
+        let _ = webview.close();
+        *shown = None;
+    }
+}
+
 /// After a change of the display's scale: our page is as large as before in its own pixels, so it does not ask for it.
 pub fn place_again(app: &AppHandle) {
     let brain = app.state::<Brain>();

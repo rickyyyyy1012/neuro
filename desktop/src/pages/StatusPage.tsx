@@ -54,6 +54,7 @@ export default function StatusPage() {
           {old && <p>The values below are old, from {clock(updated)}.</p>}
         </div>
       )}
+      {answers && info?.problem && <div className="notice bad" role="status"><p>{info.problem}</p></div>}
       <div className="tiles" data-old={old || undefined}>
         <ServiceTile {...{ info, status, answers, starting }} />
         <BotTile {...{ info, status, answers }} />

@@ -17,6 +17,7 @@ mod testing;
 mod tray;
 
 use std::env;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 
@@ -31,6 +32,10 @@ use supervisor::{Part, ServiceInfo, Supervisor, Worker};
 const MAIN: &str = "main"; // the window, and our own webview in it
 const BLACK: Color = Color(0, 0, 0, 255); // like in tauri.conf.json, so that nothing flashes white
 const MAX_TAIL_LINES: usize = 5000;
+
+/// The user has started the app while it was quitting, which can take 10 seconds and cannot be seen.
+#[derive(Default)]
+struct StartAgain(AtomicBool);
 
 #[tauri::command]
 fn service_info(supervisor: tauri::State<'_, Supervisor>) -> ServiceInfo {
@@ -89,10 +94,11 @@ pub fn run() {
     let (supervisor, worker) = Supervisor::new(paths::find_root(), !without_bot);
     let app = tauri::Builder::default()
         // First: a second start ends here, before it does anything else.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| second_start(app)))
         .plugin(tauri_plugin_http::init())
         .manage(supervisor)
         .manage(Brain::default())
+        .manage(StartAgain::default())
         .invoke_handler(tauri::generate_handler![
             service_info, restart_service, restart_bot, log_tail, brain_show, brain_hide
         ])
@@ -106,7 +112,7 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                hide_window(window.app_handle());
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 let app = window.app_handle().clone();
@@ -141,7 +147,7 @@ fn set_up(app: &mut App, worker: Worker) -> tauri::Result<()> {
         })
         .build()?;
     let (changed, changes) = mpsc::channel();
-    tray::create(app.handle(), changes)?;
+    tray::create(app.handle(), changed.clone(), changes)?;
     let app = app.handle().clone();
     worker.spawn(move || {
         let _ = app.emit_to(MAIN, "service-changed", ());
@@ -150,10 +156,34 @@ fn set_up(app: &mut App, worker: Worker) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Nobody sees the window until it is opened from the tray again, often for days. A webview does not notice that by itself:
+/// without `hide` our page would go on asking for the status, and the brain page drawing. The brain page goes altogether,
+/// for its memory.
+fn hide_window(app: &AppHandle) {
+    let _ = app.get_window(MAIN).map(|window| window.hide());
+    let _ = app.get_webview(MAIN).map(|webview| webview.hide());
+    let app = app.clone();
+    thread::spawn(move || brain::close(&app));
+}
+
+fn second_start(app: &AppHandle) {
+    if app.state::<Supervisor>().is_quitting() {
+        app.state::<StartAgain>().0.store(true, Ordering::Relaxed);
+    } else {
+        show_window(app);
+    }
+}
+
+/// After everything has stopped.
+fn exit(app: &AppHandle) {
+    if app.state::<StartAgain>().0.load(Ordering::Relaxed) { app.request_restart() } else { app.exit(0) }
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_window(MAIN)
         && !app.state::<Supervisor>().is_quitting()
     {
+        let _ = app.get_webview(MAIN).map(|webview| webview.show());
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
