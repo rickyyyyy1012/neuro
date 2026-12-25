@@ -117,7 +117,7 @@ def test_the_declarations_are_valid_short_and_the_same_for_everyone(box: Box) ->
     assert len(json.dumps(declared)) / 4 < 1000
     box.config.reminders.dm_option = False
     without = next(d for d in box.tools.declarations(box.owner) if d["name"] == "set_reminder")
-    assert list(without["parameters"]["properties"]) == ["when", "text"]
+    assert list(without["parameters"]["properties"]) == ["when", "text", "repeat"]
 
 
 # ---------------------------------------------------------------------- memory
@@ -236,7 +236,7 @@ async def test_a_reminder_is_left_for_the_bot(box: Box) -> None:
     due = NOW + timedelta(hours=2)
     answer = await box.call("set_reminder", box.guest, when="2h", text="tea", private=True, user_id=OWNER_ID)
     assert (answer["due"], answer["where"]) == (f"{due.astimezone():%A %Y-%m-%d %H:%M}", "a direct message")
-    assert "only once" in answer["repeats"]  # the model said yes to "every day at 9"
+    assert answer["repeats"] == "no, it comes once"
     item, = box.inbox()
     assert (item["user_id"], item["channel_id"], item["due"]) == (GUEST_ID, CHANNEL_ID, due.isoformat())
     assert item["private"] and item["text"] == "tea"
@@ -254,10 +254,11 @@ async def test_a_reminder_from_the_pc_goes_to_the_owner_in_the_main_channel(box:
 
 async def test_reminders_that_are_refused(box: Box) -> None:
     for when, text, message in (
-        ("soon", "tea", "like 10m"), ("1s", "tea", "between"), ("1h", "x" * 1501, "too long"), ("every day 9:00", "tea", "comes once"),
+        ("soon", "tea", "like 10m"), ("1s", "tea", "between"), ("1h", "x" * 1501, "too long"), ("every full moon", "tea", "again and again: every day"),
+        ("every 5 minutes", "tea", "too often"),
     ):
         answer = await box.call("set_reminder", when=when, text=text)
-        assert answer["error"] == "refused" and message in answer["message"]
+        assert answer["error"] == "refused" and message in answer["message"] and answer["message"].startswith("No reminder was set.")
     box.config.reminders.dm_option = False
     assert (await box.call("set_reminder", when="1h", text="tea", private=True))["error"] == "private_off"
     assert box.inbox() == []
@@ -286,6 +287,25 @@ async def test_a_reminder_at_a_time_of_day(box: Box) -> None:
     assert answer["due"] == "Saturday 2026-01-03 18:30"
     assert box.logged()[-1]["args"]["when"] == "2026-01-03 18:30"
     assert "passed already" in (await box.call("set_reminder", when="2026-01-01 9:00", text="tea"))["message"]
+
+
+async def test_a_repeating_reminder(box: Box) -> None:
+    box.config.reminders.max_per_user = 5
+    first = await box.call("set_reminder", when="8:00", text="take the pills", repeat="every weekday")
+    assert first["repeats"] == "every weekday at 08:00" and first["due"].endswith(" 08:00")
+    assert box.inbox()[0]["repeat"] == "every weekday at 08:00"
+    assert box.logged()[-1]["args"] == {"when": "8:00", "text": "<14 chars>", "repeat": "every weekday"}
+    again = await box.call("set_reminder", when="every weekday at 8:00", text="Take the pills!")  # the model may put it there too
+    assert again == {"already_set": True, "due": first["due"], "repeats": first["repeats"]} and len(box.inbox()) == 1
+    assert "every weekday" in box.logged()[-1]["args"]["when"]
+    assert (await box.call("set_reminder", when="9:00", text="call mum", repeat="none"))["repeats"] == "no, it comes once"
+    assert "every day at 9:00" in (await box.call("set_reminder", when="9:00", text="tea", repeat="on my secret birthday"))["message"]
+    assert "secret" not in json.dumps(box.logged())
+    listed = (await box.call("list_reminders"))["reminders"]
+    assert [r.get("repeats") for r in listed if r["text"] == "take the pills"] == ["every weekday at 08:00"] and len(listed) == 2
+    cancelled = (await box.call("cancel_reminder", query="pills"))["cancelled"]
+    assert cancelled == {"due": first["due"], "repeats": "every weekday at 08:00", "text": "take the pills"}
+    assert (await box.call("list_reminders"))["total"] == 1
 
 
 async def test_cancelling_a_reminder(box: Box) -> None:

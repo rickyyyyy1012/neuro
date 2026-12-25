@@ -3,7 +3,12 @@
 The bot is the only writer of ``memory/reminders.json``: its ``ReminderStore`` holds everything in memory. The service, where
 Neuro sets a reminder by herself (``core/tools.py``), hands it over instead: ``hand_over`` writes one file into
 ``memory/reminders_inbox/``, and the bot takes it into its store with ``ReminderStore.take_inbox``. A file there with ``"cancel": true``
-takes the reminder with the same user, time and text back (``cancel``).
+takes the reminder with the same user, time and text back (``cancel``); of a repeating one, the same user, rhythm and text.
+
+A repeating reminder is one entry: ``due`` is always the next time by its rhythm. When that comes, ``ReminderStore.begin`` moves ``due``
+on and notes what has to be posted in ``owed``, in one write before the post; ``done`` clears ``owed`` after it. So a crash in between
+loses nothing: it is posted at the next start. If it was posted just before the crash, Discord drops the second one for some minutes
+(the ``nonce``); after that it would come twice, which is better than not at all. If several times were missed, only the last is owed.
 
 A file is deleted only after its reminder was saved, so a crash loses nothing. ``taken`` in ``reminders.json`` names the files
 that were saved but may still be there, so one that could not be deleted is not taken twice, not even after its
@@ -25,11 +30,12 @@ import time
 from typing import Any
 import uuid
 
-from core.when import parse_due
+from core.when import Repeat, parse_due, parse_repeat
 
 log = logging.getLogger("discord_bot.reminders")
 
 MIN_DELAY, MAX_DELAY = timedelta(seconds=10), timedelta(days=366)
+MIN_REPEAT = timedelta(minutes=15)
 TEXT_MAX_CHARS = 1500  # leaves room for the mention in a Discord message of 2000
 FILE_ATTEMPTS = 5
 FILE_RETRY_S = 0.05
@@ -38,6 +44,8 @@ INBOX_DIR = "reminders_inbox"
 MAIN_CHANNEL = 0  # as channel_id in the inbox: the bot's main channel, which the service does not know
 
 TIMES = "10m, 2h, 18:30, tomorrow 9:00, friday 18:00 or 2026-12-28 09:00"  # what ``due_at`` understands, in words
+RHYTHMS = "every day at 9:00, every weekday 8:30, every monday and thursday 18:00, every 2 hours or every month on the 1st at 10:00"
+ONCE = ("", "no", "none", "never", "once", "false", "null")  # what the model puts into ``repeat`` instead of leaving it out
 
 
 class ReminderError(ValueError):
@@ -48,12 +56,27 @@ def due_at(when: str, now: datetime) -> datetime:
     """``10m``, ``18:30``, ``tomorrow 9:00`` ... -> the time in UTC (``core.when.parse_due``)."""
     due = parse_due(when, now)
     if due is None:
-        raise ReminderError(f"I don't understand that time. Give it like {TIMES}. A reminder comes once: every day or week is not possible.")
+        raise ReminderError(f"I don't understand that time. Give it like {TIMES}. Or again and again: {RHYTHMS}.")
     if due < now:
         raise ReminderError("That time has passed already.")
     if not MIN_DELAY <= due - now <= MAX_DELAY:
         raise ReminderError("The time must be between 10 seconds and a year from now.")
     return due
+
+
+def schedule(when: str, now: datetime, repeat: str = "") -> tuple[datetime, Repeat | None]:
+    """The first time, and the rhythm if it is a repeating one. That may be in ``when`` ("every day at 9"), or apart in ``repeat``."""
+    found = parse_repeat(when, now)
+    if found is None:
+        if repeat.strip(" .").lower() in ONCE:
+            return due_at(when, now), None
+        found = parse_repeat(repeat, now, start=when)
+    if found is None:
+        raise ReminderError(f"I don't understand when that should repeat. Possible is: {RHYTHMS}.")
+    rhythm, due = found
+    if rhythm.minutes and timedelta(minutes=rhythm.minutes) < MIN_REPEAT:
+        raise ReminderError("That is too often: every 15 minutes is the most.")
+    return due, rhythm
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +88,8 @@ class Reminder:
     text: str
     private: bool = False  # a direct message; whoever shows it elsewhere must leave the text out
     dm_refusals: int = 0  # how often Discord refused that direct message
+    repeat: Repeat | None = None  # it comes again and again, and ``due`` is only ever moved along this rhythm
+    owed: datetime | None = None  # a repeating one that has come but is not posted yet: since when, or when to try again
 
 
 _DAMAGED = (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError)  # what decoding may raise
@@ -92,16 +117,31 @@ def _by_due(reminders: Iterable[Reminder]) -> list[Reminder]:
 
 
 def _to_item(reminder: Reminder) -> dict[str, Any]:
-    return {**asdict(reminder), "due": reminder.due.isoformat()}
+    return {
+        **asdict(reminder), "due": reminder.due.isoformat(), "repeat": str(reminder.repeat or ""),
+        "owed": reminder.owed.isoformat() if reminder.owed else None,
+    }
+
+
+def _time(text: str) -> datetime:
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        raise ValueError("a time without a time zone")
+    return moment
+
+
+def _rhythm(words: str) -> Repeat:
+    if (found := parse_repeat(words, _utc_now())) is None:
+        raise ValueError("no such rhythm")
+    return found[0]
 
 
 def _from_item(item: dict[str, Any]) -> Reminder:
-    due = datetime.fromisoformat(item["due"])
-    if due.tzinfo is None:
-        raise ValueError("due time without a time zone")
+    due = _time(item["due"])
     return Reminder(
         int(item["id"]), int(item["user_id"]), int(item["channel_id"]), due, str(item["text"]),
         private=bool(item.get("private", False)), dm_refusals=int(item.get("dm_refusals", 0)),  # not in older files
+        repeat=_rhythm(item["repeat"]) if item.get("repeat") else None, owed=_time(item["owed"]) if item.get("owed") else None,
     )
 
 
@@ -134,18 +174,18 @@ def _decode_request(raw: bytes) -> tuple[Reminder, bool]:
     if reminder.user_id <= 0 or reminder.channel_id < 0:
         raise ValueError("no such user or channel")
     _clean_text(reminder.text).encode("utf-8")
-    return replace(reminder, due=reminder.due.astimezone(timezone.utc), dm_refusals=0), item.get("cancel") is True
+    return replace(reminder, due=reminder.due.astimezone(timezone.utc), dm_refusals=0, owed=None), item.get("cancel") is True
 
 
-def _same(reminder: Reminder) -> tuple[int, datetime, str]:
-    """What stays the same when a reminder gets its id: a request to cancel one can be older than that."""
-    return reminder.user_id, reminder.due, reminder.text
+def _same(reminder: Reminder) -> tuple[int, datetime | Repeat, str]:
+    """What stays the same when a reminder gets its id, or comes again: a request to cancel one can be older than that."""
+    return reminder.user_id, reminder.repeat or reminder.due, reminder.text
 
 
 def pending_for(memory_dir: Path, user_id: int) -> list[Reminder]:
     """This user's reminders for anyone but the bot, those in the inbox included (they have the id 0), the next one first."""
     waiting: dict[str, Reminder] = {}
-    cancelled: dict[tuple[int, datetime, str], str] = {}  # -> the newest request to cancel it
+    cancelled: dict[tuple[int, datetime | Repeat, str], str] = {}  # -> the newest request to cancel it
     inbox = memory_dir / INBOX_DIR
     try:
         for name in _inbox_names(inbox):  # before the store: one that moves over meanwhile must not be missed
@@ -169,7 +209,8 @@ def pending_for(memory_dir: Path, user_id: int) -> list[Reminder]:
 
 
 def hand_over(
-    memory_dir: Path, user_id: int, channel_id: int, due: datetime, text: str, *, private: bool, max_per_user: int
+    memory_dir: Path, user_id: int, channel_id: int, due: datetime, text: str, *, private: bool, max_per_user: int,
+    repeat: Repeat | None = None,
 ) -> None:
     """Leave a reminder for the bot to take. ``channel_id`` may be ``MAIN_CHANNEL``.
 
@@ -178,7 +219,7 @@ def hand_over(
     text = _clean_text(text)
     if len(pending_for(memory_dir, user_id)) >= max_per_user:
         raise _too_many(max_per_user)
-    _leave(memory_dir, _to_item(Reminder(0, user_id, channel_id, due.astimezone(timezone.utc), text, private)))
+    _leave(memory_dir, _to_item(Reminder(0, user_id, channel_id, due.astimezone(timezone.utc), text, private, repeat=repeat)))
 
 
 def cancel(memory_dir: Path, reminder: Reminder) -> None:
@@ -253,13 +294,13 @@ class ReminderStore:
     def add(
         self, user_id: int, channel_id: int, when: timedelta | str, text: str, *, private: bool = False
     ) -> Reminder:
-        """``when``: how long from now, or a time in words (``due_at``). Raises ReminderError if refused, and OSError if it could not be saved (it is not pending then)."""
+        """``when``: how long from now, or in words (``schedule``). Raises ReminderError if refused, and OSError if it could not be saved (it is not pending then)."""
         text = _clean_text(text)
         if len(self.for_user(user_id)) >= self.max_per_user:
             raise _too_many(self.max_per_user)
         now = self._clock().astimezone(timezone.utc)
-        due = due_at(when, now) if isinstance(when, str) else now + when
-        reminder = Reminder(self._next_id, user_id, channel_id, due, text, private)
+        due, repeat = schedule(when, now) if isinstance(when, str) else (now + when, None)
+        reminder = Reminder(self._next_id, user_id, channel_id, due, text, private, repeat=repeat)
         self._pending[reminder.id] = reminder
         self._next_id += 1
         try:
@@ -339,10 +380,37 @@ class ReminderStore:
 
     def due(self) -> list[Reminder]:
         now = self._clock()
-        return _by_due(r for r in self._pending.values() if r.due <= now)
+        return _by_due(r for r in self._pending.values() if r.due <= now or (r.owed and r.owed <= now))
+
+    def begin(self, reminder_id: int) -> Reminder | None:
+        """Call it before a due reminder is posted: a repeating one moves on to its next time, and owes this one until ``done``.
+
+        None if it was cancelled meanwhile. Like ``remove`` it holds in memory even if the file cannot be written.
+        """
+        reminder = self._pending.get(reminder_id)
+        now = self._clock().astimezone(timezone.utc)
+        if reminder is None or reminder.repeat is None or reminder.due > now:
+            return reminder
+        last, following = reminder.repeat.last_and_next(reminder.due, now)
+        self._pending[reminder_id] = reminder = replace(reminder, due=following, owed=last)
+        self._unsaved = True
+        self.flush()
+        return reminder
+
+    def done(self, reminder_id: int) -> None:
+        """It was posted, or this one cannot be. A repeating one stays, for its next time."""
+        reminder = self._pending.get(reminder_id)
+        if reminder is None:
+            return
+        if reminder.repeat is None:
+            del self._pending[reminder_id]
+        else:
+            self._pending[reminder_id] = replace(reminder, owed=None, dm_refusals=0)
+        self._unsaved = True
+        self.flush()
 
     def remove(self, reminder_id: int, user_id: int) -> bool:
-        """False if this user has no such reminder.
+        """The whole series of a repeating one. False if this user has no such reminder.
 
         It is gone from memory even if the file cannot be written: a posted reminder must not be posted again
         every few seconds. ``flush`` writes the file later.
@@ -363,13 +431,14 @@ class ReminderStore:
         reminder = self._pending.get(reminder_id)
         if reminder is None:
             return
-        due = self._clock().astimezone(timezone.utc) + delay
-        self._pending[reminder_id] = replace(reminder, due=due, dm_refusals=reminder.dm_refusals + 1)
+        again = self._clock().astimezone(timezone.utc) + delay
+        moved = {"owed" if reminder.repeat else "due": again}
+        self._pending[reminder_id] = replace(reminder, **moved, dm_refusals=reminder.dm_refusals + 1)
         self._unsaved = True
         self.flush()
 
     def flush(self) -> None:
-        """Write what an earlier ``remove`` or ``refused`` could not."""
+        """Write what an earlier change could not."""
         if not self._unsaved:
             return
         try:

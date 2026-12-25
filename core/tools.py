@@ -34,7 +34,7 @@ from core.features._registry import FeatureContext
 from core.features.brain_ui import ActionError, apply_action
 from core.features.consolidation import is_pinned
 from core.features.diary import read_entry, strip_cues
-from core.features.reminders import MAIN_CHANNEL, TIMES, Reminder, ReminderError, cancel, due_at, hand_over, pending_for
+from core.features.reminders import MAIN_CHANNEL, TIMES, Reminder, ReminderError, cancel, hand_over, pending_for, schedule
 from core.features.web_search import SearchError, WebSearch, clean_query
 from core.history import one_line
 from core.memory import DEFAULT_IMPORTANCE, OWNER
@@ -42,7 +42,7 @@ from core.mood import MoodState
 from core.quota import daily_limit
 from core.telemetry import requests_today
 from core.text_search import keywords, search_chats
-from core.when import parse_due, parse_period
+from core.when import Repeat, parse_due, parse_period, parse_repeat
 
 LOG_NAME = "tool_calls.jsonl"
 TIMEOUT_S = 20.0
@@ -147,6 +147,10 @@ def _local(moment: datetime) -> str:
     return f"{moment.astimezone():%A %Y-%m-%d %H:%M}"
 
 
+def _times(due: datetime, repeat: Repeat | None) -> dict[str, str]:
+    return {"due": _local(due), **({"repeats": str(repeat)} if repeat else {})}
+
+
 # ---------------------------------------------------------------------- facts
 
 
@@ -222,13 +226,14 @@ TOOLS = {
         "Forget one saved fact about this user. Only when they ask you to forget something about them; never for your own words.",
         {"query": _string("The fact, best in its exact words")}, ("query",), changes=True),
     "set_reminder": Tool(
-        "Remind this user once, later, on Discord.",
-        {"when": _string(TIMES), "text": _string("What to remind them of"),
-         "private": {"type": "BOOLEAN", "description": "Send it as a direct message"}},
+        "Remind this user later on Discord, once or again and again.",
+        {"when": _string(f"The first time: {TIMES}"), "text": _string("What to remind them of"),
+         "repeat": _string("Only if it comes again: every day, every weekday, every monday and thursday, every 2 hours, every month"),
+         "private": {"type": "BOOLEAN", "description": "Only if they ask for a direct message"}},
         ("when", "text"), changes=True),
     "list_reminders": Tool("This user's pending reminders.", {}),
     "cancel_reminder": Tool(
-        "Cancel one pending reminder. To move one, cancel it and set a new one.",
+        "Cancel one pending reminder; a repeating one ends. To move one, cancel it and set a new one.",
         {"query": _string("Words of its text, or its time")}, ("query",), changes=True),
     "web_search": Tool(
         "Search the web, only when the user asks for it or for a fact you cannot know. Never for small talk. In the same turn "
@@ -277,7 +282,8 @@ def _for_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if value is None:
             continue
         private = name in ("set_reminder", "cancel_reminder") and not isinstance(value, bool)
-        if private and not (key == "when" and parse_due(str(value), datetime.now(timezone.utc))):
+        now = datetime.now(timezone.utc)
+        if private and not (key == "when" and parse_due(str(value), now) or key in ("when", "repeat") and parse_repeat(str(value), now, start="")):
             shown[key] = f"<{len(str(value))} chars>"
         elif isinstance(value, (bool, int, float)):
             shown[key] = value
@@ -500,25 +506,26 @@ class ToolBox:
         return user_id
 
     async def _set_reminder(
-        self, caller: Caller, _turn: _Turn, when: str, text: str, private: bool = False
+        self, caller: Caller, _turn: _Turn, when: str, text: str, repeat: str = "", private: bool = False
     ) -> dict[str, Any]:
         user_id, limits = self._discord_user(caller), self.ctx.config.reminders
         if private and not limits.dm_option:
             raise ToolError("private_off", "No reminder was set: private ones are switched off.")
         try:
-            due = due_at(when, self.ctx.clock())
+            due, rhythm = schedule(when, self.ctx.clock(), repeat)
             for pending in pending_for(self._memory_dir, user_id):
                 # The chat history does not show tool calls, so in a later turn the model may do an old request again.
-                if _same_text(pending.text, text) and abs(pending.due - due) <= SAME_REMINDER:
-                    return {"already_set": True, "due": _local(pending.due)}
+                if _same_text(pending.text, text) and (
+                        pending.repeat == rhythm if rhythm else abs(pending.due - due) <= SAME_REMINDER):
+                    return {"already_set": True, **_times(pending.due, pending.repeat)}
             hand_over(
                 self._memory_dir, user_id, caller.channel_id or MAIN_CHANNEL, due, text,
-                private=private, max_per_user=limits.max_per_user,
+                private=private, max_per_user=limits.max_per_user, repeat=rhythm,
             )
         except ReminderError as exc:
-            raise ToolError("refused", str(exc)) from None
+            raise ToolError("refused", f"No reminder was set. {exc}") from None  # told only the limit, the model said that it had set that
         where = "a direct message" if private else "this channel" if caller.channel_id else "the main Discord channel"
-        result = {"due": _local(due), "where": where, "repeats": "never. If they asked for every day or week, say that it comes only once."}
+        result = {"repeats": "no, it comes once", **_times(due, rhythm), "where": where}
         if not self.ctx.listening():
             result["note"] = "The Discord bot is not running now. The reminder waits until it is."
         return result
@@ -526,7 +533,7 @@ class ToolBox:
     async def _list_reminders(self, caller: Caller, _turn: _Turn) -> dict[str, Any]:
         found = pending_for(self._memory_dir, self._discord_user(caller))
         shown = [
-            {**({"id": r.id} if r.id else {}), "due": _local(r.due),
+            {**({"id": r.id} if r.id else {}), **_times(r.due, r.repeat),
              "text": "(private)" if r.private else one_line(r.text, REMINDER_PREVIEW_CHARS)}
             for r in found[:REMINDERS_SHOWN]
         ]
@@ -534,7 +541,8 @@ class ToolBox:
 
     async def _cancel_reminder(self, caller: Caller, _turn: _Turn, query: str) -> dict[str, Any]:
         def shown(reminder: Reminder) -> dict[str, str]:
-            return {"due": _local(reminder.due), "text": "(private)" if reminder.private else one_line(reminder.text, REMINDER_PREVIEW_CHARS)}
+            return {**_times(reminder.due, reminder.repeat),
+                    "text": "(private)" if reminder.private else one_line(reminder.text, REMINDER_PREVIEW_CHARS)}
 
         pending = pending_for(self._memory_dir, self._discord_user(caller))
         if not pending:
@@ -542,7 +550,7 @@ class ToolBox:
         query = " ".join(query.split())
         due = parse_due(query, self.ctx.clock())
         matches = [r for r in pending if due and abs(r.due - due) < timedelta(minutes=1)] or [
-            pending[i] for i in named([f"{r.text} {_local(r.due)}" for r in pending], query, "reminder")]
+            pending[i] for i in named([f"{r.text} {_local(r.due)} {r.repeat or ''}" for r in pending], query, "reminder")]
         if len(matches) != 1:
             raise ToolError(
                 "unclear" if matches else "not_found", "Nothing was cancelled yet. Call again with the exact text or time of each "
