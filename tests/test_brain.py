@@ -85,7 +85,7 @@ def _brain(tmp_path: Path, model: Any, memory: MemoryStore | None = None) -> Com
 def test_schema_shape() -> None:
     s = build_schema()
     assert isinstance(s, types.Schema) and s.type == types.Type.OBJECT
-    assert s.required == ["reply", "mood_delta", "new_memory", "react"]
+    assert s.required == ["reply", "mood_delta", "new_memory", "correction", "react"]
     assert s.property_ordering == s.required == list(s.properties)
     assert "tone" not in s.properties  # voice variety was removed; only roleplay characters have a voice of their own
     assert s.properties["new_memory"].nullable is True

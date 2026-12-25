@@ -4,7 +4,8 @@ One model call a day after ``[reflection] hour_local``, when at least ``min_exch
 
 - **insights**: something about the owner that nobody said, but that follows from several things. Each is stored as a fact that starts
   with ``IMPRESSION``, linked to the facts it is based on. A newer insight can replace an older one.
-- **lessons**: what worked in the conversations and what did not. They go into the prompt of the owner's turns.
+- **lessons**: what worked in the conversations and what did not. They go into the prompt of the owner's turns. What the owner says
+  outright about how she should talk is one at once, without waiting for the night (``correction`` in the brain's schema).
 
 ``memory/reflections/``::
 
@@ -37,7 +38,7 @@ from core.features._registry import FeatureContext
 from core.features.brain_ui import FORGOTTEN
 from core.features.consolidation import CURRENT, is_pinned
 from core.history import one_line, parse_ts
-from core.learned import IMPRESSION, LESSON_MAX_CHARS, MAX_LESSONS, OWNER, Learned
+from core.learned import IMPRESSION, OWNER, Learned, read_lesson
 
 INPUT_MAX_CHARS = 40_000  # about 10,000 tokens; the whole prompt must stay below 15,000
 FACTS_MAX_CHARS = 10_000
@@ -49,7 +50,6 @@ INSIGHT_MAX_CHARS = 240
 QUOTE_MAX_CHARS = 160
 MAX_INSIGHTS = 2  # per pass
 MAX_NEW_LESSONS = 2
-LESSON_STARTS = ("Do ", "Don't ", "Don\u2019t ")
 MIN_EVIDENCE = 2  # for an insight: one thing that was said is a fact, not a pattern
 MAX_OUTPUT_TOKENS = 8192  # the thinking counts too
 THINKING_LEVEL = "MEDIUM"  # a chat reply must be quick, this need not be
@@ -250,15 +250,9 @@ def check(raw: Mapping[str, Any], sent: Material, forgotten: Sequence[str]) -> C
     found.dropped = [numbered[n] for n in _known(raw.get("drop_lessons"), numbered)]
     known = {_key(lesson) for lesson in sent.lessons}
     for item in _objects(raw, "lessons"):
-        lesson = item.get("lesson")
-        lesson = one_line(lesson, 2 * LESSON_MAX_CHARS) if isinstance(lesson, str) else ""
+        lesson = read_lesson(item.get("lesson"))
         exchanges = _known(item.get("exchanges"), sent.exchanges)
-        ok = (
-            # The sentence says itself which way it is meant. With a separate yes or no the model mixed the two up.
-            lesson.startswith(LESSON_STARTS) and len(lesson) <= LESSON_MAX_CHARS and bool(exchanges)
-            and _key(lesson) not in known and len(found.lessons) < MAX_NEW_LESSONS
-        )
-        if not ok:
+        if not (lesson and exchanges and _key(lesson) not in known and len(found.lessons) < MAX_NEW_LESSONS):
             found.ignored["lessons"] += 1
             continue
         known.add(_key(lesson))

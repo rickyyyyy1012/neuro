@@ -27,7 +27,7 @@ from core.features.cast import parse_cast, split_speaker
 from core.features.episodes import episodes_block
 from core.features.persona_notes import notes_block
 from core.history import ChatHistory, parse_ts
-from core.learned import Learned
+from core.learned import Learned, read_correction
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, pause_note, roleplay_block, with_tools, without_notes
@@ -143,12 +143,20 @@ def build_schema() -> Any:
                 property_ordering=["energy", "mischief"],
             ),
             "new_memory": types.Schema(type=T.STRING, nullable=True),
+            "correction": types.Schema(
+                type=T.OBJECT,
+                nullable=True,
+                description="How the user wants to be talked to from now on. Usually null.",
+                properties={"their_words": types.Schema(type=T.STRING), "lesson": types.Schema(type=T.STRING)},
+                required=["their_words", "lesson"],
+                property_ordering=["their_words", "lesson"],
+            ),
             "react": types.Schema(
                 type=T.STRING, nullable=True, description="One emoji to react with. Usually null."
             ),
         },
-        required=["reply", "mood_delta", "new_memory", "react"],
-        property_ordering=["reply", "mood_delta", "new_memory", "react"],
+        required=["reply", "mood_delta", "new_memory", "correction", "react"],
+        property_ordering=["reply", "mood_delta", "new_memory", "correction", "react"],
     )
 
 
@@ -494,11 +502,13 @@ class CompanionBrain:
         return getattr(self.memory, "learned", None) if getattr(self.memory, "enabled", False) else None
 
     def _learn_from(
-        self, speaker_id: str, chat_id: str, text: str, reply: str, at: datetime, *, own_words: bool, from_web: bool
+        self, speaker_id: str, chat_id: str, text: str, reply: str, at: datetime, *, own_words: bool, from_web: bool,
+        lesson: str = "",
     ) -> None:
         """Notes for later about a turn that was answered. Losing them must not cost the user the reply.
 
         ``own_words``: whether ``text`` is what the speaker said. ``from_web``: the reply has what a web page says, so it is not noted.
+        ``lesson``: what the speaker just said about how she should talk.
         """
         learned = self._learned
         if learned is None:
@@ -511,6 +521,8 @@ class CompanionBrain:
                 if own_words and speaker_id == OWNER:
                     learned.log_exchange(chat_id, text, reply, at.isoformat())
             if own_words and not from_web and speaker_id == OWNER and self.config.reflection.enabled:
+                if lesson:
+                    learned.change_lessons([lesson], [])
                 learned.log_for_reflection(text, reply, at.isoformat())
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
@@ -639,7 +651,11 @@ class CompanionBrain:
             await self._store_fact(result.new_memory, memory_of)
             if user_text_to_save is not None:
                 said_now = "\n".join([*(m["content"] for m in missed), user_text_to_save])
-                self._learn_from(memory_of, chat_id, said_now, result.reply, now, own_words=own_words, from_web=from_web)
+                self._learn_from(
+                    memory_of, chat_id, said_now, result.reply, now, own_words=own_words, from_web=from_web,
+                    # A picture can be of a web page, and that must not tell her how to talk.
+                    lesson=read_correction(raw.get("correction"), said_now) if image is None else "",
+                )
             mood.apply_delta(result.mood_delta)
             try:
                 mood.save(self.mood_path)

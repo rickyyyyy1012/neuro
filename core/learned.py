@@ -32,10 +32,12 @@ MAX_QUESTIONS = 5  # per speaker
 QUESTION_MAX_CHARS = 200
 MAX_LESSONS = 12
 LESSON_MAX_CHARS = 160
+LESSON_STARTS = ("Do ", "Don't ", "Don\u2019t ")
 IMPRESSION = "Impression: "  # how a fact begins that Neuro concluded by herself
 TURN_MAX_CHARS = 1000  # of one message that waits to be summarised
 _SPEAKER_RE = re.compile(r"owner|[0-9]{1,20}")
 _WORD_RE = re.compile(r"\w{4,}")
+_DO_RE = re.compile(r"(?:do not|don['’]t|do)\s+")
 
 
 def valid_speaker(speaker_id: str) -> bool:
@@ -49,6 +51,32 @@ def is_asked(question: str, reply: str) -> bool:
         return False
     wanted = set(_WORD_RE.findall(question.lower()))
     return bool(wanted) and 2 * len(wanted & set(_WORD_RE.findall(reply.lower()))) >= len(wanted)
+
+
+def read_lesson(raw: Any) -> str:
+    """A lesson from the model on one line, "" if it is none. The sentence says itself which way it is meant: with a separate yes or no
+    the model mixed the two up."""
+    lesson = " ".join(raw.split()) if isinstance(raw, str) else ""
+    return lesson if lesson.startswith(LESSON_STARTS) and len(lesson) <= LESSON_MAX_CHARS else ""
+
+
+def _spoken(text: str) -> str:
+    """Only the words, with a space around each, so that they can be found in another text whatever the punctuation."""
+    words = re.findall(r"\w+", re.sub("['’]", "", text.casefold()))
+    return f" {' '.join(words)} "
+
+
+def read_correction(raw: Any, said: str) -> str:
+    """The lesson in the model's ``correction``, "" if there is none, or if the words it goes back to are not in what was ``said``."""
+    if not isinstance(raw, dict):
+        return ""
+    words = _spoken(str(raw.get("their_words") or ""))
+    return read_lesson(raw.get("lesson")) if words.strip() and words in _spoken(said) else ""
+
+
+def _about(lesson: str) -> str:
+    """What a lesson is about, whichever way it is meant."""
+    return _DO_RE.sub("", lesson.casefold(), count=1).rstrip(".")
 
 
 def _write(path: Path, text: str) -> None:
@@ -202,9 +230,10 @@ class Learned:
         return [line for raw in lines if (line := " ".join(raw.split()).removeprefix("- "))][-MAX_LESSONS:]
 
     def change_lessons(self, new: Sequence[str], dropped: Sequence[str]) -> None:
-        """Beyond ``MAX_LESSONS`` the oldest go."""
-        kept = [lesson for lesson in self.lessons() if lesson not in dropped]
-        kept += [lesson for lesson in new if lesson not in kept]
+        """A new one takes the place of an old one that says the same or the opposite. Beyond ``MAX_LESSONS`` the oldest go."""
+        again = {_about(lesson) for lesson in new}
+        kept = [lesson for lesson in self.lessons() if lesson not in dropped and _about(lesson) not in again]
+        kept += dict.fromkeys(new)
         _write(self.dir / "reflections" / "lessons.md", "".join(f"- {lesson}\n" for lesson in kept[-MAX_LESSONS:]))
 
     def write_reflection(self, day: str, text: str) -> None:
