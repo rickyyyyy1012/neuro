@@ -65,6 +65,17 @@ async def test_one_failing_tick_does_not_stop_the_others() -> None:
     assert good.ticks == [now]
 
 
+async def test_a_tick_that_hangs_is_given_up(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    class Hanging:
+        async def tick(self, now: datetime) -> None:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr("core.features._registry.TICK_TIMEOUT_S", 0.05)
+    good, now = Feature(), datetime.now().astimezone()
+    await asyncio.wait_for(tick_features([Hanging(), good], now), 5)
+    assert good.ticks == [now] and "Hanging tick failed (TimeoutError)" in capsys.readouterr().err
+
+
 async def test_the_service_serves_routes_and_ticks() -> None:
     feature = Feature()
     config = AppConfig(idle=IdleSection(scheduler_interval_s=1.0))
