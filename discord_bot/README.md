@@ -349,7 +349,8 @@ Neuro remembers them: a command and its answer are written into the channel's ch
   channel, in calls, in the terminal (while the service runs) and when she speaks up by herself, until you switch again, also after a restart. Not in
   roleplays, and her diary and the daily brief keep their usual voice. It costs no request.
 - `/remind in <10m> <text> [private]` reminds you in the same channel: after a time (s, m, h or d, from 10 seconds) or at one, such as `18:30`,
-  `tomorrow 9:00`, `friday 18:00` or `2026-12-28 09:00`, up to a year ahead. With `private`
+  `tomorrow 9:00`, `friday 18:00` or `2026-12-28 09:00`, up to a year ahead. Or again and again: `every weekday 8:30`, `every 2 hours` (15
+  minutes at least), `every month on the 1st at 10:00`; `/unremind` ends the series. With `private`
   it comes as a direct message, and `/reminders` shows it as "(private)". If Discord refuses the message, Neuro tells you once
   in the channel, without the text, and keeps trying for about a day before dropping it: allow direct messages from server members in
   the server's privacy settings. `[reminders] dm_option = false` removes the option. `/reminders` lists yours and

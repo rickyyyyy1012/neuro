@@ -38,7 +38,8 @@ Windows, and you need to be comfortable with pasting commands into PowerShell an
 - Takes notes on every conversation, so that she still knows next week what you talked about today.
 - Saves facts about you and finds them again by meaning. Once a day, or after ten new ones, she merges duplicates and retires what
   is out of date.
-- Uses tools while she answers: sets a reminder, looks something up, forgets something, rolls dice.
+- Takes corrections to heart: "stop ending every message with a question" holds from then on.
+- Uses tools while she answers: sets a reminder, also one that repeats ("every weekday at 8:30"), looks something up, forgets something, rolls dice.
 - Has moods that drift as you talk, and can speak up by herself soon after you go quiet. That is off until you set `[idle] proactive_max_per_hour`.
 
 **On your PC**

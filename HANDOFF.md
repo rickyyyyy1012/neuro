@@ -81,6 +81,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - **Tools:** Gemini takes tools and the response schema in one request, and answers with calls or the final JSON. So a turn costs 1 to
   `max_rounds` + 1 requests; mind the 15 a minute of the free tier. After the last round the tools are switched off, because the model can go
   on calling the same one. Its content goes back unchanged: it holds the thought signatures (the fallback model accepts them).
+- `core/when.py` reads times, periods and rhythms; `core/text_search.py` ranks old messages for `search_history` (all of the owner's chats).
 - The history does not show tool calls, so the model once set a reminder twice. `ToolBox.already_done` now lists the last calls in the prompt.
 - `persona.with_tools` swaps the "Reply with JSON only" line: with the original, the model said "Got it" without calling the tool. Check
   live again after changing `TOOLS_PROMPT`.
@@ -131,7 +132,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   (one request; from 24 exchanges on the first 16 already while it goes on). The latest 6 are in the owner's prompt, plus up to 2 older ones that
   fit. They have a search of their own, so they never displace facts. `episodes_waiting.jsonl` has what is not noted yet. Without `episodes.jsonl`
   the first start covers the last 25 conversations, 5 minutes apart: deleting the file does that again. `[memory.summaries] enabled` is the
-  switch. Forgetting a fact also hides the sentences that say the same. The forget tool cannot remove what is only in an episode.
+  switch. Forgetting a fact also hides the sentences that say the same. The forget tool cannot remove what is only in an episode,
+  but the Memory page of the desktop app can (`/memory/episodes`: it hides them, and deletes nothing).
 - `recent.jsonl` belongs to the chat that is open in the terminal. `summary.md` is the owner's, guests have
   `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps
@@ -142,6 +144,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   An impression never replaces a fact, and what was forgotten on the brain page is not concluded again.
 - It reads `reflections/pending.jsonl`, not the chat history: the history does not say who spoke, and also has web answers. The file is
   not in the backups.
+- What the owner says outright about how she should talk ("stop ending every message with a question") is a lesson at once: `correction` in the
+  brain's schema, with their own words as evidence. It replaces one that says the same or the opposite. Not from guests, pictures, web turns or
+  roleplays. `[reflection] enabled` is the switch.
+- Replies the user liked as examples in the prompt were tried on 2026-12-25 and left out: she reworked the liked lines.
 - A lesson must start with "Do" or "Do not". With a separate field for it, the model wrote "Avoid: Respect their boundaries".
   `scripts/reflection_check.py` shows what the real model makes of two made-up days (2 requests): run it after a change to the prompt.
 - Other files in `memory/`: `diary/` (one entry per local day, never rewritten: delete the file to redo it), `persona_notes.md` (`/note`,
@@ -156,13 +162,18 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Every slash command except `/personality`, and its answer, become two messages of the channel's chat, without a model call. They take
   up some of the 30 messages in a prompt. `ChatHistory` keeps chats in memory until the file changes: do not change what `_read_lines` returns. `POST /history/append` never creates a chat, and a failed append is not tried again, because it
   may have been written.
-- An emoji on her message is feedback: it goes to the chat and the nightly reflection, without a model call or a reply.
+- An emoji on her message is feedback: it goes to the chat and the nightly reflection, without a model call or a reply, and past the queue.
+- When the bot's connection ends, the service drops what it asked, unless a tool was used, and the bot asks again when it is back. So a restart
+  gives one answer, not two or none.
+- What Gemini's filters stop, or what is too long, is dropped: in the next prompt it would make that one fail too.
 - Posting is tried again for about 3 minutes, with a nonce, so that nothing is there twice. Messages of the owner from while the bot was away
   (24 h) get one answer (`_catch_up`), unless the chat has them already. The bot waits for the network and the service instead of ending.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
 - The bot refuses to run twice (a named mutex), else every message is answered twice.
 - `discord_bot/bot.py` is only the entry point and runs as `__main__`: never import it. `NeuroBot` is in `client.py`, `Bridge` in `bridge.py` (with
   its base classes in `bridge_*.py`), the commands in `commands.py`.
+- A repeating reminder is one entry: `due` only moves along `repeat`, `owed` is what is not posted yet. If several were missed, only the last
+  comes, marked late. A file with `"cancel": true` in `reminders_inbox/` takes one back.
 - Private reminders: if Discord refuses the direct message, the user is told once in the channel, without the text, and it is tried for
   about a day.
 
