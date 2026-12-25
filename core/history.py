@@ -180,12 +180,9 @@ class ChatHistory:
 
     def append(
         self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None,
-        image: bool = False, web: bool = False,
+        image: bool = False,
     ) -> None:
-        """Append one message. The first user message auto-titles a "New chat". ``character``: see ``core.features.cast``.
-
-        ``web``: it says what a web page says.
-        """
+        """Append one message. The first user message auto-titles a "New chat". ``character``: see ``core.features.cast``."""
         if role not in ("user", "assistant"):
             raise ValueError(f"role must be 'user' or 'assistant', got {role!r}")
         path = self._path(chat_id)
@@ -196,8 +193,6 @@ class ChatHistory:
             entry["personality"] = personality
         if image:
             entry["image"] = True
-        if web:
-            entry["web"] = True
         line = _to_line(entry)
         with path.open("r+b") as f:  # FileNotFoundError if there is no such chat
             size = f.seek(0, os.SEEK_END)
@@ -226,10 +221,10 @@ class ChatHistory:
         ]
 
     def load_entries(self, chat_id: str) -> list[dict[str, str]]:
-        """Like ``load_messages`` but with each message's stored ``ts``, and ``as``, ``personality``, ``image`` and ``web`` if it has them."""
+        """Like ``load_messages`` but with each message's stored ``ts``, and ``as``, ``personality`` and ``image`` if it has them."""
         return [
             {"ts": str(item.get("ts", "")), "role": str(item["role"]), "content": str(item.get("content", "")),
-             **{key: str(item[key]) for key in ("as", "personality", "image", "web") if item.get(key)}}
+             **{key: str(item[key]) for key in ("as", "personality", "image") if item.get(key)}}
             for item in self._read_lines(chat_id)
             if item.get("type") != "meta" and item.get("role") in ("user", "assistant")
         ]

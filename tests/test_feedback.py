@@ -1,4 +1,4 @@
-"""What the owner thinks of how Neuro talks: an emoji on a reply (``core/liked.py``), and a correction said in the chat. Offline."""
+"""What the owner thinks of how Neuro talks: a correction said in the chat. Offline."""
 
 from __future__ import annotations
 
@@ -8,11 +8,10 @@ from typing import Any
 
 import pytest
 
-from core import liked
 from core.brain import CompanionBrain
 from core.config import AppConfig
 from core.history import ChatHistory
-from core.learned import MAX_LESSONS, MAX_LIKED, Learned, read_correction, read_lesson
+from core.learned import MAX_LESSONS, Learned, read_correction, read_lesson
 
 GUEST = {"id": "42", "name": "Alice", "is_owner": False}
 
@@ -59,78 +58,10 @@ class World:
         self.model.reply = reply
         await self.brain.companion_turn(text, **{"input_source": "discord", **more})
 
-    async def react(self, emoji: str, message: str, **more: Any) -> None:
-        await self.brain.note_reaction(f'[ricky reacted {emoji} to your message: "{message}"]', **more)
-
-    def kept(self) -> list[tuple[str, str]]:
-        return [(item["user"], item["neuro"]) for item in self.learned.liked()]
-
 
 @pytest.fixture
 def world(tmp_path: Path) -> World:
     return World(tmp_path)
-
-
-# ------------------------------------------------------------------ liked
-
-
-@pytest.mark.parametrize(("emoji", "good"), [
-    ("\U0001f44d", True), ("\U0001f44d\U0001f3fd", True), ("\u2764\ufe0f", True), ("\u2764", True), ("\U0001f602", True),
-    ("\U0001f525", True), ("\U0001f4af", True), ("\U0001f44e", False), ("\U0001f914", None), ("\U0001f494", None), ("<:nice:123>", None),
-])
-def test_which_emoji_are_clear(emoji: str, good: bool | None) -> None:
-    plain, message = liked.read_reaction(f'[Ann reacted {emoji} to your message: "so "that" is it\nyes"]')
-    assert message == 'so "that" is it\nyes'
-    assert (True if plain in liked.LIKES else False if plain in liked.DISLIKES else None) is good
-
-
-async def test_a_good_emoji_keeps_the_exchange_and_a_thumbs_down_takes_it_out(world: World) -> None:
-    await world.say("made soup", "[sigh] Look at you, cooking.")
-    await world.say("and tea", "Bold.")
-    await world.react("\U0001f525", "[sigh] Look at you, cooking.")
-    await world.react("\U0001f44d", "Bold.")
-    await world.react("\u2764\ufe0f", "Look at you, cooking.")  # once more: it is the newest now, and only once in there
-    assert world.kept() == [("made soup", "Look at you, cooking."), ("and tea", "Bold.")]
-    await world.react("\U0001f914", "Bold.")
-    await world.react("\U0001f44e", "Look at you, cooking.")
-    assert world.kept() == [("and tea", "Bold.")]
-    assert len(world.learned.waiting_reflection()) == 2 + 5  # every emoji is for the reflection as well
-
-
-async def test_what_is_not_kept(world: World, tmp_path: Path) -> None:
-    chat = world.brain.companion_chat_id()
-    await world.say("hi", "Hello there.")
-    world.brain.history.append(chat, "assistant", "Still awake?")  # nobody had said anything
-    await world.react("\U0001f44d", "Still awake?")
-    await world.react("\U0001f44d", "Hello")  # not the whole message
-    await world.react("\U0001f44d", "Hello there.", speaker=GUEST)
-    roleplay = world.brain.history.create_roleplay_chat("Space", "On a ship.")
-    await world.say("fire", "Aye.", chat_id=roleplay)
-    await world.react("\U0001f44d", "Aye.", chat_id=roleplay)
-    world.brain.tools = WebTools()  # type: ignore[assignment]
-    await world.say("look it up", "The page says so.")
-    await world.react("\U0001f44d", "The page says so.")
-    world.config.reflection.enabled = False
-    await world.react("\U0001f44d", "Hello there.")
-    assert world.kept() == [] and not (tmp_path / "liked.json").exists()
-
-
-async def test_a_long_message_is_found_by_its_beginning(world: World) -> None:
-    long = "word " * 60 + "end"
-    await world.say("tell me", long)
-    await world.react("\U0001f44d", long[:200])
-    assert world.kept() == [("tell me", long[:300].rstrip())]
-
-
-def test_only_so_many_are_kept_and_a_damaged_file_is_none(tmp_path: Path) -> None:
-    learned = Learned(tmp_path)
-    for n in range(MAX_LIKED + 3):
-        learned.like({"ts": str(n), "personality": "default", "user": "u", "neuro": str(n)}, good=True)
-    assert [item["neuro"] for item in learned.liked()] == [str(n) for n in range(MAX_LIKED + 2, 2, -1)]
-    (tmp_path / "liked.json").write_text('[{"ts": 1}, 3, {"ts": "a", "personality": "b", "user": "c", "neuro": "d", "x": 1}]', encoding="utf-8")
-    assert learned.liked() == [{"ts": "a", "personality": "b", "user": "c", "neuro": "d"}]
-    (tmp_path / "liked.json").write_text("[{", encoding="utf-8")
-    assert learned.liked() == []
 
 
 # ------------------------------------------------------------- corrections
