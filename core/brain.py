@@ -367,6 +367,7 @@ class CompanionBrain:
         self.history = history
         self.memory = memory  # MemoryStore or None
         self.mood_path = Path(mood_path)
+        self.can_start_over = True  # the turn that runs now has changed nothing yet, so it can be cancelled and done again
         self._clock = clock or (lambda: datetime.now().astimezone())
         self._schema = schema
         self.tools = tools  # None: a turn is one model call, without tools
@@ -486,6 +487,7 @@ class CompanionBrain:
         may_use_tools: bool = False,
         reflect: bool = False,
     ) -> BrainResult:
+        self.can_start_over = True
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
         mood = MoodState.load(self.mood_path)
@@ -528,12 +530,17 @@ class CompanionBrain:
             raw = await self.model.generate_json(system, contents, self.schema, source=source)
         else:
             caller = Caller(memory_of, chat_id, _discord_id(speaker), channel_id)
+
+            def run_tool(name: str, args: dict[str, Any]) -> Any:
+                self.can_start_over = False
+                return tools.run(name, args, caller, turn_id)
+
             raw = await self.model.generate_json_with_tools(
                 with_tools(system, tools.already_done(caller)), contents, self.schema, tools.declarations(caller),
-                lambda name, args: tools.run(name, args, caller, turn_id),
-                max_rounds=self.config.tools.max_rounds, source=source,
+                run_tool, max_rounds=self.config.tools.max_rounds, source=source,
             )
         result = parse_and_validate(raw, max_reply_chars, source=source)
+        self.can_start_over = False
         if tools is not None and tools.read_the_web(turn_id):
             result.new_memory = None  # what a web page says must not become a fact about the user
             reflect = False  # nor an insight

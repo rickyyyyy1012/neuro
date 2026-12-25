@@ -526,6 +526,9 @@ class GeminiProvider(LLMProvider):
                     contents=contents,
                     config=gen_config,
                 )
+            except asyncio.CancelledError:  # nobody waits for it any more, but Google has it and counts it
+                _log(False, "cancelled")
+                raise
             except Exception as exc:  # noqa: BLE001
                 if _is_rate_limit_error(exc):
                     _log(False, _short_error(exc))
