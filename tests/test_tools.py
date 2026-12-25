@@ -235,7 +235,8 @@ async def test_without_a_memory(box: Box) -> None:
 async def test_a_reminder_is_left_for_the_bot(box: Box) -> None:
     due = NOW + timedelta(hours=2)
     answer = await box.call("set_reminder", box.guest, when="2h", text="tea", private=True, user_id=OWNER_ID)
-    assert answer == {"due": f"{due.astimezone():%A %Y-%m-%d %H:%M}", "where": "a direct message"}
+    assert (answer["due"], answer["where"]) == (f"{due.astimezone():%A %Y-%m-%d %H:%M}", "a direct message")
+    assert "only once" in answer["repeats"]  # the model said yes to "every day at 9"
     item, = box.inbox()
     assert (item["user_id"], item["channel_id"], item["due"]) == (GUEST_ID, CHANNEL_ID, due.isoformat())
     assert item["private"] and item["text"] == "tea"

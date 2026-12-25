@@ -518,7 +518,7 @@ class ToolBox:
         except ReminderError as exc:
             raise ToolError("refused", str(exc)) from None
         where = "a direct message" if private else "this channel" if caller.channel_id else "the main Discord channel"
-        result = {"due": _local(due), "where": where}
+        result = {"due": _local(due), "where": where, "repeats": "never. If they asked for every day or week, say that it comes only once."}
         if not self.ctx.listening():
             result["note"] = "The Discord bot is not running now. The reminder waits until it is."
         return result
