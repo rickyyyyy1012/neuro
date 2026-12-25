@@ -246,6 +246,7 @@ async def test_a_message_that_timed_out_is_answered_with_the_next(world: World, 
     world.model.gate.clear()
     await world.say("one")
     assert await world.answered(1) == [ERROR_TEXT["timeout"] + KEPT]
+    monkeypatch.undo()  # a busy PC may need longer than that for the next one
     world.model.gate.set()
     await world.stop_bot()
     await world.start_bot()  # it was told, so nothing more
