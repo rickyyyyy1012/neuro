@@ -211,6 +211,78 @@ async def test_an_error_names_all_the_messages_it_is_about() -> None:
         await server.stop()
 
 
+async def test_a_turn_that_hangs_does_not_silence_her(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    class Hanging(FakeBrain):
+        async def companion_turn(self, user_text: str, **kwargs: Any) -> Any:
+            if user_text == "hang":
+                await asyncio.Event().wait()
+            return await super().companion_turn(user_text, **kwargs)
+
+    monkeypatch.setattr(service_module, "TURN_TIMEOUT_S", 0.2)
+    server, base = await _start(brain=Hanging())
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            await ws.send_json({"type": "chat", "text": "hang", "request_id": "r1"})
+            await _until(server._busy.locked)  # noqa: SLF001
+            await ws.send_json({"type": "chat", "text": "still there?", "request_id": "r2"})
+            assert await ws.receive_json(timeout=5) == {"type": "error", "error": "timeout", "request_id": "r1"}
+            assert (await ws.receive_json(timeout=5))["reply"] == "you said: still there?"
+        assert not server._busy.locked()  # noqa: SLF001
+    finally:
+        await server.stop()
+    assert "a turn failed (timeout)" in capsys.readouterr().err
+
+
+async def test_a_failed_turn_is_in_the_log_without_what_was_said(capsys: pytest.CaptureFixture[str]) -> None:
+    class Broken(FakeBrain):
+        async def companion_turn(self, user_text: str, **kwargs: Any) -> Any:
+            raise KeyError(user_text)
+
+    server, base = await _start(brain=Broken())
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
+            await ws.send_json({"type": "chat", "text": "a secret"})
+            assert (await ws.receive_json(timeout=5))["error"] == "KeyError"
+    finally:
+        await server.stop()
+    logged = capsys.readouterr().err
+    assert "a turn failed (KeyError in test_companion_service.py:" in logged and "secret" not in logged
+
+
+async def test_a_client_that_leaves_in_its_turn_does_not_stop_the_next_one() -> None:
+    server, base = await _start(brain=FakeBrain(delay_s=0.2))
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as other:
+            async with s.ws_connect(f"{base}/ws", params=q) as leaving:
+                for text in ("one", "two"):
+                    await leaving.send_json({"type": "chat", "text": text, "chat_id": text})
+                await _until(lambda: len(server._waiting) == 1)  # noqa: SLF001
+            await other.send_json({"type": "chat", "text": "three"})
+            replies = [(await other.receive_json(timeout=5))["reply"] for _ in range(3)]
+            assert replies == ["you said: one", "you said: two", "you said: three"]  # what was asked is still answered
+        await _until(lambda: not server._busy.locked())  # noqa: SLF001
+    finally:
+        await server.stop()
+
+
+async def test_a_client_that_does_not_read_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its connection is open but full. Without a limit the turn would wait for it, and everybody else for the turn."""
+    monkeypatch.setattr(service_module, "SEND_TIMEOUT_S", 0.2)
+    server, base = await _start()
+    q = {"token": server.token}
+    try:
+        async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params=q) as stuck, \
+                s.ws_connect(f"{base}/ws", params=q, max_msg_size=0) as ws:
+            for number in range(12):  # it takes a few MB until nothing more goes in
+                await ws.send_json({"type": "chat", "text": f"{number}" + "x" * 1_000_000})
+                assert (await ws.receive_json(timeout=5))["user_text"].startswith(str(number))
+            await _until(lambda: len(server._sockets) == 1)  # noqa: SLF001
+            assert stuck is not None and not server._busy.locked()  # noqa: SLF001
+    finally:
+        await server.stop()
+
+
 async def test_bad_messages_are_answered_with_an_error() -> None:
     server, base = await _start()
     try:
