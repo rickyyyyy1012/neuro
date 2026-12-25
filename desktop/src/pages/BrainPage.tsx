@@ -35,13 +35,16 @@ export default function BrainPage() {
   useEffect(() => {
     const element = room.current;
     if (!element || !api) return;
-    const watcher = new ResizeObserver(() => { // it also calls once at the start
+    const place = () => {
       const { x, y, width, height } = element.getBoundingClientRect();
-      void setBrain({ x, y, width, height }, setProblem);
-    });
+      void setBrain(document.hidden ? null : { x, y, width, height }, setProblem); // or it goes on drawing in a minimised window
+    };
+    const watcher = new ResizeObserver(place); // it also calls once at the start
     watcher.observe(element);
+    document.addEventListener("visibilitychange", place);
     return () => {
       watcher.disconnect();
+      document.removeEventListener("visibilitychange", place);
       void setBrain(null, () => {});
     };
   }, [api]);

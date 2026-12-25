@@ -106,7 +106,7 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                hide_window(window.app_handle());
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 let app = window.app_handle().clone();
@@ -141,7 +141,7 @@ fn set_up(app: &mut App, worker: Worker) -> tauri::Result<()> {
         })
         .build()?;
     let (changed, changes) = mpsc::channel();
-    tray::create(app.handle(), changes)?;
+    tray::create(app.handle(), changed.clone(), changes)?;
     let app = app.handle().clone();
     worker.spawn(move || {
         let _ = app.emit_to(MAIN, "service-changed", ());
@@ -150,10 +150,21 @@ fn set_up(app: &mut App, worker: Worker) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Nobody sees the window until it is opened from the tray again, often for days. A webview does not notice that by itself:
+/// without `hide` our page would go on asking for the status, and the brain page drawing. The brain page goes altogether,
+/// for its memory.
+fn hide_window(app: &AppHandle) {
+    let _ = app.get_window(MAIN).map(|window| window.hide());
+    let _ = app.get_webview(MAIN).map(|webview| webview.hide());
+    let app = app.clone();
+    thread::spawn(move || brain::close(&app));
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_window(MAIN)
         && !app.state::<Supervisor>().is_quitting()
     {
+        let _ = app.get_webview(MAIN).map(|webview| webview.show());
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
