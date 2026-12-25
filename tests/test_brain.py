@@ -499,6 +499,15 @@ async def test_trouble_with_memory_or_files_does_not_cost_the_reply(
     assert all(words in warned for words in ("search the memory", "store a fact", "save the mood", "save to chat history"))
 
 
+@pytest.mark.parametrize(("text", "limit", "cut"), [
+    ("One is short. Two is longer. Three never ends", 30, "One is short. Two is longer."), ("He said \"no.\" Then he left at once", 20, 'He said "no."'),
+    ("One is short. Two is longer.", 28, "One is short. Two is longer."), ("Ok. It costs 3.50 euros in the shop", 20, "Ok. It costs 3.50…"),
+])
+def test_a_long_reply_ends_with_a_whole_sentence(text: str, limit: int, cut: str) -> None:
+    result = parse_and_validate({"reply": text}, limit).reply
+    assert result == cut and len(result) <= limit
+
+
 async def test_failed_validation_writes_nothing(tmp_path: Path) -> None:
     brain = _brain(tmp_path, _FakeModel({**GOOD, "reply": ""}))
     with pytest.raises(BrainValidationError):

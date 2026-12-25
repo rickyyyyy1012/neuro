@@ -39,6 +39,7 @@ IMAGE_MARK = "[image]"  # before a past message that came with a picture, and wh
 MAX_UNANSWERED = 5
 MOOD_DELTA_LIMIT = 0.2
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
+_SENTENCE_END = re.compile(r"[.!?…][\"'”’)]*(?=\s)")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)
 EMPTY_REPLY_FALLBACK = "..."  # stands in for a reply that was only a stripped cue
 MAX_REACT_CHARS = 8  # one emoji; joined sequences such as families need several code points
@@ -129,7 +130,7 @@ def build_schema() -> Any:
     return types.Schema(
         type=T.OBJECT,
         properties={
-            "reply": types.Schema(type=T.STRING, description="What you say aloud. Short."),
+            "reply": types.Schema(type=T.STRING, description="What you say aloud."),
             "mood_delta": types.Schema(
                 type=T.OBJECT,
                 properties={
@@ -316,8 +317,12 @@ def _clamp_delta(value: Any) -> float:
 
 
 def _truncate(text: str, limit: int) -> str:
+    """At most ``limit`` characters: up to the last whole sentence, unless that would lose more than half."""
     if len(text) <= limit:
         return text
+    ends = [match.end() for match in _SENTENCE_END.finditer(text[:limit + 1])]
+    if ends and ends[-1] >= limit // 2:
+        return text[:ends[-1]]
     cut = text[: max(1, limit - 1)]
     space = cut.rfind(" ")
     if space >= limit // 2:
