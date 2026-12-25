@@ -16,6 +16,15 @@ export class ApiError extends Error {
   }
 }
 
+/** Why something could not be read, for the user. `known`: what the service's codes mean there. */
+export function readProblem(error: unknown, known: Record<string, string> = {}): string {
+  if (!(error instanceof ApiError) || error.code === "unreachable") return "Neuro's service does not answer.";
+  if (known[error.code]) return known[error.code];
+  return error.code === "http_404"
+    ? "Neuro was started before she could show this. Restart her service, on the Status page or in the tray."
+    : "Neuro's service could not read this. Its log on the Status page may say why.";
+}
+
 export function serviceUrl(info: ServiceInfo, scheme: "http" | "ws"): string {
   return browserDev ? `${scheme}://${location.host}/__service` : `${scheme}://${info.host}:${info.port}`;
 }

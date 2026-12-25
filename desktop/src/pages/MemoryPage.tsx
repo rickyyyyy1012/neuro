@@ -1,13 +1,13 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { type Api, ApiError } from "../lib/api";
+import { type Api, ApiError, readProblem } from "../lib/api";
 import {
-  ago, count, dateTime, factLabels, type FactSort, number, parseTime, searchFacts, shorten, sortFacts,
+  ago, count, dateTime, factLabels, type FactSort, number, parseTime, searchFacts, searchTalks, shorten, sortFacts,
 } from "../lib/format";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
-import type { Fact, FactAction, FactList } from "../lib/types";
+import type { Fact, FactAction, FactList, Talk } from "../lib/types";
 import MemoryTalks from "./MemoryTalks";
 import "./memory.css";
 
@@ -21,6 +21,8 @@ const PROBLEMS: Record<string, string> = {
   database_too_old: "The memory's database is too old for this.",
   unreachable: "No answer from Neuro. It may not have been done.",
 };
+
+let lastSort: FactSort = "newest"; // the page is gone while another one is shown
 
 const memories = (value: number) => count(value, "memory", "memories");
 
@@ -36,7 +38,8 @@ export default function MemoryPage() {
   const [held, setHeld] = useState<ReadonlyMap<string, number>>(new Map()); // importance before a change, to sort by
   const [query, setQuery] = useState("");
   const [speaker, setSpeaker] = useState("all");
-  const [sort, setSort] = useState<FactSort>("newest");
+  const [sort, setSort] = useState<FactSort>(lastSort);
+  const [notes, setNotes] = useState<Talk[]>([]); // on conversations, to say that a search finds something there too
   const searched = useDeferredValue(query);
   const rows = useRef<HTMLUListElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -52,14 +55,19 @@ export default function MemoryPage() {
       setFailed("");
     } catch (error) {
       if (request !== requests.current) return;
-      const unreadable = error instanceof ApiError && error.code === "database_unreadable";
-      setFailed(unreadable ? "The memory's database is locked or damaged." : "Neuro's service does not answer.");
+      setFailed(readProblem(error, { database_unreadable: "The memory's database is locked or damaged." }));
     }
   }, [forgotten]);
 
   useEffect(() => {
-    if (api) void load(api);
-    return () => void requests.current++;
+    if (!api) return;
+    void load(api);
+    const onFocus = () => void load(api); // she has learned something in Discord meanwhile
+    window.addEventListener("focus", onFocus);
+    return () => {
+      requests.current++;
+      window.removeEventListener("focus", onFocus);
+    };
   }, [api, load]);
   useEffect(() => {
     if (api && connected && failed) void load(api);
@@ -128,6 +136,21 @@ export default function MemoryPage() {
     return sortFacts(searchFacts(wanted, searched), sort, held);
   }, [remembered, undoable, chosen, searched, sort, held]);
 
+  const searching = !!searched.trim();
+  useEffect(() => {
+    if (!api || !searching || talks) return;
+    let current = true;
+    api.talks().then(({ episodes }) => current && setNotes(episodes), () => current && setNotes([])); // the list itself says why
+    return () => {
+      current = false;
+    };
+  }, [api, searching, talks]);
+  const talkHits = useMemo(() => (searching ? searchTalks(notes, searched).length : 0), [notes, searching, searched]);
+  /** The other list, if the search finds something there. */
+  const also = (found: string, open: () => void) => (
+    <> · <button className="also" onClick={() => { open(); search.current?.focus(); }}>Also in {found}</button></>
+  );
+
   const total = remembered.length;
   const hits = shown.filter((fact) => !undoable.has(fact.node_id)).length;
   const now = Date.now();
@@ -142,29 +165,49 @@ export default function MemoryPage() {
       </div>
     </header>
   );
-  if (talks) return <div className="page memory">{header}<MemoryTalks /></div>;
+  const clear = () => {
+    setQuery("");
+    setSpeaker("all");
+    search.current?.focus();
+  };
+  const tools = (
+    <div className="tools">
+      <input ref={search} className="input" type="search" aria-label={talks ? "Search conversations" : "Search memories"}
+        placeholder={talks ? "Search her notes" : "Search text and topics"}
+        value={query} onChange={(event) => setQuery(event.target.value)} />
+      {!talks && speakers.some(({ id }) => id !== OWNER) && (
+        <select className="input" aria-label="Whose memories" value={chosen} onChange={(event) => setSpeaker(event.target.value)}>
+          <option value="all">Everybody</option>
+          {speakers.map(({ id, name, facts }) => <option key={id} value={id}>{name} ({number(facts)})</option>)}
+        </select>
+      )}
+      {!talks && (
+        <select className="input" aria-label="Sort by" value={sort}
+          onChange={(event) => { setSort(lastSort = event.target.value as FactSort); setHeld(new Map()); }}>
+          {Object.entries(SORTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      )}
+    </div>
+  );
+  if (talks) { // the search field is the same one, and keeps the focus
+    return (
+      <div className="page memory">
+        {header}
+        {tools}
+        <MemoryTalks query={searched} onClear={clear}
+          also={searching && !forgotten && hits > 0 && also(memories(hits), () => show(false))} />
+      </div>
+    );
+  }
   return (
     <div className="page memory">
       {header}
-
-      <div className="tools">
-        <input ref={search} className="input" type="search" aria-label="Search memories" placeholder="Search text and topics"
-          value={query} onChange={(event) => setQuery(event.target.value)} />
-        {speakers.some(({ id }) => id !== OWNER) && (
-          <select className="input" aria-label="Whose memories" value={chosen} onChange={(event) => setSpeaker(event.target.value)}>
-            <option value="all">Everybody</option>
-            {speakers.map(({ id, name, facts }) => <option key={id} value={id}>{name} ({number(facts)})</option>)}
-          </select>
-        )}
-        <select className="input" aria-label="Sort by" value={sort}
-          onChange={(event) => { setSort(event.target.value as FactSort); setHeld(new Map()); }}>
-          {Object.entries(SORTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </div>
+      {tools}
 
       {list && (
         <p className="count" role="status">
-          {searched.trim() || chosen !== "all" ? `${number(hits)} of ${memories(total)}` : memories(total)}
+          {searching || chosen !== "all" ? `${number(hits)} of ${memories(total)}` : memories(total)}
+          {talkHits > 0 && also(count(talkHits, "conversation"), () => setTalks(true))}
           {!list.actions_enabled && " · Changes are off: “Remember things” or “Allow changes” is switched off in Settings."}
         </p>
       )}
@@ -187,7 +230,7 @@ export default function MemoryPage() {
           </ul>
         ) : (
           <div className="empty"><Nothing {...{ info, api, list, failed, forgotten, query, chosen }}
-            onRetry={() => api && void load(api)} onClear={() => { setQuery(""); setSpeaker("all"); search.current?.focus(); }} /></div>
+            onRetry={() => api && void load(api)} onClear={clear} /></div>
         )}
       </div>
     </div>

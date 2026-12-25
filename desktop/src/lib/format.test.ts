@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   ago, count, droppedLines, duration, factLabels, modelRows, number, parseTime, percent, quotaNote, searchFacts, searchTalks, share, shorten,
-  sortFacts,
+  sortFacts, withForgotten,
 } from "./format";
-import type { Fact } from "./types";
+import type { Fact, Talk } from "./types";
 
 const NOW = Date.parse("2026-12-23T12:00:00Z");
 const MINUTE = 60_000;
@@ -107,6 +107,14 @@ describe("facts", () => {
       { id: `${n}`, start: "2026-12-20T12:00:00Z", end: null, exchanges: 5, points }));
     expect(searchTalks(talks, "moving CAT").map(({ id }) => id)).toEqual(["0"]);
     expect(searchTalks(talks, "moving")).toHaveLength(2);
+  });
+  it("keeps what was just forgotten in the list that is read again", () => {
+    const talk = (id: string, day: number): Talk => ({ id, start: `2026-12-${day}T12:00:00Z`, end: null, exchanges: 5, points: [id] });
+    const old = [talk("c", 22), talk("b", 21), talk("a", 20)];
+    const names = (talks: Talk[]) => talks.map(({ id }) => id).join("");
+    expect(names(withForgotten([talk("d", 23), old[0], old[2]], old, new Set(["b"])))).toBe("dcba");
+    expect(names(withForgotten(old, old, new Set(["b"])))).toBe("cba"); // restored somewhere else
+    expect(names(withForgotten([old[0]], old, new Set()))).toBe("c");
   });
   it("sorts, equal ones by age", () => {
     expect(ids(sortFacts(facts, "newest"))).toEqual([2, 3, 1]);
