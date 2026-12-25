@@ -140,6 +140,20 @@ async def test_two_models_that_both_want_a_tool_run_it_once(tmp_path: Path, monk
     assert client.requests[2].contents[1]["parts"][0]["thought_signature"] == b"other"  # of the answer that was used
 
 
+async def test_all_rounds_together_have_a_time_limit(tmp_path: Path, monkeypatch: Any) -> None:
+    """The service gives up on a turn after a while: then the provider must be done already."""
+    monkeypatch.setattr("providers.gemini.TURN_TIMEOUT_S", 0.3)
+
+    class Slow(Client):
+        def generate_content(self, **request: Any) -> Any:
+            time.sleep(0.2)
+            return super().generate_content(**request)
+
+    with pytest.raises(GeminiError, match="in time"):
+        await _run(tmp_path, client := Slow(*[calls("roll")] * 4), max_rounds=3)
+    assert len(client.requests) <= 2
+
+
 async def test_tool_results_count_for_the_prompt_budget(tmp_path: Path) -> None:
     with pytest.raises(PromptBudgetExceeded):
         await _run(tmp_path, Client(calls("roll")), budget=200, result={"text": "x" * 2000})
