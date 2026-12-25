@@ -149,7 +149,6 @@ class FakeService:
         self.sent: list[dict[str, Any]] = []
         self.responses = responses or {}
         self.up = True
-        self.restarted = False
 
     async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None,
                         reply_to: Any = None, speaker: Any = None, source: str = "discord",

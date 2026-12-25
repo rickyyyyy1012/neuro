@@ -55,7 +55,6 @@ class ServiceClient:
         self._http: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._info: ServiceInfo | None = None
-        self.restarted = False  # whether the last ``connect`` found another service than the one before
 
     @property
     def connected(self) -> bool:
@@ -74,7 +73,6 @@ class ServiceClient:
             )
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             raise ServiceUnavailable(type(exc).__name__) from None
-        self.restarted = self._info is not None and self._info.token != info.token
         self._info = info
 
     async def run(

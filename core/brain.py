@@ -32,7 +32,7 @@ from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, pause_note, roleplay_block, with_tools, without_notes
 from core.personality import DEFAULT, selected
-from providers.gemini import attach_image
+from providers.gemini import GeminiBlockedError, PromptBudgetExceeded, attach_image
 
 HISTORY_TURNS = 30  # last N chat messages sent as context
 PAUSE_S = 3600.0  # after a silence this long the prompt says that the chat paused there
@@ -610,6 +610,9 @@ class CompanionBrain:
                 )
             result = parse_and_validate(raw if in_roleplay else without_notes(raw), max_reply_chars, source=source)
             self.can_start_over = False
+        except (GeminiBlockedError, PromptBudgetExceeded):  # with this in it the next prompt would fail too, and so on
+            self._unanswered.pop(chat_id, None)
+            raise
         except Exception:  # not a cancelled one: it starts over with more in it, or the client keeps what it asked
             if user_text_to_save is not None and keep_if_failed:
                 said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None}

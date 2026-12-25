@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import logging
@@ -58,13 +58,14 @@ ERROR_TEXT = {
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
 UNHEARD = ("busy", "timeout")  # errors before or without the brain, which keeps what it could not answer by itself
+HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded")  # the brain does not keep these: the next message would fail too
 NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
 KEPT = " I kept what you wrote: I'll read it together with your next message."
 
 
 @dataclass(slots=True)
 class Turn:
-    """What was asked, kept until it is answered: a service that was restarted gets it again."""
+    """What was asked, kept until it is answered: after a lost connection the service gets it again."""
 
     text: str
     channel: Any
@@ -139,6 +140,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             self._track(request_id, message)
         if await self._ask(request_id, turn):
             return True
+        self._forget([request_id])
         self._keep_unread([turn])
         return False
 
@@ -147,8 +149,6 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         sent = await self.service.send_chat(
             turn.text, request_id=request_id, speaker=turn.speaker, channel_id=turn.channel.id, **turn.extra
         )
-        if sent is None:
-            self._forget([request_id])
         return sent is not None
 
     def _forget(self, request_ids: Iterable[str]) -> list[Turn]:
@@ -194,6 +194,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 except asyncio.TimeoutError:
                     log.warning("typing timed out for request_id=%s", request_id)
                     late = True
+                    self._turns.pop(request_id, None)  # the user is told to try again, so nobody asks this once more
         except (discord.DiscordException, *NETWORK_ERRORS) as exc:  # Forbidden: no Send Messages here
             log.debug("could not show typing (%s)", type(exc).__name__)
         finally:
@@ -232,16 +233,14 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             await send(channel, SERVICE_DOWN + (KEPT if kept else ""))
 
     async def service_back(self) -> None:
-        """Connected again. A new service knows nothing of what the old one was asked, so it is asked once more."""
+        """Connected again. The service drops what it was asked when the connection ends, so it is asked once more."""
         self.stop_waiting()
         await self.report_voice()
-        if not self.service.restarted:
-            return  # it is still at it
         await self._give_up([request_id for request_id, turn in self._turns.items() if turn.again])
         for request_id, turn in list(self._turns.items()):
             turn.again = True  # not a third time: it may be what the service cannot stand
             self._pending[request_id] = turn.channel
-            await self._ask(request_id, turn)
+            await self._ask(request_id, turn)  # if it is gone again already, ``service_lost`` comes next
 
     def stop_waiting(self) -> None:
         if self._lost_task is not None:
@@ -291,12 +290,19 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                                      reply_to=reply_to):
             await send(message.channel, SERVICE_DOWN + KEPT)
 
-    async def on_missed(self, messages: list[Any], now: datetime | None = None) -> None:
-        """What someone wrote in a channel while the bot was away, oldest first: one turn, unless it was answered after all."""
+    async def on_missed(
+        self, messages: list[Any], feature_takes: Callable[[Any], Awaitable[bool]] | None = None, now: datetime | None = None
+    ) -> None:
+        """What someone wrote in a channel while the bot was away, oldest first: one turn, unless it was answered after all.
+
+        A single message is offered to ``feature_takes`` first.
+        """
         messages = [message for message in messages if not message.is_system()]
         if not messages or await self._was_answered(messages):
             return
         *earlier, last = messages
+        if not earlier and feature_takes is not None and await feature_takes(last):
+            return
         now, first_at = now or datetime.now(timezone.utc), messages[0].created_at
         before = [f"[written {_ago(first_at, now)} ago, while you were offline]"] if now - first_at > LATE_AFTER else []
         for message in earlier:
@@ -461,7 +467,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             text = ERROR_TEXT.get(code, f"That didn't work ({code}).")
             if code in UNHEARD:
                 self._keep_unread(asked)
-            await send(channel, text + (KEPT if any(turn.typed for turn in asked) else ""))
+            kept = code not in HOPELESS and any(turn.typed for turn in asked)
+            await send(channel, text + (KEPT if kept else ""))
 
     # ----------------------------------------------------------------- voice
 
