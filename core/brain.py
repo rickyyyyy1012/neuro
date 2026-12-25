@@ -28,6 +28,7 @@ from core.features.episodes import episodes_block
 from core.features.persona_notes import notes_block
 from core.history import ChatHistory, parse_ts
 from core.learned import Learned, read_correction
+from core.liked import DISLIKES, LIKES, find_exchange, read_reaction
 from core.memory import OWNER
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, pause_note, roleplay_block, with_tools, without_notes
@@ -537,11 +538,11 @@ class CompanionBrain:
 
     def _save_message(
         self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None,
-        image: bool = False,
+        image: bool = False, web: bool = False,
     ) -> None:
         """Append to history; a missing, corrupt or locked chat file must not cost the user the reply."""
         try:
-            self.history.append(chat_id, role, content, character, personality, image)
+            self.history.append(chat_id, role, content, character, personality, image, web)
         except (OSError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
 
@@ -643,7 +644,7 @@ class CompanionBrain:
             self._save_message(chat_id, "user", user_text_to_save, image=image is not None)
         self._save_message(
             chat_id, "assistant", result.reply, character.name if character else None,
-            personality if personality != DEFAULT else None,
+            personality if personality != DEFAULT else None, web=from_web,
         )
         if in_roleplay:  # what happens in a scene is not true of the user, nor of Neuro's day
             result.new_memory = None
@@ -706,7 +707,8 @@ class CompanionBrain:
     async def note_reaction(self, text: str, chat_id: str | None = None, speaker: dict[str, Any] | None = None) -> None:
         """An emoji on one of her messages, as a line of text. It is feedback, not a question: no model call, no reply.
 
-        The next prompt shows it, because it is in the chat, and the nightly reflection learns from it.
+        The next prompt shows it, because it is in the chat, and the nightly reflection learns from it. A reply that the owner liked
+        is kept, see ``core.liked``.
         """
         text = _strip_cues(text)  # it quotes one of our own past replies
         if not text:
@@ -721,6 +723,11 @@ class CompanionBrain:
             return
         try:
             learned.log_for_reflection(text, "", self._clock().isoformat())
+            emoji, message = read_reaction(text)
+            if emoji in LIKES or emoji in DISLIKES:
+                said = [{**entry, "content": _strip_cues(entry["content"])} for entry in self._load_messages(chat_id)]
+                if exchange := find_exchange(said, message):
+                    learned.like(exchange, good=emoji in LIKES)
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 

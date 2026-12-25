@@ -39,7 +39,7 @@ DATABASES = ("vectors.db", "doc_vectors.db")
 MEMORY_FILES = (
     "summary.md", "mood.json", "idle_state.json", "recent.jsonl", "mood_history.jsonl", "reminders.json",
     "notes_to_self.md", "persona_notes.md", "personality.json", "personalities.toml", "curiosity.json", "consolidation.json",
-    "reflection.json", "episodes.jsonl", "episodes_waiting.jsonl",
+    "reflection.json", "episodes.jsonl", "episodes_waiting.jsonl", "liked.json",
     "brief_state.json",
 )
 MEMORY_DIRS = ("diary", "relationships", "summaries", "reflections")  # of .md files

@@ -6,6 +6,7 @@
     summaries/<speaker_id>.jsonl     their messages since then, the owner's too, waiting to be summarised
     curiosity.json                   {speaker_id: [questions Neuro would like to ask]}
     reflections/                     the owner only, see core/features/reflection.py
+    liked.json                       exchanges in which the owner liked her reply, see core/liked.py
     episodes.jsonl                   the owner only: one line per conversation, see core/features/episodes.py
     episodes_waiting.jsonl           the exchanges that no line of it covers yet
 
@@ -33,6 +34,7 @@ QUESTION_MAX_CHARS = 200
 MAX_LESSONS = 12
 LESSON_MAX_CHARS = 160
 LESSON_STARTS = ("Do ", "Don't ", "Don\u2019t ")
+MAX_LIKED = 20
 IMPRESSION = "Impression: "  # how a fact begins that Neuro concluded by herself
 TURN_MAX_CHARS = 1000  # of one message that waits to be summarised
 _SPEAKER_RE = re.compile(r"owner|[0-9]{1,20}")
@@ -241,6 +243,28 @@ class Learned:
         path = self.dir / "reflections" / f"{day}.md"
         before = path.read_text(encoding="utf-8") if path.exists() else f"# {day}\n\n"
         _write(path, before + text.strip() + "\n")
+
+    # -------------------------------------------------------------- liked
+
+    def liked(self) -> list[dict[str, str]]:
+        """``[{"ts", "personality", "user", "neuro"}]``, the newest first. What is damaged is left out."""
+        try:
+            raw: Any = json.loads((self.dir / "liked.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        keys = ("ts", "personality", "user", "neuro")
+        return [
+            {key: item[key] for key in keys} for item in (raw if isinstance(raw, list) else [])
+            if isinstance(item, dict) and all(isinstance(item.get(key), str) for key in keys)
+        ]
+
+    def like(self, exchange: dict[str, str], *, good: bool) -> None:
+        """Keep this exchange as the newest of at most ``MAX_LIKED``, or with ``good`` False keep it no longer."""
+        before = self.liked()
+        others = [item for item in before if item["ts"] != exchange["ts"]]
+        if good or len(others) < len(before):
+            kept = [exchange, *others][:MAX_LIKED] if good else others
+            _write(self.dir / "liked.json", json.dumps(kept, ensure_ascii=False, indent=1))
 
     # ----------------------------------------------------------- episodes
 
