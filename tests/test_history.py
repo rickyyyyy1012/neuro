@@ -134,3 +134,61 @@ def test_legacy_recent_buffer_migrates_once(tmp_path: Path, clock: FakeClock) ->
     assert history.get_chat(chat_id).title == "Legacy"
     assert [m["content"] for m in history.load_messages(chat_id)] == ["old q", "old a"]
     assert migrate_legacy_recent(history, recent) is None  # only when history is empty
+
+
+def _file(history: ChatHistory, chat_id: str) -> Path:
+    return history.base_dir / f"{chat_id}.jsonl"
+
+
+def test_a_message_after_a_line_that_a_crash_cut_off_is_not_lost(tmp_path: Path, clock: FakeClock) -> None:
+    history = ChatHistory(tmp_path, clock=clock)
+    chat = history.create_chat("Friends")
+    history.append(chat, "user", "one")
+    whole = _file(history, chat).read_bytes()
+    history.append(chat, "assistant", "cut off \U0001f600")
+    for cut in (whole + b'{"ts": "2026', _file(history, chat).read_bytes()[:-5]):  # the second one in the middle of the emoji
+        _file(history, chat).write_bytes(cut)
+        for reader in (history, ChatHistory(tmp_path, clock=clock)):
+            assert [m["content"] for m in reader.load_messages(chat)] == ["one"]
+            assert reader.find_titled("Friends") == chat
+        history.append(chat, "user", "two")
+        for reader in (history, ChatHistory(tmp_path, clock=clock)):
+            assert [m["content"] for m in reader.load_messages(chat)] == ["one", "two"]
+            assert reader.get_chat(chat).message_count == 2
+
+
+def test_half_an_emoji_does_not_cost_the_message(tmp_path: Path, clock: FakeClock) -> None:
+    history = ChatHistory(tmp_path, clock=clock)
+    chat = history.create_chat("Friends")
+    history.append(chat, "assistant", "bye \ud83d")
+    assert [m["content"] for m in ChatHistory(tmp_path).load_messages(chat)] == ["bye ?"]
+
+
+def test_a_chat_is_read_once_until_someone_else_changes_it(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[str] = []
+    read_bytes = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path.stem) or read_bytes(path))
+    history = ChatHistory(tmp_path, clock=clock)
+    chat = history.create_chat("Friends")
+    history.append(chat, "user", "one")
+    for text in ("two", "three"):  # like a turn
+        assert history.find_titled("Friends") == chat
+        assert history.load_entries(chat)[-1]["content"] != text
+        history.append(chat, "assistant", text)
+        assert history.load_messages(chat)[-1]["content"] == text
+        assert history.get_chat(chat).message_count == len(history.load_messages(chat))
+    assert read == [chat]
+    ChatHistory(tmp_path, clock=clock).append(chat, "user", "from another program")
+    assert history.load_messages(chat)[-1]["content"] == "from another program"
+    assert history.get_chat(chat).message_count == 4
+    history.load_entries(chat)[0]["content"] = "changed by the caller"
+    assert history.load_messages(chat)[0]["content"] == "one"
+
+
+def test_a_missing_chat_cannot_be_written_to(tmp_path: Path) -> None:
+    history = ChatHistory(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        history.append("2026-12-20-1430", "user", "one")
+    assert list(tmp_path.iterdir()) == []

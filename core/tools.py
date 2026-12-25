@@ -29,22 +29,25 @@ import time
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
-from core.brain import Caller
+from core.brain import HISTORY_TURNS, Caller
 from core.features._registry import FeatureContext
 from core.features.brain_ui import ActionError, apply_action
 from core.features.consolidation import is_pinned
 from core.features.diary import read_entry, strip_cues
-from core.features.reminders import MAIN_CHANNEL, ReminderError, hand_over, parse_duration, pending_for
+from core.features.reminders import MAIN_CHANNEL, TIMES, Reminder, ReminderError, cancel, due_at, hand_over, pending_for
 from core.features.web_search import SearchError, WebSearch, clean_query
-from core.history import one_line, parse_ts
+from core.history import one_line
 from core.memory import DEFAULT_IMPORTANCE, OWNER
 from core.mood import MoodState
 from core.quota import daily_limit
 from core.telemetry import requests_today
+from core.text_search import keywords, search_chats
+from core.when import parse_due, parse_period
 
 LOG_NAME = "tool_calls.jsonl"
 TIMEOUT_S = 20.0
 RESULT_MAX_CHARS = 2000  # of JSON
+LONG_RESULT_MAX_CHARS = 5000  # of a tool that finds texts for her to answer from
 MAX_CALLS_PER_TURN = 10  # a model can ask for many at once, and every result goes into the prompt
 TURNS_KEPT = 64
 DONE_KEPT = 5  # calls of one person in one chat that the model is reminded of
@@ -61,15 +64,14 @@ FORGET_MAX_DISTANCE = 0.25
 FORGET_MARGIN = 0.15  # how much farther away the second best must be
 CANDIDATE_MAX_DISTANCE = 0.65
 WORD_MIN_CHARS = 3  # a shorter query must be the whole fact
+NOT_AGAIN = "Do not call this again in this turn: "
 
 REMINDERS_SHOWN = 15
 REMINDER_PREVIEW_CHARS = 80
 SAME_REMINDER = timedelta(minutes=15)  # the same text, due this close to one that is pending: not a new wish
-MESSAGES_SHOWN = 8
-MESSAGE_CHARS = 180
 PAGE_TITLE_CHARS = 80
 PAGE_URL_CHARS = 200
-PAGE_TEXT_CHARS = 220
+PAGE_TEXT_CHARS = 700
 MAX_DICE, MAX_SIDES = 100, 1000
 MAX_OPTIONS = 50
 OPTION_CHARS = 200
@@ -177,14 +179,20 @@ def _closest(conn: sqlite3.Connection, vector: Any, speaker_id: str, limit: int)
     return [(int(entry_id), float(distance)) for entry_id, distance in rows]
 
 
-def _named(facts: list[Fact], query: str) -> list[Fact]:
-    """The facts that ``query`` names literally: the same text, or else those that contain it as whole words."""
-    same = [fact for fact in facts if fact.text == query][:1] or [
-        fact for fact in facts if fact.text.casefold() == query.casefold()]
+def named(texts: list[str], query: str, common: str = "") -> list[int]:
+    """The positions of the texts that ``query`` names: the same text, else those that contain it, else those with all its words.
+
+    ``common``: words that say nothing here, such as the name of the user.
+    """
+    same = [i for i, text in enumerate(texts) if text == query][:1] or [
+        i for i, text in enumerate(texts) if text.casefold() == query.casefold()]
     if same or len(query) < WORD_MIN_CHARS:
         return same
-    words = re.compile(rf"(?<!\w){re.escape(query)}(?!\w)", re.IGNORECASE)
-    return [fact for fact in facts if words.search(fact.text)]
+    whole = re.compile(rf"(?<!\w){re.escape(query)}(?!\w)", re.IGNORECASE)
+    if found := [i for i, text in enumerate(texts) if whole.search(text)]:
+        return found
+    wanted = set(keywords(query)) - set(keywords(common))
+    return [i for i, text in enumerate(texts) if wanted <= set(keywords(text))] if wanted else []
 
 
 # ------------------------------------------------------------------- the tools
@@ -196,6 +204,7 @@ class Tool(NamedTuple):
     required: tuple[str, ...] = ()
     owner_only: bool = False
     changes: bool = False  # refused after a web search
+    max_chars: int = RESULT_MAX_CHARS
 
 
 def _string(description: str = "") -> dict[str, Any]:
@@ -205,24 +214,31 @@ def _string(description: str = "") -> dict[str, Any]:
 TOOLS = {
     "remember": Tool(
         "Save a lasting fact about the user you talk to.",
-        {"content": _string("One short sentence")}, ("content",), changes=True),
+        {"content": _string("One short sentence"),
+         "replaces": _string("The saved fact that is wrong or out of date now, if this corrects one")}, ("content",), changes=True),
     "list_memories": Tool(
         "Facts you saved about this user.", {"query": _string("Topic; empty for the most important")}),
     "forget_memory": Tool(
-        "Forget one saved fact about this user, when they ask for it.",
+        "Forget one saved fact about this user. Only when they ask you to forget something about them; never for your own words.",
         {"query": _string("The fact, best in its exact words")}, ("query",), changes=True),
     "set_reminder": Tool(
-        "Remind this user later on Discord.",
-        {"duration": _string("From now: a number with s, m, h or d, like 10m or 2h"), "text": _string("What to remind them of"),
+        "Remind this user once, later, on Discord.",
+        {"when": _string(TIMES), "text": _string("What to remind them of"),
          "private": {"type": "BOOLEAN", "description": "Send it as a direct message"}},
-        ("duration", "text"), changes=True),
+        ("when", "text"), changes=True),
     "list_reminders": Tool("This user's pending reminders.", {}),
+    "cancel_reminder": Tool(
+        "Cancel one pending reminder. To move one, cancel it and set a new one.",
+        {"query": _string("Words of its text, or its time")}, ("query",), changes=True),
     "web_search": Tool(
         "Search the web, only when the user asks for it or for a fact you cannot know. Never for small talk. In the same turn "
         "nothing can be saved or set afterwards.",
-        {"query": _string()}, ("query",)),
+        {"query": _string()}, ("query",), max_chars=LONG_RESULT_MAX_CHARS),
     "search_history": Tool(
-        "Find earlier messages of this chat that contain all the words.", {"query": _string()}, ("query",)),
+        "Look up what the user or you said earlier, further back than the messages you see. Give a query, a time or both.",
+        {"query": _string("Key words, with other words for the same thing"),
+         "when": _string("Only if they say when: yesterday, last week, 3 days ago, 2026-12-20, 2026-12-14 to 2026-12-20")},
+        max_chars=LONG_RESULT_MAX_CHARS),
     "roll": Tool("Roll dice.", {"dice": _string("Like 2d6, d20 or 3d6+2")}, ("dice",)),
     "flip_coin": Tool("Flip a coin.", {}),
     "random_choice": Tool(
@@ -254,13 +270,14 @@ def _checked(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _for_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """The declared arguments, shortened. A reminder's text only as its length, also if the model put it in ``duration``."""
+    """The declared arguments, shortened. The text of a reminder only as its length, also if the model put it in ``when``."""
     shown: dict[str, Any] = {}
     for key in TOOLS[name].parameters if name in TOOLS else ():
         value = args.get(key)
         if value is None:
             continue
-        if name == "set_reminder" and not isinstance(value, bool) and (key != "duration" or len(str(value)) > 8):
+        private = name in ("set_reminder", "cancel_reminder") and not isinstance(value, bool)
+        if private and not (key == "when" and parse_due(str(value), datetime.now(timezone.utc))):
             shown[key] = f"<{len(str(value))} chars>"
         elif isinstance(value, (bool, int, float)):
             shown[key] = value
@@ -272,6 +289,8 @@ def _for_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
 def _for_prompt(name: str, args: dict[str, Any]) -> str:
     """A call in words that may be repeated to the one who caused it. In a channel, so no text of a private reminder."""
     shown = {key: "(private)" if key == "text" and args.get("private") else value for key, value in args.items() if value}
+    if name == "cancel_reminder":
+        shown = {}  # it may name a private one
     return " ".join([name, *(f"{key}={one_line(str(value), DONE_ARG_CHARS)}" for key, value in shown.items())])
 
 
@@ -316,14 +335,15 @@ class ToolBox:
         result: dict[str, Any] = {"error": "cancelled"}
         try:
             async with asyncio.timeout(self._timeout_s):
-                result = fit(await self._run(name, args, caller, self._turn(turn_id)))
+                result = await self._run(name, args, caller, self._turn(turn_id))
+                result = fit(result, TOOLS[name].max_chars)
         except ToolError as exc:
             result = fit(exc.result)
         except TimeoutError:
-            result = {"error": "timeout", "message": "That took too long and was stopped."}
+            result = {"error": "timeout", "message": f"{NOT_AGAIN}it took too long and was stopped. Tell the user."}
         except Exception as exc:  # noqa: BLE001 - the model tells the user; the turn goes on
             print(f"companion service: a tool failed ({type(exc).__name__})", file=sys.stderr)
-            result = {"error": "failed", "message": "That did not work, because of a problem on my side."}
+            result = {"error": "failed", "message": f"{NOT_AGAIN}it failed because of a problem on your side. Tell the user."}
         finally:
             self._log(name, args, turn_id, "error" not in result, (time.perf_counter() - start) * 1000.0)
         return result
@@ -365,7 +385,7 @@ class ToolBox:
             raise ToolError("too_many_calls", "No more tools in this turn. Answer with what you have.")
         tool = TOOLS.get(name)
         if tool is None:
-            raise ToolError("unknown_tool", "There is no such tool.")
+            raise ToolError("unknown_tool", "There is no such tool. Answer without it.")
         if tool.owner_only and not caller.is_owner:
             raise ToolError("owner_only", "Only the owner may use this.")
         checked = _checked(tool, args)
@@ -411,15 +431,28 @@ class ToolBox:
         found = _closest(self._database(), vector, speaker_id, limit)
         return [(known[entry_id], distance) for entry_id, distance in found if entry_id in known]
 
-    async def _remember(self, caller: Caller, _turn: _Turn, content: str) -> dict[str, Any]:
-        self._database()
+    async def _remember(self, caller: Caller, _turn: _Turn, content: str, replaces: str = "") -> dict[str, Any]:
+        conn = self._database()
         fact = " ".join(content.split())
         if len(fact) > FACT_MAX_CHARS:
             raise ToolError("too_long", f"Nothing was saved: {FACT_MAX_CHARS} characters at most. Say it shorter.")
-        if self.ctx.memory.has_fact(fact, speaker_id=caller.speaker_id):
-            return {"already_known": fact}
-        self.ctx.memory.add_fact(fact, speaker_id=caller.speaker_id)
-        return {"saved": fact, "note": "Leave new_memory null for this."}
+        facts = _facts(conn, caller.speaker_id)
+        known = next((other.id for other in facts if other.text == fact), None)
+        old, unsure = None, []
+        if replaces.strip():
+            old, unsure = await self._meant([other for other in facts if other.text != fact], replaces, caller.speaker_id)
+            if old is not None and old.pinned:
+                old, unsure = None, [old]
+        new = known if known is not None else self.ctx.memory.add_fact(fact, speaker_id=caller.speaker_id)
+        result: dict[str, Any] = {"already_known": fact} if known is not None else {
+            "saved": fact, "note": "Leave new_memory null for this."}
+        if old is not None:
+            with conn:
+                conn.execute("UPDATE memory_entries SET superseded_by = ? WHERE id = ?", (str(new), old.id))
+            result["replaced"] = old.text
+        elif unsure:
+            result["also_still_saved"] = [one_line(other.text, FACT_MAX_CHARS) for other in unsure]
+        return result
 
     async def _list_memories(self, caller: Caller, _turn: _Turn, query: str = "") -> dict[str, Any]:
         facts = _facts(self._database(), caller.speaker_id)
@@ -429,54 +462,51 @@ class ToolBox:
         shown = [one_line(fact.text, FACT_MAX_CHARS) for fact in facts[:FACTS_SHOWN]]
         return {"facts": shown, "total_saved": total}
 
-    async def _forget_memory(self, caller: Caller, _turn: _Turn, query: str) -> dict[str, Any]:
-        facts = _facts(self._database(), caller.speaker_id)
+    async def _meant(self, facts: list[Fact], query: str, speaker_id: str) -> tuple[Fact | None, list[Fact]]:
+        """The fact that ``query`` means, or else None and the ones that it may mean."""
         query = " ".join(query.split())
-        matches = _named(facts, query)
+        matches = [facts[i] for i in named([fact.text for fact in facts], query, self.ctx.config.discord.owner_name)]
         if not matches:
-            ranked = await self._ranked(facts, query, caller.speaker_id, CANDIDATES_SHOWN)
+            ranked = await self._ranked(facts, query, speaker_id, CANDIDATES_SHOWN)
             matches = [fact for fact, distance in ranked if distance <= CANDIDATE_MAX_DISTANCE]
-            if not matches:
-                raise ToolError("not_found", "Nothing was forgotten: there is no such fact about this user.")
-            clear = len(ranked) == 1 or ranked[1][1] - ranked[0][1] >= FORGET_MARGIN
-            if ranked[0][1] <= FORGET_MAX_DISTANCE and clear:
-                matches = matches[:1]
-            else:
-                raise self._unclear(matches)
-        if len(matches) > 1:
-            raise self._unclear(matches)
-        fact, = matches
+            if matches and ranked[0][1] <= FORGET_MAX_DISTANCE:
+                if len(ranked) == 1 or ranked[1][1] - ranked[0][1] >= FORGET_MARGIN:
+                    return matches[0], []
+            return None, matches
+        return (matches[0], []) if len(matches) == 1 else (None, matches[:CANDIDATES_SHOWN])
+
+    async def _forget_memory(self, caller: Caller, _turn: _Turn, query: str) -> dict[str, Any]:
+        fact, unsure = await self._meant(_facts(self._database(), caller.speaker_id), query, caller.speaker_id)
+        if unsure:
+            raise ToolError(
+                "unclear", "Nothing was forgotten yet. Call again with the exact text of each one that they clearly mean. If you cannot "
+                "tell, ask them.", candidates=[one_line(other.text, FACT_MAX_CHARS) for other in unsure])
+        if fact is None:
+            raise ToolError("not_found", f"{NOT_AGAIN}no such fact is saved about this user, so there is nothing to forget.")
         if fact.pinned:
-            raise ToolError("pinned", "This fact is pinned. It can only be forgotten on the brain page.", fact=fact.text)
+            raise ToolError("pinned", "This fact is pinned. It can only be forgotten on the brain page. Tell the user.", fact=fact.text)
         try:
             apply_action(self._database(), "forget", fact.id)
         except ActionError:
             raise ToolError("not_found", "Nothing was forgotten: that fact is gone already.") from None
         return {"forgotten": fact.text}
 
-    @staticmethod
-    def _unclear(matches: list[Fact]) -> ToolError:
-        return ToolError(
-            "unclear", "Nothing was forgotten. Ask the user which one, or call again with the exact text of the one they mean.",
-            candidates=[one_line(fact.text, FACT_MAX_CHARS) for fact in matches[:CANDIDATES_SHOWN]],
-        )
-
     # ----------------------------------------------------------- reminders
 
     def _discord_user(self, caller: Caller) -> int:
         user_id = caller.user_id or (self.ctx.config.discord.owner_user_id if caller.is_owner else 0)
         if not user_id:
-            raise ToolError("no_discord_user", "Reminders come on Discord, and this user is not known there: owner_user_id is not set.")
+            raise ToolError("no_discord_user", "Reminders come on Discord, and this user is not known there: owner_user_id is not set. Tell the user.")
         return user_id
 
     async def _set_reminder(
-        self, caller: Caller, _turn: _Turn, duration: str, text: str, private: bool = False
+        self, caller: Caller, _turn: _Turn, when: str, text: str, private: bool = False
     ) -> dict[str, Any]:
         user_id, limits = self._discord_user(caller), self.ctx.config.reminders
         if private and not limits.dm_option:
             raise ToolError("private_off", "No reminder was set: private ones are switched off.")
         try:
-            due = self.ctx.clock().astimezone(timezone.utc) + parse_duration(duration)
+            due = due_at(when, self.ctx.clock())
             for pending in pending_for(self._memory_dir, user_id):
                 # The chat history does not show tool calls, so in a later turn the model may do an old request again.
                 if _same_text(pending.text, text) and abs(pending.due - due) <= SAME_REMINDER:
@@ -488,7 +518,7 @@ class ToolBox:
         except ReminderError as exc:
             raise ToolError("refused", str(exc)) from None
         where = "a direct message" if private else "this channel" if caller.channel_id else "the main Discord channel"
-        result = {"due": _local(due), "where": where}
+        result = {"due": _local(due), "where": where, "repeats": "never. If they asked for every day or week, say that it comes only once."}
         if not self.ctx.listening():
             result["note"] = "The Discord bot is not running now. The reminder waits until it is."
         return result
@@ -501,6 +531,25 @@ class ToolBox:
             for r in found[:REMINDERS_SHOWN]
         ]
         return {"reminders": shown, "total": len(found)}
+
+    async def _cancel_reminder(self, caller: Caller, _turn: _Turn, query: str) -> dict[str, Any]:
+        def shown(reminder: Reminder) -> dict[str, str]:
+            return {"due": _local(reminder.due), "text": "(private)" if reminder.private else one_line(reminder.text, REMINDER_PREVIEW_CHARS)}
+
+        pending = pending_for(self._memory_dir, self._discord_user(caller))
+        if not pending:
+            raise ToolError("not_found", "This user has no pending reminders.")
+        query = " ".join(query.split())
+        due = parse_due(query, self.ctx.clock())
+        matches = [r for r in pending if due and abs(r.due - due) < timedelta(minutes=1)] or [
+            pending[i] for i in named([f"{r.text} {_local(r.due)}" for r in pending], query, "reminder")]
+        if len(matches) != 1:
+            raise ToolError(
+                "unclear" if matches else "not_found", "Nothing was cancelled yet. Call again with the exact text or time of each "
+                "one that they clearly mean. If you cannot tell, ask them.",
+                reminders=[shown(r) for r in (matches or pending)[:CANDIDATES_SHOWN]])
+        cancel(self._memory_dir, matches[0])
+        return {"cancelled": shown(matches[0])}
 
     # -------------------------------------------------------------- search
 
@@ -525,27 +574,19 @@ class ToolBox:
         ]
         return {"notice": UNTRUSTED, "results": results}
 
-    async def _search_history(self, caller: Caller, _turn: _Turn, query: str) -> dict[str, Any]:
-        words = [re.compile(re.escape(word), re.IGNORECASE) for word in re.findall(r"\w+", query)]
-        if not words:
-            raise ToolError("invalid_arguments", "query must contain a word.")
-        found: list[dict[str, Any]] = []
-        total = 0
-        for entry in reversed(self.ctx.history.load_entries(caller.chat_id)):
-            text = " ".join(strip_cues(entry["content"]).split())
-            hits = [word.search(text) for word in words]
-            if not all(hits):
-                continue
-            total += 1
-            if len(found) < MESSAGES_SHOWN:
-                first = min(hit.start() for hit in hits if hit)
-                start = max(0, first - MESSAGE_CHARS // 3) if len(text) > MESSAGE_CHARS else 0
-                at = parse_ts(entry["ts"])
-                found.append({
-                    "at": _local(at) if at else "", "from": "you" if entry["role"] == "assistant" else "user",
-                    "text": ("…" if start else "") + one_line(text[start:], MESSAGE_CHARS),
-                })
-        return {"messages": found, "total": total}
+    async def _search_history(self, caller: Caller, _turn: _Turn, query: str = "", when: str = "") -> dict[str, Any]:
+        now, history = self.ctx.clock(), self.ctx.history
+        chats = [("", history.load_entries(caller.chat_id))]
+        if caller.is_owner:  # all chats are theirs. What was said in a roleplay is not true, so it is left out
+            chats += [(chat.title, history.load_entries(chat.id)) for chat in history.list_chats()
+                      if chat.id != caller.chat_id and history.roleplay_scenario(chat.id) is None]
+        period = parse_period(when, now) if when.strip() else None
+
+        def search() -> dict[str, Any]:
+            clean = [(title, [{**entry, "content": strip_cues(entry["content"])} for entry in entries]) for title, entries in chats]
+            return search_chats(clean, query, period, now, in_sight=HISTORY_TURNS)
+
+        return await asyncio.to_thread(search)
 
     # -------------------------------------------------------------- chance
 

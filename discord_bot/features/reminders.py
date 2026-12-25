@@ -21,13 +21,14 @@ import discord
 from discord import app_commands
 
 from core.config import AppConfig
-from core.features.reminders import STORE_NAME, Reminder, ReminderError, ReminderStore, parse_duration
+from core.features.reminders import STORE_NAME, TIMES, Reminder, ReminderError, ReminderStore
 from core.history import one_line
 
 log = logging.getLogger("discord_bot.reminders")
 
 CHECK_INTERVAL_S = 20.0
 PREVIEW_CHARS = 80
+LATE = timedelta(minutes=5)  # the bot was off: say when it was due
 LIST_MAX_CHARS = 1900  # of the 2000 in a message; the rest is for "... and 12 more"
 DM_RETRY_DELAYS = tuple(timedelta(minutes=m) for m in (10, 30, 120, 360, 900))
 PRIVATE_TEXT = "(private)"
@@ -90,8 +91,13 @@ class Reminders:
                 continue
             self.store.remove(reminder.id, reminder.user_id)
 
+    def _late(self, reminder: Reminder) -> str:
+        """For one that comes late because the bot was off, or Discord was away. Not one whose time was moved."""
+        late = not reminder.dm_refusals and self.store.now() - reminder.due > LATE
+        return f"\n-# It was due {when(reminder)}, but I was offline." if late else ""
+
     async def _post(self, reminder: Reminder) -> None:
-        await self._ping(reminder, f"reminder: {reminder.text}")
+        await self._ping(reminder, f"reminder: {reminder.text}{self._late(reminder)}")
 
     async def _ping(self, reminder: Reminder, text: str) -> None:
         channel = self.bot.get_channel(reminder.channel_id) or await self.bot.fetch_channel(reminder.channel_id)
@@ -105,7 +111,7 @@ class Reminders:
         """True if it is done with: sent, or refused too often. Other errors are raised, and tried again soon."""
         try:
             user = self.bot.get_user(reminder.user_id) or await self.bot.fetch_user(reminder.user_id)
-            await user.send(f"⏰ Reminder: {reminder.text}")
+            await user.send(f"⏰ Reminder: {reminder.text}{self._late(reminder)}")
             return True
         except (discord.NotFound, discord.Forbidden) as exc:
             log.warning("the direct message of reminder %d was refused (%s)", reminder.id, type(exc).__name__)
@@ -125,7 +131,7 @@ class Reminders:
     ) -> None:
         self.store.take_inbox(self.main_channel_id)  # they count too
         try:
-            reminder = self.store.add(user_id, channel_id, parse_duration(duration), text, private=private)
+            reminder = self.store.add(user_id, channel_id, duration, text, private=private)
         except ReminderError as exc:
             await respond(str(exc))
         except OSError as exc:
@@ -155,7 +161,7 @@ def setup(bot: Any, get_config: Callable[[], AppConfig]) -> None:
 def register(bot: Any, reminders: Reminders, *, dm_option: bool) -> None:
     remind = app_commands.Group(name="remind", description="Have me remind you of something")
 
-    options = {"duration": "When: a number with s, m, h or d, like 10m or 2h", "text": "What to remind you of"}
+    options = {"duration": f"When: {TIMES}", "text": "What to remind you of"}
 
     async def add(interaction: discord.Interaction, duration: str, text: str, private: bool) -> None:
         await bot._answer(interaction, lambda respond: reminders.add(
