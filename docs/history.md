@@ -52,6 +52,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   what was recalled were old messages and commands, also for a "lol".
 - **Nightly reflection** (2026-12-25): Neuro draws her own conclusions from the day's conversations, with evidence, and keeps lessons about
   what works with the user.
+- **More thinking, more of the chat, no double texts** (2026-12-25): `MEDIUM` instead of `MINIMAL`, 30 messages in the prompt instead of 12, and
+  proactive turns off by default.
 
 There were no phases 12b, 18 and 19 in the documents.
 

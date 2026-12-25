@@ -33,7 +33,7 @@ from core.persona import build_system_instruction, roleplay_block, with_tools
 from core.personality import DEFAULT, selected
 from providers.gemini import attach_image
 
-HISTORY_TURNS = 12  # last N chat messages sent as context (spec: 10-15)
+HISTORY_TURNS = 30  # last N chat messages sent as context
 MOOD_DELTA_LIMIT = 0.2
 _CUE_TAG = re.compile(r"\[(laugh|sigh|gasp|whispers)\][ \t]*")
 LAUGH_COOLDOWN = 3  # no [laugh] if any of the last N assistant replies had one (= max 1 in 4)

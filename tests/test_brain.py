@@ -14,6 +14,7 @@ from google.genai import types
 import pytest
 
 from core.brain import (
+    HISTORY_TURNS,
     BrainValidationError,
     CompanionBrain,
     build_contents,
@@ -150,11 +151,11 @@ def test_validate_react(raw: Any, react: str | None) -> None:
 
 
 def test_build_contents_order_and_window() -> None:
-    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(20)]
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(HISTORY_TURNS + 8)]
     contents = build_contents(history, ["likes espresso", "uses python"], "now")
     assert contents[0] == {"role": "user", "parts": [{"text": "[Memory]\n- likes espresso\n- uses python"}]}
     middle = contents[1:-1]
-    assert [c["parts"][0]["text"] for c in middle] == [f"m{i}" for i in range(8, 20)]
+    assert [c["parts"][0]["text"] for c in middle] == [f"m{i}" for i in range(8, HISTORY_TURNS + 8)]
     assert middle[-1]["role"] == "model"
     assert contents[-1] == {"role": "user", "parts": [{"text": "now"}]}
 

@@ -39,7 +39,7 @@ FACT_MAX_AGE = timedelta(days=30)
 PAUSE = timedelta(minutes=15)  # after a failure
 MODEL_TRIES = 3  # a day; after that the brief goes out without the section that needs the model
 MAX_TRIES = 6  # a day, for whatever reason
-MAX_OUTPUT_TOKENS = 1024  # thinking counts too
+MAX_OUTPUT_TOKENS = 4096  # thinking counts too
 TITLE = "☀️ **Daily brief**"  # also how an earlier brief is recognised in the history
 _TIME_RE = re.compile(r"([01]?[0-9]|2[0-3]):([0-5][0-9])")
 _MENTION_RE = re.compile(r"<(?:@[!&]?|#)[0-9]+>")

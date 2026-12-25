@@ -52,6 +52,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `/search` uses LangSearch. Do not bring back Gemini's Google Search grounding.
 - Three Python environments. fastembed's onnxruntime and davey 0.1.7 have no wheels for Python 3.15 on Windows, so this is not a mistake
   to fix.
+- She does not write again before the user has answered, unless they turn that on (2026-12-25).
 - No proactive seeds that ask for a remark on the time of day.
 
 ## Service
@@ -61,13 +62,13 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   ids, so that the bot can end their typing). Beyond that, and for `/watch`, the error is `busy`.
 - A new `input_source` needs an entry in `INPUT_SOURCES`, and a look at `_on_service_event` in `ui/chat.py` and `Bridge.on_event` in the
   bot: both skip messages that they have shown already. The sources and where each is shown or spoken are in the service's docstring.
-- Proactive turns: the only activity signal is the user's last message on any client (`/watch` does not count, starting the service does).
+- Proactive turns are off (`[idle] proactive_max_per_hour = 0`): the user found them double texts, often off topic. If on, the only activity signal is the user's last message on any client (`/watch` does not count, starting the service does).
   The limits are in `[idle]`; the quota reserve is in `[quota]`. After one she waits until the user has said something.
 - Never block a thread in `stdin.read()` in the service: on Windows that hangs every subprocess it starts.
 
 ## Brain, model and tools
 
-- A turn asks for one JSON object: `reply, mood_delta, new_memory, react`. The prompt has the chat's last 12 messages, matching facts,
+- A turn asks for one JSON object: `reply, mood_delta, new_memory, react`. The prompt has the chat's last 30 messages (`HISTORY_TURNS`), matching facts,
   the summary, notes and the time. History, memory and mood are written only after a valid reply.
 - Vocal cues such as `[laugh]` are limited in code (`enforce_cues`), and old ones are stripped from the prompt, because the model
   cannot count its own.
@@ -82,16 +83,18 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   on 2026-12-23: 427 and 33 here, 424 and 34 there). `DailyUsage` counts the same way from `requests.jsonl`. At `[quota] switch_model_at` (450)
   requests of the default, `model_now` in `core/quota.py` picks the fallback until midnight in Los Angeles; the last 50 are left for its
   5xx. If both are past it, the one used less answers. `reserve_for_user` is of both limits together, so unprompted turns stop at 900.
-- **`thinking_level`:** thinking tokens count against `[companion] max_output_tokens` (now 1024, with `MINIMAL`). Raise both together, or the
+- **`thinking_level`:** thinking tokens count against `[companion] max_output_tokens` (now 4096, with `MEDIUM`; one reply used 1464). Raise both together, or the
   JSON is cut off and about half of the turns fail with `invalid_json`.
+- `MEDIUM` was chosen on 2026-12-25, on six made-up messages: right sums where `MINIMAL` and `LOW` were off (`LOW` did not think at all). About 3.5 s
+  a request instead of 0.9 s, and up to 12 s for a reply with tools. The user prefers quality, and accepts about 5 s in text chat.
 - Fish Audio: the model (`s3-pro-free`) is an HTTP header, not a body field. A 429 is retried once after 1.5 s. The audio is passed on while it
   arrives (`FishTTS.stream`, `Speech` in the service, `VoiceController.play_stream`), so she starts to speak about 0.5 s after a reply is ready.
   That needs `"latency": "balanced"`, mp3, and ffmpeg's `-probesize 32`; a few requests take over 5 s at Fish itself.
 - **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down.
-- She sees only 12 messages, so she cannot notice her habits: `worn_phrases` lists her last openers and repeated phrases in the prompt.
+- She sees only 30 messages, so she cannot notice her habits: `worn_phrases` lists her last openers and repeated phrases in the prompt.
 - **Personalities** (`core/personality.py`, `/personality`): the default is in the code, the user's own are in `memory/personalities.toml` (read at start). Only who she is and how she talks differs; the output rules in `core/persona.py` are
   shared. The brain reads `memory/personality.json` on every turn. The history notes the voice of each reply; while one in another voice is
-  among the 12 messages, the prompt tells her not to copy it (`SWITCHED_PROMPT`), else a dry chat stays dry. The command is not recorded in
+  among the 30 messages, the prompt tells her not to copy it (`SWITCHED_PROMPT`), else a dry chat stays dry. The command is not recorded in
   the chat, and `SUMMARY_PROMPT` leaves her tone and role out, so that neither reaches her memory. Guests and roleplays get the default.
   `[personality] system_prompt` in the config (F1 settings) is something else: the prompt of the terminal without a service.
 - `scripts/persona_check.py` runs made-up chats through the real model (it spends requests), with `--personality NAME` for another one.
@@ -129,7 +132,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `active_chat_id`. Answers go back to the channel that asked; the terminal mirror goes to `chat_channel_id`.
 - Titles never resolve to a roleplay, so one called "Companion" cannot take over a channel.
 - Every slash command except `/personality`, and its answer, become two messages of the channel's chat, without a model call. They take
-  up some of the 12 messages in a prompt. `POST /history/append` never creates a chat, and a failed append is not tried again, because it
+  up some of the 30 messages in a prompt. `POST /history/append` never creates a chat, and a failed append is not tried again, because it
   may have been written.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
 - The bot refuses to run twice (a named mutex), else every message is answered twice.

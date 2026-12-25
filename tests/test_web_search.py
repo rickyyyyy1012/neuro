@@ -125,7 +125,7 @@ async def test_one_search_and_one_model_call(ctx: FeatureContext) -> None:
     assert kw["timeout"].total == 20 and kw["allow_redirects"] is False
 
     [(system, contents, options)] = ctx.model.calls
-    assert "ONLY the provided search results" in system and options == {"source": "search", "max_output_tokens": 1024}
+    assert "ONLY the provided search results" in system and options == {"source": "search", "max_output_tokens": 4096}
     assert contents == [{"role": "user", "parts": [{"text": (
         "Question: weather?\n\nSources:\n[1] Weather — https://a.example/x\nIt rained all day.\n\n"
         "[2] News — https://b.example/y\nSnow later.")}]}]

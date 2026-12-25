@@ -34,7 +34,7 @@ from core.history import parse_ts
 
 TRANSCRIPT_MAX_CHARS = 30_000  # about 7,500 tokens; the whole prompt must stay below 15,000
 ENTRY_MAX_CHARS = 1800  # one Discord message is 2000, and it gets a heading
-MAX_OUTPUT_TOKENS = 1024
+MAX_OUTPUT_TOKENS = 4096  # thinking counts too
 _DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _CUE_TAG = re.compile(r"\[(?:laugh|sigh|gasp|whispers)\][ \t]*", re.IGNORECASE)
 _FRONT_MATTER = re.compile(r"\A---\n.*?^---\n", re.DOTALL | re.MULTILINE)
