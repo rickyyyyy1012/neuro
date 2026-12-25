@@ -111,12 +111,12 @@ def _due(text: str, now: datetime, tz: tzinfo | None) -> datetime | None:
     if re.fullmatch(r"\d{4}-\d\d-\d\d[t ]\d\d:\d\d(:\d\d(\.\d+)?)?(z|[+-]\d\d:?\d\d)?", text):
         exact = datetime.fromisoformat(text.upper())
         return exact.astimezone(timezone.utc) if exact.tzinfo else _utc(exact, tz)
-    wall = _wall(text, local)
+    wall = _wall(text, local, soon=True)
     return _utc(wall, tz) if wall else None
 
 
-def _wall(text: str, local: datetime) -> datetime | None:
-    """What the clock on the wall shows at a day, a time or both."""
+def _wall(text: str, local: datetime, *, soon: bool = False) -> datetime | None:
+    """What the clock on the wall shows at a day, a time or both. ``soon``: "at 5", said at 10:00, is this afternoon."""
     day, rest = _day(text, local.date(), ahead=True) or (None, text)
     rest = re.sub(r"\bmidnight\b", "24:00", rest)
     part = next((name for name in _PARTS if re.search(rf"\b{name}\b", rest)), None)
@@ -134,7 +134,7 @@ def _wall(text: str, local: datetime) -> datetime | None:
         if not 1 <= hour <= 12:
             return None
         hour = hour % 12 + (12 if clock[3] == "pm" else 0)
-    elif clock and part in ("afternoon", "evening", "night") and 5 <= hour < 12:
+    elif clock and part and part != "morning" and (1 if part == "afternoon" else 5) <= hour < 12:
         hour += 12
     elif clock and part == "night" and hour == 12:
         hour = 24
@@ -143,7 +143,10 @@ def _wall(text: str, local: datetime) -> datetime | None:
     due = datetime.combine(day or local.date(), time(0)) + timedelta(hours=hour, minutes=minute)
     if hour > 28 or (hour > 24 and part != "night") or minute > 59:
         return None
-    if due <= local and day is None:
+    bare = clock and not (part or clock[2] or clock[3] in ("am", "pm")) and 1 <= hour < 12
+    if soon and bare and day in (None, local.date()) and due <= local < due + timedelta(hours=12):
+        due += timedelta(hours=12)
+    elif due <= local and day is None:
         due += timedelta(days=1)
     elif due <= local and any(_name(word, _WEEKDAYS) is not None for word in re.findall("[a-z]+", text)):
         due += timedelta(days=7)
@@ -315,7 +318,10 @@ def parse_period(text: str, now: datetime, *, tz: tzinfo | None = None) -> tuple
     On the wide side, because people are not exact. None if it is not a time.
     """
     try:
-        period = _period(re.sub(r"^(in|on|from|since|during|the) ", "", _clean(text)), now.astimezone(tz).replace(tzinfo=None))
+        text, local = _clean(text), now.astimezone(tz).replace(tzinfo=None)
+        period = _period(re.sub(r"^(in|on|from|since|during|the) ", "", text), local)
+        if period and text.startswith("since "):
+            period = period[0], max(period[1], local)
         return (_utc(period[0], tz), _utc(period[1], tz)) if period else None
     except (ValueError, OverflowError, OSError):
         return None

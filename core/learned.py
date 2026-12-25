@@ -109,6 +109,16 @@ def _json_lines(path: Path) -> list[dict[str, Any]]:
     return found
 
 
+def _append(path: Path, line: str) -> None:
+    """One line, in one write. If the last one was cut off, by a power cut say, this one still gets a line of its own."""
+    with path.open("ab+") as f:
+        torn = False
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            torn = f.read(1) != b"\n"
+        f.write(b"\n" * torn + line.encode("utf-8") + b"\n")
+
+
 class Learned:
     def __init__(self, memory_dir: Path) -> None:
         self.dir = Path(memory_dir)
@@ -153,8 +163,7 @@ class Learned:
         path.parent.mkdir(parents=True, exist_ok=True)
         # ASCII only: ``splitlines`` also splits at characters such as U+2028, which JSON leaves as they are.
         line = json.dumps({**({"ts": at} if at else {}), "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
-        with path.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        _append(path, line)
 
     def waiting_speakers(self) -> list[str]:
         """The speakers with exchanges that are not summarised yet."""
@@ -195,8 +204,7 @@ class Learned:
         """Remember one exchange with the owner until the nightly reflection."""
         self._pending.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps({"ts": at, "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})  # ASCII, as above
-        with self._pending.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        _append(self._pending, line)
 
     def waiting_reflection(self) -> list[dict[str, str]]:
         """``[{"ts", "user", "neuro"}]``, oldest first. A damaged line stays in as an empty exchange, so the count is right."""
@@ -255,8 +263,7 @@ class Learned:
     def log_exchange(self, chat_id: str, text: str, reply: str, at: str) -> None:
         """Remember one exchange with the owner until its conversation is over."""
         line = json.dumps({"ts": at, "chat_id": chat_id, "user": text[:TURN_MAX_CHARS], "neuro": reply[:TURN_MAX_CHARS]})
-        with self._waiting_path.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        _append(self._waiting_path, line)
 
     def waiting_exchanges(self) -> list[dict[str, Any]]:
         """``[{"ts", "chat_id", "user", "neuro"}]`` as they were written; ``{}`` for a damaged line."""
@@ -281,14 +288,7 @@ class Learned:
         return self._episodes[1]
 
     def add_episode(self, episode: dict[str, Any]) -> None:
-        """Append one line, in one write. If the last one was cut off, by a power cut say, this one still gets a line of its own."""
-        with self.episodes_path.open("ab+") as f:
-            if f.tell():
-                f.seek(-1, os.SEEK_END)
-                torn = f.read(1) != b"\n"
-            else:
-                torn = False
-            f.write(b"\n" * torn + json.dumps(episode).encode("ascii") + b"\n")
+        _append(self.episodes_path, json.dumps(episode))
 
     # ------------------------------------------------------------ curiosity
 

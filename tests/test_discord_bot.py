@@ -456,7 +456,8 @@ async def test_neuro_reacts_to_the_message_that_started_the_turn() -> None:
     request_id = service.sent[0]["request_id"]
     await bridge.on_event(_reply(request_id, react=None))
     assert target.reactions == []
-    await bridge.on_event(_reply(request_id))
+    await bridge.on_message(message)
+    await bridge.on_event(_reply(service.sent[1]["request_id"]))
     assert target.reactions == [THUMB] and channel.sent == ["ok", "ok"]
 
     # typed in the terminal: the reaction goes on the mirrored line

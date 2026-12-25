@@ -55,7 +55,8 @@ def build_input(old_summary: str, turns: Sequence[dict[str, str]], forgotten: Se
     """The prompt's text, and how many of the oldest exchanges are in it. The first one always fits."""
     text = f"Old summary:\n{old_summary or '(none)'}\n\n"
     if forgotten:
-        text += "Forgotten on purpose:\n" + "".join(f"- {one_line(fact, SUMMARY_CHARS // 4)}\n" for fact in forgotten) + "\n"
+        text += "Forgotten on purpose:\n" + "".join(
+            f"- {one_line(fact, SUMMARY_CHARS // 4)}\n" for fact in forgotten)[:INPUT_MAX_CHARS // 4] + "\n\n"  # or no exchange fits
     text += "New exchanges, oldest first:\n"
     left = INPUT_MAX_CHARS - len(SUMMARY_PROMPT) - len(text)
     used = 0

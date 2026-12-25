@@ -123,12 +123,14 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 ## Memory and learning
 
 - `vectors.db` keeps facts, and slash commands with their answers, per speaker and across chats. Ordinary turns through the service are only in
-  the chat history; a terminal without the service adds its turns too. A search ranks by similarity x importance x freshness (0.97 a day since
-  last use). Old databases are upgraded when opened, after a copy (`vectors.db.bak`, `vectors.db.pre-consolidation.bak`).
+  the chat history; a terminal without the service adds its turns too. A search ranks by similarity;
+  importance and age (since it was saved) add at most 0.07, so that an old fact is still found when it is asked for. The last message of each side,
+  if under an hour old, searches too at 0.7, for "and when was that again?". Facts carry their day in the prompt, because two can disagree until
+  the nightly pass, which refuses a merge that loses a name or a number. Old databases are upgraded when opened, after a copy (`vectors.db.bak`, `vectors.db.pre-consolidation.bak`).
 - A search returns facts first, then up to 2 facts that the nightly pass linked to them, then old messages if places are left. Slash
   commands, their answers and very short messages are stored but never recalled. What is not similar enough is left out, so small talk
   recalls little or nothing. The limits in `core/memory.py` were measured with MiniLM: another embedding model needs new ones.
-- Facts say "the user" and the user says "I", so a query is also searched in the third person. With the user's name instead of "the
+- Facts speak of the user in the third person (by name, or as "the user") and the user says "I", so a query is also searched in the third person. With the user's name instead of "the
   user" it matched every fact with that name in it.
 - **Episodes** (`core/features/episodes.py`): a conversation that was quiet for 45 minutes becomes a few dated sentences in `memory/episodes.jsonl`
   (one request; from 24 exchanges on the first 16 already while it goes on). The latest 6 are in the owner's prompt, plus up to 2 older ones that

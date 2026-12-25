@@ -61,7 +61,7 @@ class MemorySection:
     enabled: bool = True
     recent_buffer_size: int = 20
     summarize_every_n_turns: int = 15
-    retrieval_top_k: int = 5
+    retrieval_top_k: int = 8
     embedding_model: str = "all-MiniLM-L6-v2"
     # Edited by hand only, so ``to_dict`` leaves it out.
     model_cache_dir: str = ""  # where fastembed keeps the model; "" = $FASTEMBED_CACHE_PATH, else the temp folder
@@ -391,6 +391,11 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
     return _parse(raw) if raw else AppConfig()
 
 
+def _listed(value: Any) -> Any:
+    """One text without its brackets is a list of one, not of its letters: those would match every message."""
+    return [value] if isinstance(value, str) else value
+
+
 def _parse(raw: dict[str, Any]) -> AppConfig:
 
     app_raw = raw.get("app", {})
@@ -439,7 +444,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             enabled=bool(memory_raw.get("enabled", True)),
             recent_buffer_size=int(memory_raw.get("recent_buffer_size", 20)),
             summarize_every_n_turns=int(memory_raw.get("summarize_every_n_turns", 15)),
-            retrieval_top_k=int(memory_raw.get("retrieval_top_k", 5)),
+            retrieval_top_k=int(memory_raw.get("retrieval_top_k", 8)),
             embedding_model=str(memory_raw.get("embedding_model", "all-MiniLM-L6-v2")),
             model_cache_dir=str(memory_raw.get("model_cache_dir", "")).strip(),
             summaries=SummariesSection(
@@ -482,7 +487,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             # A blank phrase would match every message.
             screen_trigger_phrases=[
                 phrase
-                for raw_phrase in discord_raw.get("screen_trigger_phrases", DEFAULT_SCREEN_TRIGGER_PHRASES)
+                for raw_phrase in _listed(discord_raw.get("screen_trigger_phrases", DEFAULT_SCREEN_TRIGGER_PHRASES))
                 if (phrase := str(raw_phrase).strip())
             ],
             voice_listen=str(discord_raw.get("voice_listen", "owner")).strip().lower(),

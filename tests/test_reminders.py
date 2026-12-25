@@ -803,3 +803,12 @@ async def test_the_command_takes_a_rhythm(path: Path, clock: Clock) -> None:
     assert len(feature.WHEN) <= 100  # Discord's limit for the description of an option
     for when in feature.WHEN.split(", "):
         core_reminders.schedule(when, clock.now)
+
+
+async def test_a_reminder_that_discord_refuses_is_not_tried_for_ever(path: Path, clock: Clock, caplog: pytest.LogCaptureFixture) -> None:
+    store = _store(path, clock)
+    reminders = _reminders(store, {CHANNEL_ID: Channel(_http_error(400, discord.HTTPException))})
+    store.add(ALICE, CHANNEL_ID, MINUTE, "secret tea")
+    clock.now += MINUTE
+    await reminders.check()
+    assert store.for_user(ALICE) == [] and "refuses it (HTTP 400)" in caplog.text and "secret" not in caplog.text

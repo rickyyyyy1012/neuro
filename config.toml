@@ -18,7 +18,7 @@ chunk_delay_seconds = 0.08
 enabled = true
 recent_buffer_size = 20
 summarize_every_n_turns = 15
-retrieval_top_k = 5
+retrieval_top_k = 8
 embedding_model = "all-MiniLM-L6-v2"
 model_cache_dir = ".cache/fastembed" # where fastembed keeps the model; empty = the temp folder
 

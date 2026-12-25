@@ -69,7 +69,7 @@ to it. She remembers the same things everywhere, and you can go on with your Dis
 in the terminal).
 
 For each message, except in roleplays, the service builds a prompt from her character and mood, a running summary, notes on your last
-conversations, up to five memories that match, and the last 30 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
+conversations, up to eight memories that match, and the last 30 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
 
 ## What you need
 
@@ -307,7 +307,7 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
 | `/personality <name>` \* | changes how she talks to you |
 | `/note add <text>` \*, `/note list` \*, `/note remove <number>` \* | standing instructions on how she should behave |
 | **Reminders, diary, web, documents** | |
-| `/remind in <10m> <text> [private]` | reminds you, from 10 seconds to 30 days ahead; `private` sends a direct message |
+| `/remind in <10m> <text> [private]` | reminds you, from 10 seconds to a year ahead, or again and again; `private` sends a direct message |
 | `/reminders`, `/unremind <id>` | your reminders, and cancelling one |
 | `/diary today` \*, `/diary list` \*, `/diary show <day>` \* | her diary; `today` writes the entry if there is none yet |
 | `/search <query>` \* | an answer from the web, with its sources |

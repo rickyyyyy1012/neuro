@@ -15,6 +15,7 @@ import pytest
 
 from core.brain import (
     HISTORY_TURNS,
+    MEMORY_HEADER,
     BrainValidationError,
     CompanionBrain,
     build_contents,
@@ -154,7 +155,7 @@ def test_validate_react(raw: Any, react: str | None) -> None:
 def test_build_contents_order_and_window() -> None:
     history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(HISTORY_TURNS + 8)]
     contents = build_contents(history, ["likes espresso", "uses python"], "now")
-    assert contents[0] == {"role": "user", "parts": [{"text": "[Memory]\n- likes espresso\n- uses python"}]}
+    assert contents[0] == {"role": "user", "parts": [{"text": MEMORY_HEADER + "\n- likes espresso\n- uses python"}]}
     middle = contents[1:-1]
     assert [c["parts"][0]["text"] for c in middle] == [f"m{i}" for i in range(8, HISTORY_TURNS + 8)]
     assert middle[-1]["role"] == "model"
@@ -217,7 +218,7 @@ def test_build_contents_strips_cues_from_past_text_only() -> None:
     ]
     contents = build_contents(history, ["[sigh] an old turn"], "say [laugh] please")
     assert [c["parts"][0]["text"] for c in contents] == [
-        "[Memory]\n- an old turn",
+        MEMORY_HEADER + "\n- an old turn",
         "hello",
         "you said later",
         "say [laugh] please",
@@ -337,7 +338,7 @@ async def test_companion_turn_end_to_end(tmp_path: Path) -> None:
 
     call = model.calls[0]
     assert call["source"] == "chat"
-    assert call["contents"][0]["parts"][0]["text"].startswith("[Memory]\n- The user drinks coffee daily.")
+    assert call["contents"][0]["parts"][0]["text"].startswith(MEMORY_HEADER + "\n- The user drinks coffee daily. (saved 20")
     assert call["contents"][-1]["parts"][0]["text"] == "want an espresso?"
     chat_id = brain.companion_chat_id()
     assert brain.history.get_chat(chat_id).title == "Companion"
@@ -361,6 +362,35 @@ async def test_retrieved_facts_come_before_turns(tmp_path: Path) -> None:
     await _brain(tmp_path, model, memory).companion_turn("coffee?")
     block = model.calls[0]["contents"][0]["parts"][0]["text"]
     assert block.index("The user prefers espresso.") < block.index("I love coffee")
+    memory.close()
+
+
+async def test_a_follow_up_finds_what_was_talked_about(tmp_path: Path) -> None:
+    memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
+    memory.add_fact("The user drinks coffee daily.")
+    model, now = _FakeModel({**GOOD, "reply": "Oh?", "new_memory": None}), datetime(2026, 12, 24, 20, 0, tzinfo=timezone.utc)
+    brain = _brain(tmp_path, model, memory)
+    brain._clock = lambda: now
+    brain.history._clock = lambda: now
+
+    async def block(text: str) -> str:
+        await brain.companion_turn(text)
+        return model.calls[-1]["contents"][0]["parts"][0]["text"]
+
+    await brain.companion_turn("the coffee machine is broken")
+    assert "drinks coffee" in await block("should i get a new one")
+    await brain.companion_turn("coffee!")
+    now += timedelta(hours=2)
+    assert "drinks coffee" not in await block("should i get a new one")  # that was another conversation
+    memory.close()
+
+
+async def test_a_date_that_was_copied_from_the_prompt_is_not_stored(tmp_path: Path) -> None:
+    memory = MemoryStore(_config(), embedder=_embed, embedding_dim=4, base_dir=tmp_path)
+    memory.add_fact("The user likes tea.")
+    model = _FakeModel({**GOOD, "new_memory": "The user likes tea. (saved 2026-12-24)"})
+    await _brain(tmp_path, model, memory).companion_turn("tea is nice")
+    assert memory.vector_count() == 1
     memory.close()
 
 
@@ -401,7 +431,7 @@ def test_the_prompt_shows_where_the_chat_paused() -> None:
         {"role": "assistant", "content": "no time stored"}, {"ts": "nonsense", "role": "user", "content": "hm"},
     ]
     assert _texts(build_contents(history, ["a fact"], "hey", now=NOW)) == [
-        ("user", "[Memory]\n- a fact"),
+        ("user", MEMORY_HEADER + "\n- a fact"),
         ("user", "[Friday 18 December, 21:14]"), ("user", "packing tonight"), ("model", "Good luck."),
         ("user", "[1 day later, Sunday 20 December, 12:15]"), ("model", "Are you up?"),  # never inside a message of hers
         ("user", "[8 hours later, Sunday 20 December, 20:16]"), ("user", "yes"), ("model", "no time stored"), ("user", "hm"), ("user", "hey"),
@@ -872,7 +902,7 @@ async def test_each_speaker_has_their_own_memory(tmp_path: Path) -> None:
     memory.add_fact("The user roasts coffee.", "987")
 
     first, system = await prompt(None)
-    assert first == "[Memory]\n- The user drinks coffee daily." and "building a robot" in system
+    assert first.startswith(MEMORY_HEADER + "\n- The user drinks coffee daily. (saved ") and first.count("\n") == 1 and "building a robot" in system
     assert memory.has_fact("The user likes espresso.")  # the same words, stored again for the owner
 
     first, _ = await prompt(alice)

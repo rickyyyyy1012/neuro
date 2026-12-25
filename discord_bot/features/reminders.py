@@ -94,6 +94,11 @@ class Reminders:
                             reminder.id, type(exc).__name__)
                 if isinstance(exc, discord.NotFound):  # one that is closed may open again before a repeating one comes next
                     self.store.remove(reminder.id, reminder.user_id)
+            except discord.HTTPException as exc:
+                if exc.status == 429 or exc.status >= 500:
+                    log.warning("reminder %d not posted (%s), trying again", reminder.id, type(exc).__name__)
+                    continue
+                log.error("reminder %d dropped: Discord refuses it (HTTP %s)", reminder.id, exc.status)  # it would for ever
             except Exception as exc:  # noqa: BLE001 - it must not stop the others, nor the loop
                 log.warning("reminder %d not posted (%s), trying again", reminder.id, type(exc).__name__)
                 continue

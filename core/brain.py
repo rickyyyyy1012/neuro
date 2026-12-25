@@ -28,7 +28,7 @@ from core.features.episodes import episodes_block
 from core.features.persona_notes import notes_block
 from core.history import ChatHistory, parse_ts
 from core.learned import Learned, read_correction
-from core.memory import OWNER
+from core.memory import OWNER, with_day, without_day
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, pause_note, roleplay_block, with_tools, without_notes
 from core.personality import DEFAULT, selected
@@ -42,6 +42,7 @@ CHARS_PER_TOKEN = 4  # as the provider estimates it, which refuses a prompt over
 OLD_MESSAGE_CHARS = 800  # what stays of a long past message when there is no room for all of it
 MIN_MESSAGE_CHARS = 2000  # room for the message that she answers, whatever else is in the prompt
 MARKS_CHARS = 80  # for the marks and the pause note that a past message can get
+MEMORY_HEADER = "[Memory] (if two of these disagree, the one saved later is right)"
 MEMORY_MAX_CHARS = 1000  # of one retrieved memory: an old message can be a whole pasted text
 LEFT_OUT = " [... a part of this text is left out, because it was too long ...] "
 MOOD_DELTA_LIMIT = 0.2
@@ -246,6 +247,14 @@ def unprompted(history_messages: Sequence[dict[str, str]]) -> list[str]:
     return [text[:UNPROMPTED_CHARS] for text in own if text][-UNPROMPTED_SHOWN:]
 
 
+def just_said(history_entries: Sequence[dict[str, str]], now: datetime) -> list[str]:
+    """The last message of each side, if this is still the same conversation. "should i take him to the vet" needs them."""
+    return [
+        text for entry in history_entries[-2:]
+        if (at := parse_ts(entry.get("ts"))) and (now - at).total_seconds() < PAUSE_S and (text := _strip_cues(entry["content"]))
+    ]
+
+
 def last_reply_at(history_entries: Sequence[dict[str, str]]) -> datetime | None:
     """When the chat's last assistant message was stored; None if there is none or its ``ts`` is unreadable."""
     for entry in reversed(history_entries):
@@ -317,7 +326,7 @@ def build_contents(
     contents: list[dict[str, Any]] = []
     facts = [text for f in retrieved_facts if f and (text := _strip_cues(f))]
     if facts:
-        memory_block = "[Memory]\n" + "\n".join(f"- {f}" for f in facts)
+        memory_block = MEMORY_HEADER + "\n" + "\n".join(f"- {f}" for f in facts)
         contents.append({"role": "user", "parts": [{"text": memory_block}]})
     before: datetime | None = None
 
@@ -502,22 +511,27 @@ class CompanionBrain:
         chat = self.config.discord.active_chat_id
         return chat if self.history.exists(chat) else self._chat_titled(chat)
 
-    async def _facts(self, query: str, speaker_id: str) -> list[str]:
+    async def _facts(self, query: str, speaker_id: str, now: datetime, context: Sequence[str] = ()) -> list[str]:
+        """What the memory has about ``query``, and about ``context``: what was said just before. A fact comes with its day."""
         if self.memory is None or not getattr(self.memory, "enabled", False) or not query.strip():
             return []
         # MemoryStore's sqlite connection is bound to its creating thread, so it is
         # called inline (same as the TUI does); a local MiniLM embed is a few ms.
         try:
-            found = self.memory.retrieve(query, speaker_id=speaker_id)
+            found = self.memory.retrieve(query, speaker_id=speaker_id, context=context)
         except Exception as exc:  # noqa: BLE001 - an answer without the facts is better than none
             print(f"brain warning: could not search the memory ({type(exc).__name__})", file=sys.stderr)
             return []
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
-        return [str(item.get("content", ""))[:MEMORY_MAX_CHARS] for item in found]
+        texts = [str(item.get("content", ""))[:MEMORY_MAX_CHARS] for item in found]
+        return [
+            with_day(text, item.get("ts"), now.tzinfo) if item.get("kind") == "fact" else text for text, item in zip(texts, found)
+        ]
 
     async def _store_fact(self, fact: str | None, speaker_id: str) -> None:
         if not fact or self.memory is None or not getattr(self.memory, "enabled", False):
             return
+        fact = without_day(fact)
         try:
             if not self.memory.has_fact(fact, speaker_id=speaker_id):
                 self.memory.add_fact(fact, speaker_id=speaker_id)
@@ -611,8 +625,9 @@ class CompanionBrain:
         max_reply_chars = (
             self.config.roleplay.reply_max_chars if in_roleplay else self.config.companion.max_reply_chars
         )
-        facts = [] if in_roleplay else await self._facts(query, memory_of)
         spoken_to = user_text_to_save is not None  # not a proactive turn
+        context = just_said(history_messages, now) if spoken_to else []
+        facts = [] if in_roleplay else await self._facts(query, memory_of, now, context)
         if not spoken_to and (earlier := unprompted(history_messages)):
             prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
         # A message that is sent again, alone or in one turn with the next, takes the place of its first try.
