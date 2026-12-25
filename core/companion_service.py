@@ -824,6 +824,7 @@ class CompanionService:
                 if kind != "chat":
                     await self._send(ws, {"type": "error", "error": "unknown_type"})
                     continue
+                data["client"] = kind_tag  # it may be gone when its message has its turn
                 is_watch = self._input_source(kind_tag, data) == "watch"
                 if self._busy.locked() and (is_watch or self._full((ws, data))):
                     await self._send(ws, _error_event("busy", data))
@@ -892,7 +893,7 @@ class CompanionService:
     ) -> bool:
         def key(entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> tuple[Any, ...]:
             ws, data = entry
-            source = self._input_source(self._kinds.get(ws, "other"), data)
+            source = self._input_source(data.get("client", "other"), data)
             return ws, source, data.get("chat_id"), data.get("channel_id"), (_discord_speaker(data) or {}).get("id")
 
         plain = not any(data.get("reply_to") for _, data in (one, other))
@@ -907,7 +908,7 @@ class CompanionService:
             await self._send(ws, _error_event(str(exc), data))
             return True
         text = str(data.get("text") or "")
-        kind = self._kinds.get(ws, "other")
+        kind = data.get("client", "other")
         input_source = self._input_source(kind, data)
         chat_id = data.get("chat_id")
         reply_to = _reply_to(data)
