@@ -34,7 +34,7 @@ TEXT_MAX_CHARS = 1500  # of each page
 TITLE_MAX_CHARS = 200
 URL_MAX_CHARS = 1000
 QUERY_MAX_CHARS = 400
-MAX_OUTPUT_TOKENS = 1024
+MAX_OUTPUT_TOKENS = 4096  # thinking counts too
 
 SYSTEM_PROMPT = """\
 Answer the user's question using ONLY the provided search results. Cite sources as [1], [2]... matching the list. \

@@ -290,7 +290,7 @@ async def test_no_proactive_turn_into_a_roleplay(tmp_path: Path, roleplay: bool)
     history = _history(tmp_path)
     chat = history.create_roleplay_chat("Cat Noir", SCENARIO) if roleplay else history.create_chat("Companion")
     config = AppConfig(
-        idle=IdleSection(proactive_min_s=10, proactive_max_s=10), discord=DiscordSection(active_chat_id=chat)
+        idle=IdleSection(proactive_min_s=10, proactive_max_s=10, proactive_max_per_hour=2), discord=DiscordSection(active_chat_id=chat)
     )
     idle = IdleController(config, state_path=tmp_path / "idle.json", start=1000.0)
     brain = FakeBrain()

@@ -5,7 +5,7 @@ provider = "gemini"
 [model]
 default = "gemini-3.5-flash-lite"
 fallback = "gemini-3.1-flash-lite"
-thinking_level = "MINIMAL"
+thinking_level = "MEDIUM"
 max_prompt_tokens = 15000
 
 [personality]
@@ -38,7 +38,7 @@ requests_log = "logs/requests.jsonl"
 [companion]
 enabled = true
 max_reply_chars = 300
-max_output_tokens = 1024
+max_output_tokens = 4096
 orphan_timeout_s = 30.0
 
 [roleplay] # Discord /rp
@@ -92,7 +92,7 @@ sleepy_after_s = 300.0
 asleep_after_s = 600.0
 proactive_min_s = 180.0
 proactive_max_s = 420.0
-proactive_max_per_hour = 2
+proactive_max_per_hour = 0 # 0 = she never writes again before you answer
 screen_checkin = false
 scheduler_interval_s = 30.0
 quiet_after_s = 45.0

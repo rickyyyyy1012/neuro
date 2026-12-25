@@ -161,7 +161,7 @@ class IdleSection:
     asleep_after_s: float = 600.0  # no proactive turns from here until the next message
     proactive_min_s: float = 180.0
     proactive_max_s: float = 420.0
-    proactive_max_per_hour: int = 2
+    proactive_max_per_hour: int = 0  # 0 = she only answers, and never writes again by herself
     screen_checkin: bool = False  # also ask what the user is working on (text only, no screenshot)
     scheduler_interval_s: float = 30.0  # how often the service considers a proactive turn
     quiet_after_s: float = 45.0  # no proactive turn within this long after a chat
@@ -514,7 +514,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             asleep_after_s=float(idle_raw.get("asleep_after_s", 600)),
             proactive_min_s=float(idle_raw.get("proactive_min_s", 180)),
             proactive_max_s=float(idle_raw.get("proactive_max_s", 420)),
-            proactive_max_per_hour=int(idle_raw.get("proactive_max_per_hour", 2)),
+            proactive_max_per_hour=int(idle_raw.get("proactive_max_per_hour", 0)),
             screen_checkin=bool(idle_raw.get("screen_checkin", False)),
             scheduler_interval_s=float(idle_raw.get("scheduler_interval_s", 30)),
             quiet_after_s=float(idle_raw.get("quiet_after_s", 45)),

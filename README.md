@@ -1,7 +1,7 @@
 # Neuro
 
 Neuro is an AI companion that lives on your own Windows PC. You talk to her on Discord, by text or in a voice call, or in a window
-on your desktop. She remembers what you tell her, has moods and a character of her own, and sometimes speaks up by herself. She
+on your desktop. She remembers what you tell her, has moods and a character of her own, and can speak up by herself if you want. She
 runs on free plans: Google's Gemini does the thinking, and her memory is stored on your PC.
 
 This is a personal project, built by one person for their own PC and shared so that you can set up a Neuro of your own. It is for
@@ -38,7 +38,7 @@ Windows, and you need to be comfortable with pasting commands into PowerShell an
 - Saves facts about you and finds them again by meaning. Once a day, or after ten new ones, she merges duplicates and retires what
   is out of date.
 - Uses tools while she answers: sets a reminder, looks something up, forgets something, rolls dice.
-- Has moods that drift as you talk, and may speak up by herself soon after you go quiet, at most twice an hour.
+- Has moods that drift as you talk, and can speak up by herself soon after you go quiet. That is off until you set `[idle] proactive_max_per_hour`.
 
 **On your PC**
 
@@ -67,7 +67,7 @@ to it. She remembers the same things everywhere, and you can go on with your Dis
 in the terminal).
 
 For each message, except in roleplays, the service builds a prompt from her character and mood, a running summary, up to five memories
-that match, and the last 12 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
+that match, and the last 30 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
 
 ## What you need
 
@@ -365,7 +365,7 @@ These are the ones people tend to look for:
 | `[discord] log_voice_transcripts` | `true` | posts what you said in a call as text |
 | `[discord] channels` | `{}` | more channels, each with a chat of its own. List the main one too, or she stops answering there |
 | `[companion] max_reply_chars` | `300` | the longest reply, except in roleplays |
-| `[idle] proactive_max_per_hour` | `2` | how often she may speak up by herself. `0` = never |
+| `[idle] proactive_max_per_hour` | `0` | how often she may speak up by herself, without an answer from you. `0` = never |
 | `[brief] enabled` | `false` | a message every morning: yesterday, today's reminders, something she remembered, a bit of her diary |
 | `[tools] enabled` | `true` | she may set reminders, search the web and forget things by herself. She saves facts even without it |
 | `[search] owner_only` | `true` | only you can make her search the web |
@@ -381,7 +381,7 @@ This is what leaves your PC:
 
 | It goes to | What | When |
 |---|---|---|
-| Google (Gemini) | your message and picture, the last 12 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, each reaction to one of hers, and when she speaks up by herself |
+| Google (Gemini) | your message and picture, the last 30 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, each reaction to one of hers, and when she speaks up by herself |
 | Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
 | Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, the diary, the daily brief, the nightly tidying and reflection, `/doc ask` and `/search` |
 | Fish Audio | the text that she speaks | in calls and with `/say` |

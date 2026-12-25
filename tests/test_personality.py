@@ -215,8 +215,8 @@ async def test_the_note_about_the_change_goes_away(tmp_path: Path) -> None:
     talk = Talk(tmp_path)
     await talk.say()
     talk.switch("sunny")
-    noted = [CHANGED in await talk.say() for _ in range(8)]
-    assert noted == [True] * 6 + [False] * 2  # 12 messages are 6 turns
+    noted = [CHANGED in await talk.say() for _ in range(HISTORY_TURNS // 2 + 2)]
+    assert noted == [True] * (HISTORY_TURNS // 2) + [False] * 2  # a turn is two messages
     assert talk.model.systems[-1].startswith(SUNNY)
 
 

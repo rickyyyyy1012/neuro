@@ -17,7 +17,7 @@ from core.learned import TURN_MAX_CHARS, Learned
 
 INPUT_MAX_CHARS = 30_000  # about 7,500 tokens; the whole prompt must stay below 15,000
 SUMMARY_CHARS = 1500
-MAX_OUTPUT_TOKENS = 1024
+MAX_OUTPUT_TOKENS = 4096  # thinking counts too
 RETRY_AFTER = timedelta(hours=1)
 
 SUMMARY_PROMPT = f"""\

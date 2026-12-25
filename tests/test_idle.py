@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import random
 
-from core.config import AppConfig, IdleSection
+from core.config import AppConfig, IdleSection, load_config
 from core.idle import NO_REPEAT, SEEDS, IdleController, IdleState
 
 
@@ -18,7 +18,7 @@ class _Quota:
 
 
 def _ctl(tmp_path: Path, **idle: object) -> IdleController:
-    cfg = AppConfig(idle=IdleSection(**idle))  # type: ignore[arg-type]
+    cfg = AppConfig(idle=IdleSection(**{"proactive_max_per_hour": 2, **idle}))  # type: ignore[arg-type]
     return IdleController(cfg, state_path=tmp_path / "idle_state.json", rng=random.Random(7), start=0.0)
 
 
@@ -67,6 +67,14 @@ def test_proactive_respects_quota_reserve(tmp_path: Path) -> None:
     c = _ctl(tmp_path, proactive_min_s=1, proactive_max_s=1)
     assert c.maybe_proactive(10, _Quota(ok=False)) is None
     assert c.maybe_proactive(10, _Quota(ok=True)) is not None
+
+
+def test_by_default_she_never_writes_twice_in_a_row(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[idle]\nproactive_min_s = 1\nproactive_max_s = 1\n", encoding="utf-8")
+    c = IdleController(load_config(path), state_path=tmp_path / "idle_state.json", start=0.0)
+    assert c.cfg.proactive_max_per_hour == IdleSection().proactive_max_per_hour == 0
+    assert all(c.maybe_proactive(now, _Quota()) is None for now in range(2, 600, 30))
 
 
 def test_no_proactive_while_asleep(tmp_path: Path) -> None:
