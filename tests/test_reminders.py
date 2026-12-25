@@ -14,7 +14,7 @@ import pytest
 
 from core.config import AppConfig, PathsSection, RemindersSection
 from core.features import reminders as core_reminders
-from core.features.reminders import TEXT_MAX_CHARS, ReminderError, ReminderStore, parse_duration
+from core.features.reminders import TEXT_MAX_CHARS, ReminderError, ReminderStore, due_at
 
 discord = pytest.importorskip("discord")
 
@@ -89,26 +89,19 @@ def _reminders(store: ReminderStore, channels: dict[int, Any], fetch_error: Exce
     return feature.Reminders(types.SimpleNamespace(get_channel=channels.get, fetch_channel=fetch_channel), store)
 
 
-# ------------------------------------------------------------------ durations
+# ------------------------------------------------------------------ times
 
 
-@pytest.mark.parametrize(("text", "seconds"), [
-    ("10s", 10), ("90s", 90), ("5m", 300), (" 2H ", 7200), ("1d", 86400), ("30d", 30 * 86400), ("720h", 30 * 86400),
-])
-def test_durations(text: str, seconds: int) -> None:
-    assert parse_duration(text) == timedelta(seconds=seconds)
-
-
-@pytest.mark.parametrize("text", ["9s", "0m", "31d", "721h", "2592001s", "999999999d"])
-def test_durations_out_of_bounds(text: str) -> None:
-    with pytest.raises(ValueError, match="between 10 seconds and 30 days"):
-        parse_duration(text)
-
-
-@pytest.mark.parametrize("text", ["", "10", "m", "ten m", "-5m", "1.5h", "1h30m", "5 m", "5w", "5m\nx", "٥m", "9" * 5000 + "s"])
-def test_garbage_durations(text: str) -> None:
-    with pytest.raises(ValueError, match="number with s, m, h or d"):
-        parse_duration(text)
+def test_times_in_and_out_of_bounds() -> None:
+    assert due_at("10s", START) == START + timedelta(seconds=10) and due_at(" 2H ", START) == START + timedelta(hours=2)
+    for text in ("9s", "0m", "367d"):
+        with pytest.raises(ReminderError, match="between 10 seconds and a year"):
+            due_at(text, START)
+    with pytest.raises(ReminderError, match="passed already"):
+        due_at("2026-01-01 09:00", START)
+    for text in ("", "10", "soon", "every day at 9:00", "9" * 5000 + "s"):
+        with pytest.raises(ReminderError, match="like 10m, .* once"):
+            due_at(text, START)
 
 
 # ------------------------------------------------------------------ the store
@@ -223,7 +216,8 @@ async def test_an_overdue_reminder_fires_after_a_restart(path: Path, clock: Cloc
     clock.now += timedelta(days=2)
     channel = Channel()
     await _reminders(_store(path, clock), {CHANNEL_ID: channel}).check()
-    assert len(channel.sent) == 1
+    (text, _), = channel.sent
+    assert text.startswith("⏰ <@7> reminder: tea\n-# It was due <t:") and text.endswith("but I was offline.")
 
 
 async def test_a_temporary_failure_is_retried_and_does_not_stop_the_others(
@@ -426,7 +420,7 @@ async def test_commands(tmp_path: Path) -> None:
         return answer
 
     assert await call(remind, "10m", "tea", channel=43) == "Use this in the companion channel."
-    assert "number with s, m, h or d" in await call(remind, "soon", "tea")
+    assert "like 10m, 2h, 18:30" in await call(remind, "soon", "tea")
     assert (await call(remind, "10m", "tea")).startswith("Reminder `1` is set for <t:")
     assert "already have 1" in await call(remind, "10m", "more tea")
     listed = await call(commands["reminders"])
@@ -510,7 +504,8 @@ async def test_what_waited_while_the_bot_was_off_comes_late_but_comes(path: Path
     clock.now += timedelta(days=3)
     user = Channel()
     await _private(_store(path, clock), user, Channel()).check()
-    assert [text for text, _ in user.sent] == ["⏰ Reminder: tea"] and _inbox(path) == []
+    (text, _), = user.sent
+    assert text.startswith("⏰ Reminder: tea\n-# It was due <t:") and _inbox(path) == []
 
 
 async def test_a_file_that_cannot_be_deleted_is_not_taken_twice(
@@ -592,3 +587,45 @@ def test_a_request_that_cannot_be_written_leaves_nothing(
     with pytest.raises(ValueError):
         _hand_over(path, clock, "\ud800")
     assert _inbox(path) == []
+
+
+# ---------------------------------------------------------------- cancelled
+
+
+def _cancel_all(path: Path) -> None:
+    for reminder in core_reminders.pending_for(path.parent, ALICE):
+        core_reminders.cancel(path.parent, reminder)
+
+
+def test_the_service_can_cancel_one_that_the_bot_has(path: Path, clock: Clock) -> None:
+    store = _store(path, clock)
+    store.add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    store.add(ALICE, CHANNEL_ID, timedelta(hours=1), "bus")
+    core_reminders.cancel(path.parent, core_reminders.pending_for(path.parent, ALICE)[0])
+    assert [r.text for r in core_reminders.pending_for(path.parent, ALICE)] == ["bus"]  # at once, also before the bot knows
+    store.take_inbox(1)
+    assert [r.text for r in _store(path, clock).for_user(ALICE)] == ["bus"] and _inbox(path) == []
+
+
+def test_one_that_still_waits_can_be_cancelled_and_set_again(path: Path, clock: Clock) -> None:
+    _hand_over(path, clock)
+    _cancel_all(path)
+    assert core_reminders.pending_for(path.parent, ALICE) == []
+    _hand_over(path, clock)  # the same text and time
+    assert len(core_reminders.pending_for(path.parent, ALICE)) == 1
+    store = _store(path, clock)
+    store.take_inbox(1)
+    assert len(store.for_user(ALICE)) == 1 and _inbox(path) == []
+
+
+def test_a_cancelled_one_does_not_come_back(path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    _store(path, clock).add(ALICE, CHANNEL_ID, MINUTE, "tea")
+    _cancel_all(path)
+    store = _store(path, clock)
+    with monkeypatch.context() as patch:
+        _failing_replace(patch, core_reminders.FILE_ATTEMPTS)
+        store.take_inbox(1)
+    assert store.for_user(ALICE) == [] and len(_inbox(path)) == 1  # not saved, so the request stays
+    again = _store(path, clock)  # after a crash
+    again.take_inbox(1)
+    assert again.for_user(ALICE) == _store(path, clock).for_user(ALICE) == [] and _inbox(path) == []

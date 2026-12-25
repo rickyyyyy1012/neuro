@@ -2,7 +2,8 @@
 
 The bot is the only writer of ``memory/reminders.json``: its ``ReminderStore`` holds everything in memory. The service, where
 Neuro sets a reminder by herself (``core/tools.py``), hands it over instead: ``hand_over`` writes one file into
-``memory/reminders_inbox/``, and the bot takes it into its store with ``ReminderStore.take_inbox``.
+``memory/reminders_inbox/``, and the bot takes it into its store with ``ReminderStore.take_inbox``. A file there with ``"cancel": true``
+takes the reminder with the same user, time and text back (``cancel``).
 
 A file is deleted only after its reminder was saved, so a crash loses nothing. ``taken`` in ``reminders.json`` names the files
 that were saved but may still be there, so one that could not be deleted is not taken twice, not even after its
@@ -20,14 +21,15 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import time
 from typing import Any
 import uuid
 
+from core.when import parse_due
+
 log = logging.getLogger("discord_bot.reminders")
 
-MIN_DELAY, MAX_DELAY = timedelta(seconds=10), timedelta(days=30)
+MIN_DELAY, MAX_DELAY = timedelta(seconds=10), timedelta(days=366)
 TEXT_MAX_CHARS = 1500  # leaves room for the mention in a Discord message of 2000
 FILE_ATTEMPTS = 5
 FILE_RETRY_S = 0.05
@@ -35,23 +37,23 @@ STORE_NAME = "reminders.json"
 INBOX_DIR = "reminders_inbox"
 MAIN_CHANNEL = 0  # as channel_id in the inbox: the bot's main channel, which the service does not know
 
-_DURATION_RE = re.compile(r"([0-9]{1,9})([smhd])")
-_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+TIMES = "10m, 2h, 18:30, tomorrow 9:00, friday 18:00 or 2026-12-28 09:00"  # what ``due_at`` understands, in words
 
 
 class ReminderError(ValueError):
     """The request was refused; the message is meant for the user."""
 
 
-def parse_duration(text: str) -> timedelta:
-    """``10m`` -> ten minutes. Units: s, m, h, d."""
-    match = _DURATION_RE.fullmatch(text.strip().lower())
-    if match is None:
-        raise ReminderError("Give the time as a number with s, m, h or d, like `10m` or `2h`.")
-    delay = timedelta(**{_UNITS[match[2]]: int(match[1])})
-    if not MIN_DELAY <= delay <= MAX_DELAY:
-        raise ReminderError("The time must be between 10 seconds and 30 days.")
-    return delay
+def due_at(when: str, now: datetime) -> datetime:
+    """``10m``, ``18:30``, ``tomorrow 9:00`` ... -> the time in UTC (``core.when.parse_due``)."""
+    due = parse_due(when, now)
+    if due is None:
+        raise ReminderError(f"I don't understand that time. Give it like {TIMES}. A reminder comes once: every day or week is not possible.")
+    if due < now:
+        raise ReminderError("That time has passed already.")
+    if not MIN_DELAY <= due - now <= MAX_DELAY:
+        raise ReminderError("The time must be between 10 seconds and a year from now.")
+    return due
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,32 +124,47 @@ def _inbox_names(inbox: Path) -> list[str]:
         return []
 
 
-def _decode_request(raw: bytes) -> Reminder:
-    """Raises one of ``_DAMAGED``. The bot must be able to save and post whatever gets through."""
-    reminder = _from_item(json.loads(raw))
+def _decode_request(raw: bytes) -> tuple[Reminder, bool]:
+    """A reminder, and whether it is to be cancelled. Raises one of ``_DAMAGED``.
+
+    The bot must be able to save and post whatever gets through.
+    """
+    item = json.loads(raw)
+    reminder = _from_item(item)
     if reminder.user_id <= 0 or reminder.channel_id < 0:
         raise ValueError("no such user or channel")
     _clean_text(reminder.text).encode("utf-8")
-    return replace(reminder, due=reminder.due.astimezone(timezone.utc), dm_refusals=0)
+    return replace(reminder, due=reminder.due.astimezone(timezone.utc), dm_refusals=0), item.get("cancel") is True
+
+
+def _same(reminder: Reminder) -> tuple[int, datetime, str]:
+    """What stays the same when a reminder gets its id: a request to cancel one can be older than that."""
+    return reminder.user_id, reminder.due, reminder.text
 
 
 def pending_for(memory_dir: Path, user_id: int) -> list[Reminder]:
     """This user's reminders for anyone but the bot, those in the inbox included (they have the id 0), the next one first."""
     waiting: dict[str, Reminder] = {}
+    cancelled: dict[tuple[int, datetime, str], str] = {}  # -> the newest request to cancel it
     inbox = memory_dir / INBOX_DIR
     try:
         for name in _inbox_names(inbox):  # before the store: one that moves over meanwhile must not be missed
             try:
-                waiting[name] = _decode_request((inbox / name).read_bytes())
+                request, cancel_it = _decode_request((inbox / name).read_bytes())
             except (OSError, *_DAMAGED):
                 continue  # taken a moment ago, or damaged: the bot sees to that
+            if cancel_it:
+                cancelled[_same(request)] = name
+            else:
+                waiting[name] = request
     except OSError:
         pass
     try:
         _, saved, taken = _decode((memory_dir / STORE_NAME).read_bytes())
     except (OSError, *_DAMAGED):
         saved, taken = {}, set()
-    found = [*saved.values(), *(reminder for name, reminder in waiting.items() if name not in taken)]
+    found = [reminder for reminder in saved.values() if _same(reminder) not in cancelled]
+    found += [reminder for name, reminder in waiting.items() if name not in taken and name > cancelled.get(_same(reminder), "")]
     return _by_due(reminder for reminder in found if reminder.user_id == user_id)
 
 
@@ -161,7 +178,15 @@ def hand_over(
     text = _clean_text(text)
     if len(pending_for(memory_dir, user_id)) >= max_per_user:
         raise _too_many(max_per_user)
-    item = _to_item(Reminder(0, user_id, channel_id, due.astimezone(timezone.utc), text, private))
+    _leave(memory_dir, _to_item(Reminder(0, user_id, channel_id, due.astimezone(timezone.utc), text, private)))
+
+
+def cancel(memory_dir: Path, reminder: Reminder) -> None:
+    """Have the bot drop a reminder of ``pending_for``. Raises OSError if that could not be written."""
+    _leave(memory_dir, {**_to_item(reminder), "cancel": True})
+
+
+def _leave(memory_dir: Path, item: dict[str, Any]) -> None:
     inbox = memory_dir / INBOX_DIR
     inbox.mkdir(parents=True, exist_ok=True)
     path = inbox / f"{time.time_ns()}-{uuid.uuid4().hex}.json"  # sorts by age, and is never used again
@@ -226,13 +251,14 @@ class ReminderStore:
         self._unsaved = False
 
     def add(
-        self, user_id: int, channel_id: int, delay: timedelta, text: str, *, private: bool = False
+        self, user_id: int, channel_id: int, when: timedelta | str, text: str, *, private: bool = False
     ) -> Reminder:
-        """Raises ReminderError if refused, and OSError if it could not be saved (it is not pending then)."""
+        """``when``: how long from now, or a time in words (``due_at``). Raises ReminderError if refused, and OSError if it could not be saved (it is not pending then)."""
         text = _clean_text(text)
         if len(self.for_user(user_id)) >= self.max_per_user:
             raise _too_many(self.max_per_user)
-        due = self._clock().astimezone(timezone.utc) + delay
+        now = self._clock().astimezone(timezone.utc)
+        due = due_at(when, now) if isinstance(when, str) else now + when
         reminder = Reminder(self._next_id, user_id, channel_id, due, text, private)
         self._pending[reminder.id] = reminder
         self._next_id += 1
@@ -254,19 +280,31 @@ class ReminderStore:
             log.warning("cannot read the reminder inbox (%s)", type(exc).__name__)
             return
         self._taken.intersection_update(names)
+        requests: dict[str, tuple[Reminder, bool]] = {}
         for name in names:
-            path = self.inbox / name
             try:
-                if name not in self._taken:
-                    request = _decode_request(path.read_bytes())
-                    if len(self.for_user(request.user_id)) >= self.max_per_user and request.due > self._clock():
-                        continue
-                    if not self._admit(name, request, main_channel_id):
-                        return
-                path.unlink()
+                requests[name] = _decode_request((self.inbox / name).read_bytes())
             except _DAMAGED as exc:
                 log.error("%s in the reminder inbox is damaged (%s): set aside", name, type(exc).__name__)
-                self._set_aside(path)
+                self._set_aside(self.inbox / name)
+            except OSError as exc:
+                log.warning("%s in the reminder inbox has to wait (%s)", name, type(exc).__name__)
+        cancelled = {_same(request): name for name, (request, cancel_it) in requests.items() if cancel_it}
+        for name, (request, cancel_it) in requests.items():
+            if cancel_it:
+                for reminder in [r for r in self._pending.values() if _same(r) == _same(request)]:
+                    self.remove(reminder.id, reminder.user_id)
+                if self._unsaved:
+                    continue  # until the file is written, a restart would bring the reminder back
+            elif name < cancelled.get(_same(request), ""):  # it was cancelled before it got here
+                self._taken.add(name)
+            elif name not in self._taken:
+                if len(self.for_user(request.user_id)) >= self.max_per_user and request.due > self._clock():
+                    continue
+                if not self._admit(name, request, main_channel_id):
+                    return
+            try:
+                (self.inbox / name).unlink()
             except OSError as exc:
                 log.warning("%s in the reminder inbox has to wait (%s)", name, type(exc).__name__)
 
@@ -295,6 +333,9 @@ class ReminderStore:
     def for_user(self, user_id: int) -> list[Reminder]:
         """This user's reminders, the next one first."""
         return _by_due(r for r in self._pending.values() if r.user_id == user_id)
+
+    def now(self) -> datetime:
+        return self._clock()
 
     def due(self) -> list[Reminder]:
         now = self._clock()
