@@ -11,6 +11,7 @@ neither memory nor mood. The personality (``core.personality``) is for the owner
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
@@ -593,7 +594,7 @@ class CompanionBrain:
                     max_rounds=self.config.tools.max_rounds, source=source,
                 )
             result = parse_and_validate(raw if in_roleplay else without_notes(raw), max_reply_chars, source=source)
-        except Exception:
+        except (Exception, asyncio.CancelledError):  # cancelled: the service gave up on a turn that hung
             if user_text_to_save is not None and keep_if_failed:
                 said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None}
                 self._unanswered[chat_id] = [*missed, said][-MAX_UNANSWERED:]

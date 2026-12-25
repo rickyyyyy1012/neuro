@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -470,6 +471,24 @@ async def test_what_was_said_in_a_failed_turn_is_not_lost(tmp_path: Path) -> Non
     await brain.companion_turn("same again", chat)  # "try again" in the app, or typed again
     assert [text for _, text in _texts(model.calls[-1]["contents"])].count("same again") == 1
     assert [m["content"] for m in brain.history.load_messages(chat)].count("same again") == 1
+
+
+async def test_what_was_said_in_a_turn_that_hung_is_not_lost(tmp_path: Path) -> None:
+    model = _FakeModel()
+    brain = _brain(tmp_path, model)
+    chat = brain.companion_chat_id()
+    answer = model.generate_json
+
+    async def hangs(*_args: Any, **_more: Any) -> None:
+        await asyncio.sleep(60)
+
+    model.generate_json = hangs  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await brain.companion_turn("my exam is on friday", chat)
+    model.generate_json = answer  # type: ignore[method-assign]
+    await brain.companion_turn("so?", chat)
+    assert [m["content"] for m in brain.history.load_messages(chat)] == ["my exam is on friday", "so?", GOOD["reply"]]
 
 
 async def test_trouble_with_memory_or_files_does_not_cost_the_reply(
