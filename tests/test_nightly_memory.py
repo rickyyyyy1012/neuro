@@ -406,6 +406,80 @@ async def test_without_a_network_it_tries_again_soon(world: World, name: str) ->
     assert len(world.model.texts) == 2
 
 
+async def _until_done(world: World, requests: int = 40) -> list[dict[str, Any]]:
+    now = NIGHT
+    while world.learned.waiting_reflection() and len(world.model.texts) < requests:
+        await world.reflection.tick(now)
+        world.restart()  # it is all in the state file
+        now += 10 * MINUTE
+    path = world.memory.logs_dir / "reflection.log"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+async def test_if_the_filters_refuse_what_she_knows_no_exchange_is_lost(world: World, forgotten: bool) -> None:
+    fact = world.memory.add_fact("BAD")
+    if forgotten:
+        world.forget(fact)
+    world.say(*(f"m{n}" for n in range(16)))
+    world.model.fail = lambda text: GeminiBlockedError("no") if "BAD" in text else None
+    world.model.answer = {"insights": [{"insight": "The user is BAD", "exchanges": [1, 2], "facts": [], "replaces": None}]}
+    log = await _until_done(world)
+    assert sum(entry.get("skipped", 0) for entry in log) == 0 and sum(entry["exchanges"] for entry in log if entry["ok"]) == 16
+    assert world.memory.connection.execute("SELECT COUNT(*) FROM memory_entries").fetchone() == (1,)
+
+
+async def test_if_the_filters_refuse_everything_nothing_is_lost_and_it_waits_longer(world: World) -> None:
+    texts = [f"m{n}" for n in range(16)]
+    world.say(*texts)
+    world.model.fail = lambda _text: GeminiBlockedError("no")
+    log = await _until_done(world, 14)
+    assert sorted(turn["user"] for turn in world.learned.waiting_reflection()) == sorted(texts)
+    last, before = (datetime.fromisoformat(entry["ts"]) for entry in (log[-1], log[-2]))
+    assert last - before == 8 * HOUR and not any(entry.get("skipped") for entry in log)
+
+
+async def test_the_very_first_exchange_can_be_the_bad_one(world: World) -> None:
+    world.say("BAD", *(f"m{n}" for n in range(12)))
+    world.model.fail = lambda text: GeminiBlockedError("no") if "BAD" in text else None
+    log = await _until_done(world)
+    assert world.learned.waiting_reflection() == []
+    assert sum(entry.get("skipped", 0) for entry in log) == 1 and sum(entry["exchanges"] for entry in log if entry["ok"]) == 12
+
+
+@pytest.mark.parametrize("before", [None, NIGHT - DAY])
+async def test_a_late_hour_and_a_chat_past_midnight(world: World, before: datetime | None) -> None:
+    late = NIGHT.replace(hour=23, minute=0)
+    for name in ("reflection", "consolidation"):
+        feature = getattr(world, name)
+        getattr(feature.ctx.config, name).hour_local = 23
+        feature._last_run = before  # noqa: SLF001
+    world.say(*(f"m{n}" for n in range(10)), at=late - HOUR)
+    world.say("still here", at=late + 80 * MINUTE)
+    await world.reflection.tick(late + 90 * MINUTE)
+    assert world.model.texts == []
+    await world.reflection.tick(late + 2 * HOUR)
+    assert len(world.model.texts) == 1
+    await world.reflection.tick(late + 6 * HOUR)
+    assert len(world.model.texts) == 1
+    if before is not None:
+        world.memory.add_fact("Has a cat")
+        await world.consolidate(late + 2 * HOUR)
+        assert len(world.model.texts) == 2
+
+
+@pytest.mark.parametrize("line", [
+    "\ufeff- [you said] Do not shout.", "* [you said] Do not shout.", "1. [you said] Do not shout.", "-[you said] Do not shout.",
+    "- [you said]: Do not shout.", "\ufeff[You said:]Do not shout.", "2)[you said] Do not shout.",
+])
+def test_the_mark_is_found_however_the_line_was_typed(tmp_path: Path, line: str) -> None:
+    path = tmp_path / "reflections" / "lessons.md"
+    path.parent.mkdir()
+    path.write_text(f"{line}\n* Do use puns.\n", encoding="utf-8")
+    learned = Learned(tmp_path)
+    assert learned.corrections() == ["Do not shout."] and learned.lessons() == ["Do not shout.", "Do use puns."]
+
+
 async def test_one_exchange_that_the_filters_refuse_does_not_block_the_rest(world: World) -> None:
     world.say(*("BAD" if n == 5 else f"m{n}" for n in range(16)))
     world.model.fail = lambda text: GeminiBlockedError("no") if "BAD" in text else None

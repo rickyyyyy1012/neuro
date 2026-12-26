@@ -33,7 +33,7 @@ import sys
 from typing import Any
 
 from core.features._registry import FeatureContext
-from core.features._retry import Backoff
+from core.features._retry import Backoff, latest_night
 from core.history import one_line, parse_ts
 from core.learned import IMPRESSION, MAX_QUESTIONS, QUESTION_MAX_CHARS, RELATIONSHIP_MAX_WORDS, Learned, valid_speaker
 from core.memory import DEFAULT_IMPORTANCE, FORGOTTEN, OWNER, PINNED  # PINNED: only the owner gives it (core/features/brain_ui.py), never the model
@@ -533,8 +533,8 @@ class Consolidation:
         new, last = new_fact_count(memory.connection), self._last(now)
         if new == 0 and not self._to_rewrite(now):
             return False
-        tonight = now.replace(hour=min(23, max(0, settings.hour_local)), minute=0, second=0, microsecond=0)
-        nightly = now >= tonight and (last is None or last < tonight)
+        tonight = latest_night(now, settings.hour_local)
+        nightly = last < tonight if last is not None else now.date() == tonight.date()  # the first one waits for the night
         enough = new >= settings.min_new_facts and not self._within_pause(last, now)
         if not (nightly or enough):
             return False

@@ -43,7 +43,8 @@ IMPRESSION = "Impression: "  # how a fact begins that Neuro concluded by herself
 TURN_MAX_CHARS = 1000  # of one message that waits to be summarised
 _SPEAKER_RE = re.compile(r"owner|[0-9]{1,20}")
 _WORD_RE = re.compile(r"\w{4,}")
-_SAID_RE = re.compile(r"\[you said\]\s*", re.IGNORECASE)
+_BULLET_RE = re.compile(r"\ufeff?\s*(?:[-*+\u2022]\s*|\d+[.)](?=[\s\[])\s*)?")  # a line written by hand; some editors begin the file with a BOM
+_SAID_RE = re.compile(r"\[\s*you said\s*:?\s*\]\s*:?\s*", re.IGNORECASE)
 _DO_RE = re.compile(r"(?:do not|don['’]t|do)\s+")
 
 
@@ -246,12 +247,17 @@ class Learned:
         else:
             self._pending.unlink(missing_ok=True)
 
+    def postpone_reflection(self, count: int) -> None:
+        """Put the first ``count`` waiting exchanges behind the others."""
+        lines = self._pending.read_text(encoding="utf-8", errors="replace").splitlines()
+        _write(self._pending, "".join(f"{line}\n" for line in (*lines[count:], *lines[:count])))
+
     def _marked_lessons(self) -> list[tuple[str, bool]]:
         """Each lesson, and whether the owner said it. A line without the mark is one of her own conclusions."""
         lines = _read(self.dir / "reflections" / "lessons.md", LESSONS_FILE_MAX_CHARS).splitlines()
         found = []
         for raw in lines:
-            line = " ".join(raw.split()).removeprefix("- ")
+            line = _BULLET_RE.sub("", " ".join(raw.split()), count=1)
             text = _SAID_RE.sub("", line, count=1) if (said := _SAID_RE.match(line) is not None) else line
             if text:
                 found.append((text, said))
