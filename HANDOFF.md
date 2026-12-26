@@ -306,6 +306,12 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - In the desktop app, labels such as "Discord · Sam" are missing for messages that came while the app was not running: the history does not
   have them.
+- Found on 2026-12-26 and reproduced with fakes, not fixed yet. In each of them a message or a correction can get lost, all of them rarely:
+  - `core/brain.py`: `episodes_block` runs outside the `try` that keeps a failed message. If the memory search fails, every turn of the owner fails and is not kept.
+  - `core/brain.py`, `_learn_from`: five files are written in one `try`. If the first is in use, the correction after it is lost.
+  - `core/history.py`, `append`: a chat file that another program locks for a moment loses the exchange. And a new chat whose first message is exactly the
+    title of a Discord chat gets that name, and the channel's messages from then on.
+  - `discord_bot/bridge.py`, `client.py`: "I kept what you wrote" is not true after a restart, and the mark for what is handled can pass a message that still waits.
 - Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service has no fallback for them.
 - `discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening goes on; the cause is unknown.
 - The history does not store who spoke, so everyone in a channel shares its last messages in the prompt.
