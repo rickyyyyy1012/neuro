@@ -1,29 +1,52 @@
-/* Colours, and what more than one page uses. A page's own rules are in a file next to it, all under its class. */
+/* Colours, sizes, and what more than one page uses. A page's own rules are in a file next to it, all under its class. */
 
 :root {
-  --ground: #000;
+  /* Four surfaces, from the ground up. The first two are those of the brain page, so there is no seam next to it. */
+  --ground: #0c0c0d;
+  --raised: #131314;
+  --float: #1a1a1c;
+  --pressed: #212123;
+  --hover: rgba(245, 247, 255, 0.05);
   --text: #f5f7ff;
-  --accent: #7fd4ff;
-  --line: rgba(255, 255, 255, 0.08);
-  --line-strong: rgba(255, 255, 255, 0.18);
-  --raised: rgba(255, 255, 255, 0.035);
-  --pressed: rgba(255, 255, 255, 0.08);
   --soft: rgba(245, 247, 255, 0.74);
-  --quiet: rgba(245, 247, 255, 0.56);
+  --quiet: rgba(245, 247, 255, 0.58);
+  --accent: #7fd4ff;
+  --accent-light: #a5e1ff;
   --bad: #ee8a7c;
   --good: #7ddba3;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.18);
+  --edge: rgba(255, 255, 255, 0.36); /* of a field: 3 to 1 against the ground, or it is hard to find */
+
   --title: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; /* as on the brain page */
   --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, monospace;
+  /* Sizes of text: 12, 13, 14, 15, 18, 24. */
+
+  --radius: 6px; /* what is pressed or typed in */
+  --radius-card: 10px;
+  --radius-bubble: 14px;
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.45); /* only for what floats */
+
+  --fast: 120ms;
+  --base: 180ms;
+  --slow: 280ms;
+  --out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
   --side: 208px;
+  --gap: 32px; /* at the sides of a page */
+  --wide: 1120px;
   color-scheme: dark;
+}
+@media (max-width: 960px) { /* half a screen */
+  :root { --side: 60px; --gap: 20px; }
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; }
 html, body, #root { height: 100%; }
 body { overflow: hidden; background: var(--ground); color: var(--text); font: 14px/1.5 var(--body); }
 h1, h2, h3 { font-family: var(--title); font-weight: 600; line-height: 1.25; }
-h1 { font-size: 22px; }
+h1 { font-size: 24px; letter-spacing: -0.005em; }
 h2 { font-size: 15px; }
 button, input, select, textarea { font: inherit; color: inherit; }
 ul { padding: 0; list-style: none; }
@@ -33,40 +56,82 @@ ul { padding: 0; list-style: none; }
 
 /* ---------------------------------------------------------------- controls */
 
-.btn { padding: 6px 14px; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; font-family: var(--title); cursor: pointer; }
-.btn:hover:not(:disabled) { background: var(--pressed); border-color: var(--line-strong); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #000; font-weight: 600; }
-.btn.primary:hover:not(:disabled) { background: #a5e1ff; border-color: #a5e1ff; }
+.btn { padding: 6px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); font-family: var(--title); cursor: pointer; transition: background-color var(--fast), border-color var(--fast), color var(--fast), opacity var(--fast), scale var(--fast) var(--out); }
+.btn:active:not(:disabled, [aria-disabled="true"]) { scale: 0.97; }
+.btn:hover:not(:disabled) { background: var(--pressed); border-color: var(--edge); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #0c0c0d; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-light); border-color: var(--accent-light); }
 .btn.plain { background: none; border-color: transparent; color: var(--soft); }
+.btn.plain:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--text); }
+.btn.small { flex: none; padding: 3px 12px; font-size: 13px; }
 .btn:disabled { cursor: default; opacity: 0.45; }
-.input { width: 100%; padding: 7px 10px; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; }
-.input:hover:not(:disabled) { border-color: var(--line-strong); }
+.input { width: 100%; padding: 6px 10px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius); transition: border-color var(--fast); }
+.input:hover:not(:disabled) { border-color: var(--quiet); }
 .input::placeholder { color: var(--quiet); }
 .input:disabled { color: var(--quiet); }
-select.input option { background: #101114; }
+select.input option { background: var(--float); }
 
 /* Two or three buttons of which one is on. */
-.choice { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
-.choice button { padding: 3px 12px; background: none; border: 0; border-radius: 6px; color: var(--soft); font-family: var(--title); cursor: pointer; }
+.choice { display: flex; padding: 2px; border: 1px solid var(--edge); border-radius: 8px; }
+.choice button { padding: 3px 12px; background: none; border: 0; border-radius: 5px; color: var(--soft); font-family: var(--title); white-space: nowrap; cursor: pointer; transition: background-color var(--fast), color var(--fast); }
 .choice button:hover { color: var(--text); }
 .choice button[aria-pressed="true"] { background: var(--pressed); color: var(--text); font-weight: 600; }
 
 /* ----------------------------------------------------------------- pieces */
 
-.page { height: 100%; padding: 28px 32px 40px; overflow-y: auto; }
-.page > header { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
+.page { height: 100%; padding: 24px var(--gap) 40px; overflow-y: auto; }
+.page > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 36px; margin-bottom: 20px; }
 .page > header .spacer { flex: 1; }
-.card { padding: 16px 18px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; }
+.card { padding: 16px 18px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-card); }
 .quiet { color: var(--quiet); }
-.empty { padding: 48px 16px; text-align: center; color: var(--quiet); }
-.empty > .btn { margin-top: 12px; color: var(--text); }
+
+/* Something the user should know, at its place on the page. */
+.notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 9px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-card); color: var(--soft); font-size: 13px; }
+.notice.bad { border-color: var(--bad); color: var(--text); }
+.notice > :is(p, span, div) { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+
+/* In place of what is not there. */
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 40vh; padding: 32px 16px; text-align: center; color: var(--quiet); }
+.empty > * { max-width: 46ch; }
+.empty > h2 { color: var(--text); }
+.empty > .btn { margin-top: 10px; color: var(--text); }
+
+/* Rows without words, which stand still. Only after a moment, or a quick answer would flash. */
+.loading { display: grid; align-content: start; gap: 22px; width: 100%; max-width: 640px; padding: 14px 2px; animation: loading-shows var(--base) 200ms both; }
+.loading i { height: 10px; background: var(--pressed); border-radius: 5px; }
+.loading i:nth-of-type(odd) { width: 72%; }
+.loading i:nth-of-type(even) { width: 48%; }
+@keyframes loading-shows { from { opacity: 0; } }
+
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Above the chat's message box, and never in the way of the mouse. */
-.toasts { position: fixed; z-index: 20; right: 24px; bottom: 88px; display: grid; gap: 8px; max-width: 420px; pointer-events: none; }
-.toast { padding: 10px 16px; background: #101114; border: 1px solid var(--line-strong); border-radius: 8px; }
-.toast.bad { border-color: var(--bad); }
+.toasts { position: fixed; z-index: 20; right: 24px; bottom: 96px; display: grid; justify-items: end; gap: 8px; max-width: min(420px, calc(100vw - 48px)); pointer-events: none; }
+.toast { display: flex; align-items: flex-start; gap: 8px; padding: 10px 16px; background: var(--float); border: 1px solid var(--line-strong); border-radius: var(--radius-card); box-shadow: var(--shadow-float); transition: opacity var(--base) var(--out), translate var(--base) var(--out); }
+.toast p { min-width: 0; overflow-wrap: anywhere; }
+.toast.bad { padding-right: 8px; border-color: var(--bad); pointer-events: auto; } /* it stays, so it has a button */
+.toast button { display: grid; flex: none; place-items: center; width: 24px; height: 24px; margin: -1px 0; padding: 0; background: none; border: 0; border-radius: var(--radius); color: var(--quiet); cursor: pointer; }
+.toast button:hover { background: var(--hover); color: var(--text); }
+@starting-style { .toast { opacity: 0; translate: 0 8px; } }
+
+/* A question in front of everything else. It goes at once: what comes next may need the focus. */
+.dialog { width: 420px; max-width: calc(100vw - 48px); margin: auto; padding: 20px 22px; background: var(--float); border: 1px solid var(--line-strong); border-radius: var(--radius-bubble); box-shadow: var(--shadow-float); color: var(--text); transition: opacity var(--base) var(--out), scale var(--base) var(--out); }
+.dialog::backdrop { background: rgba(0, 0, 0, 0.6); transition: background-color var(--base); }
+@starting-style {
+  .dialog[open] { opacity: 0; scale: 0.98; }
+  .dialog[open]::backdrop { background: transparent; }
+}
+.dialog h2 { font-size: 18px; overflow-wrap: anywhere; }
+.dialog p { margin-top: 10px; color: var(--soft); }
+.dialog .notice { margin-top: 16px; color: var(--text); }
+.dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.btn.danger { border-color: var(--bad); color: var(--bad); }
+.btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 14%, var(--float)); border-color: var(--bad); }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  /* Once and at once: an animation without an end would flicker, and one with a delay would come late. */
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; transition-delay: 0s !important;
+  }
 }

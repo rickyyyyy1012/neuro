@@ -1,7 +1,10 @@
-/** Short messages in the corner. */
+/** Short messages in the corner. Good news goes by itself; what went wrong stays until it is dismissed. */
 import { createContext, type ReactNode, use, useCallback, useRef, useState } from "react";
 
+import { Icon } from "./icons";
+
 const SHOWN_MS = 6000;
+const MAX_SHOWN = 3;
 
 interface Toast {
   id: number;
@@ -16,17 +19,21 @@ export const useToast = () => use(ToastContext);
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const lastId = useRef(0);
-  const show = useCallback<Show>((text, options) => {
+  const remove = useCallback((id: number) => setToasts((old) => old.filter((toast) => toast.id !== id)), []);
+  const show = useCallback<Show>((text, { bad = false } = {}) => {
     const id = ++lastId.current;
-    setToasts((old) => [...old.slice(-2), { id, text, bad: options?.bad ?? false }]);
-    window.setTimeout(() => setToasts((old) => old.filter((toast) => toast.id !== id)), SHOWN_MS);
-  }, []);
+    setToasts((old) => [...old.filter((toast) => toast.text !== text), { id, text, bad }].slice(-MAX_SHOWN)); // the same trouble once
+    if (!bad) window.setTimeout(remove, SHOWN_MS, id);
+  }, [remove]);
   return (
     <ToastContext value={show}>
       {children}
       <div className="toasts" role="status" aria-live="polite">
-        {toasts.map((toast) => (
-          <div key={toast.id} className={toast.bad ? "toast bad" : "toast"}>{toast.text}</div>
+        {toasts.map(({ id, text, bad }) => (
+          <div key={id} className={bad ? "toast bad" : "toast"}>
+            <p>{text}</p>
+            {bad && <button aria-label="Dismiss" title="Dismiss" onClick={() => remove(id)}><Icon name="close" size={14} /></button>}
+          </div>
         ))}
       </div>
     </ToastContext>

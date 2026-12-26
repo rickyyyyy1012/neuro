@@ -5,6 +5,7 @@ import {
 } from "react";
 
 import type { Api } from "../lib/api";
+import { Loading } from "../lib/loading";
 import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
 import {
@@ -150,7 +151,7 @@ export default function SettingsPage() {
               <p>{problem}</p>
               <button className="btn" onClick={() => void load()}>Try again</button>
             </div>
-          ) : <p className="empty">Loading…</p>}
+          ) : <Loading rows={6} />}
       </div>
     );
   }
@@ -216,12 +217,12 @@ export default function SettingsPage() {
         )}
       </header>
 
-      {!api && <p className="note">{downText(info?.state, info?.problem)} Changes can be saved when it is back.</p>}
-      {api && problem && <p className="note bad" role="alert">{problem}</p>}
+      {!api && <p className="notice"><span>{downText(info?.state, info?.problem)} Changes can be saved when it is back.</span></p>}
+      {api && problem && <p className="notice bad" role="alert"><span>{problem}</span></p>}
       {!settings.writable && (
-        <p className="note">These settings are read-only: the service was started without a config file to write to.</p>
+        <p className="notice"><span>These settings are read-only: the service was started without a config file to write to.</span></p>
       )}
-      {refused && !refused.id && <p className="note bad" role="alert">Not saved. {refused.text}</p>}
+      {refused && !refused.id && <p className="notice bad" role="alert"><span>Not saved. {refused.text}</span></p>}
       <RestartNote restarts={restarts} />
 
       {groups.length > 0 ? <Sections groups={groups} view={onlyChanged ? `changed ${query}` : query.trim()} />
@@ -477,12 +478,12 @@ function RestartNote({ restarts }: { restarts: Restarts }) {
     }
   };
   return (
-    <div className="note restarts" role="status">
+    <div className="notice" role="status">
       <p>Restart required: {waiting.map((target) => `${target} (${listed(restarts[target]!)})`).join(", ")}.</p>
       {waiting.map((target) => (
-        <button key={target} className="btn" disabled={busy} onClick={() => void start(target)}>Restart {target}</button>
+        <button key={target} className="btn small" disabled={busy} onClick={() => void start(target)}>Restart {target}</button>
       ))}
-      <button className="btn plain" onClick={() => done(...waiting)}>Dismiss</button>
+      <button className="btn plain small" onClick={() => done(...waiting)}>Dismiss</button>
     </div>
   );
 }

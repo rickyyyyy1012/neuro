@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { type Api, ApiError, readProblem } from "../lib/api";
 import { ago, count, dateTime, number, parseTime, searchTalks, shorten, withForgotten } from "../lib/format";
+import { Loading } from "../lib/loading";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { Talk, TalkList } from "../lib/types";
@@ -19,11 +20,13 @@ const UNREADABLE: Record<string, string> = {
 
 const conversations = (value: number) => count(value, "conversation");
 
+let lastList: TalkList | null = null; // to begin with, when the list is opened again
+
 /** Neuro's notes on past conversations. What is forgotten here can be taken back until the list is closed. `also`: what else was found. */
 export default function MemoryTalks({ query, also, onClear }: { query: string; also: ReactNode; onClear: () => void }) {
   const { info, api, connected } = useService();
   const toast = useToast();
-  const [list, setList] = useState<TalkList | null>(null);
+  const [list, setList] = useState<TalkList | null>(lastList);
   const [failed, setFailed] = useState("");
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState("");
@@ -36,6 +39,7 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
     try {
       const next = await from.talks();
       if (request !== requests.current) return;
+      lastList = next;
       setList((old) => ({ ...next, episodes: withForgotten(next.episodes, old?.episodes ?? [], forgotten.current) }));
       const back = new Set(next.episodes.map(({ id }) => id)); // restored somewhere else
       setGone((old) => new Set([...old].filter((id) => !back.has(id))));
@@ -60,6 +64,10 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
     setBusy(talk.id);
     try {
       await api.talkAction(forget ? "forget" : "restore", talk.id);
+      if (lastList) { // else what is forgotten would be there again for a moment
+        const others = lastList.episodes.filter(({ id }) => id !== talk.id);
+        lastList = { ...lastList, episodes: forget ? others : withForgotten(others, list?.episodes ?? [], new Set([talk.id])) };
+      }
       setGone((old) => new Set(forget ? [...old, talk.id] : [...old].filter((id) => id !== talk.id)));
       if (!forget) toast("Remembered again.");
     } catch (error) {
@@ -84,9 +92,9 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
         </p>
       )}
       {list && (!api || failed) && (
-        <p className="notice" role="status">
-          {api ? failed : "Neuro's service is not running."} This list may be old.
-          {api && <button className="btn" onClick={() => void load(api)}>Try again</button>}
+        <p className="notice bad" role="status">
+          <span>{api ? failed : "Neuro's service is not running."} This list may be old.</span>
+          {api && <button className="btn small" onClick={() => void load(api)}>Try again</button>}
         </p>
       )}
       <div className="scroll">
@@ -114,7 +122,7 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
               );
             })}
           </ul>
-        ) : (
+        ) : !list && api && !failed ? <Loading rows={6} /> : (
           <div className="empty">
             {list?.episodes.length ? (
               <>
@@ -122,13 +130,16 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
                 <button className="btn" onClick={onClear}>Show all</button>
               </>
             ) : list ? (
-              <p>No notes yet. Neuro writes down what you talked about once a conversation has been quiet for a while.</p>
+              <>
+                <h2>No notes yet</h2>
+                <p>Neuro writes down what you talked about once a conversation has been quiet for a while.</p>
+              </>
             ) : !api && info?.state === "down" ? (
               <p>Neuro's service is not running.</p>
             ) : failed ? (
               <><p>{failed}</p><button className="btn" onClick={() => api && void load(api)}>Try again</button></>
             ) : (
-              <p role="status">{api ? "Loading…" : "Waiting for Neuro's service…"}</p>
+              <p role="status">Waiting for Neuro's service…</p>
             )}
           </div>
         )}

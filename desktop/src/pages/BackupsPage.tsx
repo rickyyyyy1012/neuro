@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useS
 import { type Api, readProblem } from "../lib/api";
 import { ACTIONS, byDay, changesNothing, chatChange, fileSize, fileTree, restoreCommand, type TreeNode } from "../lib/backups";
 import { ago, count, dateTime, factLabels, number, parseTime, searchFacts, timeOfDay } from "../lib/format";
+import { Loading } from "../lib/loading";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { BackupChanges, BackupContents, BackupInfo, BackupSide, Fact, RestoreAction } from "../lib/types";
@@ -46,7 +47,8 @@ function useLoaded<T>(read: ((api: Api) => Promise<T>) | null): Loaded<T> {
 function Waiting({ of: { failed, retry } }: { of: Loaded<unknown> }) {
   const { api, info } = useService();
   if (failed) return <div className="empty" role="alert"><p>{failed}</p><button className="btn" onClick={retry}>Try again</button></div>;
-  return <div className="empty" role="status">{api ? "Loading…" : info?.state === "down" ? "Neuro's service is not running." : "Waiting for Neuro's service…"}</div>;
+  if (api) return <Loading />;
+  return <div className="empty" role="status">{info?.state === "down" ? "Neuro's service is not running." : "Waiting for Neuro's service…"}</div>;
 }
 
 const when = (raw: string | null) => {
@@ -72,7 +74,7 @@ export default function BackupsPage() {
         {backups && <button className="btn" onClick={list.retry}>Refresh</button>}
       </header>
       {!backups ? <Waiting of={list} /> : !backup ? (
-        <div className="empty"><p>No backups yet. Neuro makes them while she runs, unless “Make backups” is switched off in Settings.</p></div>
+        <div className="empty"><h2>No backups yet</h2><p>Neuro makes them while she runs, unless “Make backups” is switched off in Settings.</p></div>
       ) : (
         <div className="split">
           <nav className="picker" aria-label="Backups">
@@ -118,7 +120,7 @@ function Choice({ backup, title, chosen, onChoose }: Choosing & { backup: Backup
   return (
     <button aria-current={backup.name === chosen ? "true" : undefined} onClick={() => onChoose(backup.name)}>
       <span className="made">{title}</span>
-      <span className="quiet">{time === null ? "" : `${ago(time, Date.now())} · `}{fileSize(backup.size)}</span>
+      <span className="quiet">{time === null ? "" : `${ago(time, Date.now())} · `}{fileSize(backup.size)}{!!backup.missing?.length && " · incomplete"}</span>
     </button>
   );
 }
@@ -146,6 +148,9 @@ function Backup({ backup, tab, onTab: setTab }: { backup: BackupInfo; tab: Tab; 
           {count(backup.chats, "chat")} · {backup.memories === null ? "memories unreadable" : count(backup.memories, "memory", "memories")} · {count(backup.files, "file")}
         </p>
       </div>
+      {!!backup.missing?.length && (
+        <p className="notice bad"><span>This backup is incomplete: {backup.missing.join(" and ")} could not be read when it was made.</span></p>
+      )}
       {tab === "changes" && (changes.data
         ? <Changes name={name} changes={changes.data} onOpen={openFile} onRefresh={changes.retry} /> : <Waiting of={changes} />)}
       {tab === "chats" && (found ? <Chats name={name} chats={found.chats} /> : <Waiting of={contents} />)}

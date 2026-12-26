@@ -1,15 +1,18 @@
 import {
-  Fragment, type KeyboardEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
+  type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from "react";
 
 import { ApiError } from "../lib/api";
 import {
-  age, type ChatRef, dayLabel, entriesOf, type Entry, initialState, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
+  age, blocksOf, entriesOf, type Entry, initialState, isBeingRead, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
   unansweredOf,
 } from "../lib/chat";
 import { parseTime } from "../lib/format";
+import { Icon } from "../lib/icons";
 import { type Drafts, keep, readKept } from "../lib/kept";
 import { CopyButton, Markdown } from "../lib/markdown";
+import { Loading } from "../lib/loading";
+import { arrive, useReorder } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { ChatInfo } from "../lib/types";
@@ -169,6 +172,10 @@ export default function ChatPage({ active }: { active: boolean }) {
   }, []);
 
   const closeDialog = useCallback(() => setToDelete(null), []);
+  // The tray can open another page. A modal dialog in a hidden page is not seen, but still blocks everything else.
+  useEffect(() => {
+    if (!active) closeDialog();
+  }, [active, closeDialog]);
   /** Throws a text for the user. */
   const deleteChat = async ({ chat_id: chatId }: ChatInfo) => {
     if (!api) throw new Error(UNREACHABLE);
@@ -202,7 +209,7 @@ export default function ChatPage({ active }: { active: boolean }) {
         chats={chats} openId={openId} outgoing={outgoing} unread={unread} problem={connected ? listProblem : null} loading={!offline}
         onOpen={open} onRetry={refreshChats} onDelete={connected ? setToDelete : undefined}
       />
-      {toDelete && (
+      {active && toDelete && (
         <DeleteDialog
           key={toDelete.chat_id} chat={toDelete} isActive={toDelete.chat_id === state.activeChat?.chat_id}
           onDelete={deleteChat} onClose={closeDialog}
@@ -211,14 +218,14 @@ export default function ChatPage({ active }: { active: boolean }) {
       <section className="conversation" aria-label={title || "Chat"}>
         <header><h2 className="measure" title={title}>{title}</h2></header>
         {loadProblem && (
-          <p className="problem" role="alert">
+          <p className="notice bad" role="alert">
             <span>The messages could not be loaded. {loadProblem}</span>
-            <button className="btn" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+            <button className="btn small" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
           </p>
         )}
         <Transcript
-          key={key} entries={entries} unanswered={unanswered} connected={connected} isNew={openId === null}
-          loading={history === null && !loadProblem ? (offline ?? "Loading…") : null} onRetry={retry} onDiscard={discard} onOpen={open}
+          key={state.view} entries={entries} unanswered={unanswered} connected={connected} isNew={openId === null}
+          loading={history === null && !loadProblem} offline={offline} onRetry={retry} onDiscard={discard} onOpen={open}
         />
         <Composer
           ref={composer} text={draft} offline={offline} ready={openId !== undefined}
@@ -256,6 +263,9 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
   const shown = useMemo(() => shownChats({ chats, openId, outgoing }, query), [chats, openId, outgoing, query]);
   const reachable = shown.some((chat) => chat.chat_id === openId) ? openId : shown[0]?.chat_id; // with Tab; the arrow keys reach the rest
 
+  const list = useRef<HTMLUListElement>(null);
+  useReorder(list, shown.map((chat) => chat.chat_id).join(" "), query !== "");
+
   const onArrow = (event: KeyboardEvent<HTMLUListElement>) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!step) return;
@@ -266,31 +276,31 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
   };
 
   let note: string | null = null;
-  if (!chats) note = loading && !problem ? "Loading…" : null;
-  else if (!shown.length) note = query ? "No chat has this title." : "No chats yet.";
+  if (chats && !shown.length) note = query ? "No chat has this title." : "No chats yet.";
 
   return (
     <aside className="chats">
       <header>
         <h1>Chats</h1>
-        <button className="btn" onClick={() => onOpen(null)} title="New chat (Ctrl+N)">New chat</button>
+        <button className="btn small" onClick={() => onOpen(null)} title="New chat (Ctrl+N)">New chat</button>
       </header>
       <input
         type="search" className="input" placeholder="Search" aria-label="Search chats by title" value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
       {problem && (
-        <p className="problem" role="alert">
+        <p className="notice bad" role="alert">
           <span>The chats could not be loaded. {problem}</span>
-          <button className="btn" onClick={onRetry}>Try again</button>
+          <button className="btn small" onClick={onRetry}>Try again</button>
         </p>
       )}
+      {!chats && loading && !problem && <Loading />}
       {note && <p className="empty">{note}</p>}
-      <ul aria-label="Chats" onKeyDown={onArrow}>
+      <ul ref={list} aria-label="Chats" onKeyDown={onArrow}>
         {shown.map((chat) => {
           const { chat_id: id, title, updated_at } = chat;
           return (
-            <li key={id}>
+            <li key={id} data-id={id}>
               <button
                 className="open" aria-current={id === openId ? "true" : undefined} tabIndex={id === reachable ? 0 : -1} title={title}
                 onClick={() => onOpen(id)}
@@ -305,9 +315,7 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
                   className="delete" aria-label={`Delete chat: ${title}`} title="Delete" tabIndex={id === reachable ? 0 : -1}
                   onClick={() => onDelete(chat)}
                 >
-                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                    <path d="M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.6 9h6.8l.6-9M6.7 7v4M9.3 7v4" fill="none" stroke="currentColor" />
-                  </svg>
+                  <Icon name="delete" size={14} />
                 </button>
               )}
             </li>
@@ -345,13 +353,13 @@ function DeleteDialog({ chat, isActive, onDelete, onClose }: DeleteDialogProps) 
     }
   };
   return (
-    <dialog ref={dialog} className="confirm" aria-labelledby="delete-title" aria-describedby="delete-text" onClose={onClose}>
+    <dialog ref={dialog} className="dialog" aria-labelledby="delete-title" aria-describedby="delete-text" onClose={onClose}>
       <h2 id="delete-title">Delete “{chat.title}”?</h2>
       <div id="delete-text">
         <p>Its messages are deleted for good. What Neuro remembers from it stays, and so do the copies in your backups.</p>
         {isActive && <p>This is Neuro's main chat. The next message for it starts a new one with the same name.</p>}
       </div>
-      {problem && <p className="problem" role="alert">{problem}</p>}
+      {problem && <p className="notice bad" role="alert"><span>{problem}</span></p>}
       <footer>
         <button className="btn" autoFocus onClick={() => dialog.current?.close()}>Cancel</button>
         <button className="btn danger" aria-disabled={busy} onClick={() => void confirm()}>Delete</button>
@@ -376,14 +384,16 @@ interface TranscriptProps {
   unanswered: Outgoing[];
   connected: boolean;
   isNew: boolean;
-  loading: string | null;
+  loading: boolean;
+  /** Why nothing comes now. */
+  offline: string | null;
   onRetry: (message: Outgoing) => void;
   onDiscard: (message: Outgoing) => void;
   onOpen: (chatId: string) => void;
 }
 
 const Transcript = memo(function Transcript(props: TranscriptProps) {
-  const { entries, unanswered, connected, isNew, loading, onRetry, onDiscard, onOpen } = props;
+  const { entries, unanswered, connected, isNew, loading, offline, onRetry, onDiscard, onOpen } = props;
   const [limit, setLimit] = useState(SHOWN);
   const atEnd = useRef(true);
   const shownFrom = useRef(0);
@@ -398,10 +408,11 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
     if (isNew) toEnd(); // what the user sends is always seen
   }, [first, unanswered, toEnd]);
 
+  const shown = useMemo(() => (first ? entries.slice(first) : entries), [entries, first]);
   const empty = !entries.length && !unanswered.length;
   return (
     <div className="transcript">
-      <div className="scroll" ref={box} tabIndex={0} role="log" aria-label="Messages" aria-busy={loading !== null}>
+      <div className="scroll" ref={box} tabIndex={0} role="log" aria-label="Messages" aria-busy={loading}>
         <div className="measure" ref={content}>
           {first > 0 && (
             <button
@@ -414,13 +425,15 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
               Show earlier messages
             </button>
           )}
-          {empty && <p className="empty">{loading ?? (isNew ? "Say something to start a new chat." : "Nothing was said here yet.")}</p>}
-          <Entries entries={first ? entries.slice(first) : entries} onOpen={onOpen} />
-          {unanswered.map((message) => (
-            <Unanswered key={message.requestId} message={message} connected={connected} onRetry={onRetry} onDiscard={onDiscard} />
+          {empty && (loading ? (offline ? <p className="empty">{offline}</p> : <Loading rows={5} />) : (
+            <div className="empty">
+              <h2>{isNew ? "Say something" : "Nothing here yet"}</h2>
+              <p>{isNew ? "The chat begins with your first message." : "Nothing was said in this chat so far."}</p>
+            </div>
           ))}
+          <Entries entries={shown} {...{ unanswered, connected, onRetry, onDiscard, onOpen }} />
           {unanswered.some((message) => message.state === "waiting") && (
-            <p className="thinking">thinking<span aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></p>
+            <p className="thinking"><span className="visually-hidden">Neuro is thinking</span><i /><i /><i /></p>
           )}
         </div>
       </div>
@@ -496,42 +509,43 @@ function useStickyEnd(count: number, first: number, atEnd: React.RefObject<boole
   return { box, content, behind, toEnd, keepPlace };
 }
 
+interface EntriesProps extends Pick<TranscriptProps, "entries" | "unanswered" | "connected" | "onRetry" | "onDiscard" | "onOpen"> {}
+
 /** The messages, with the days between them. Those of other chats are set apart, under the name of their chat. */
-const Entries = memo(function Entries({ entries, onOpen }: { entries: Entry[]; onOpen: (chatId: string) => void }) {
+const Entries = memo(function Entries({ entries, unanswered, connected, onRetry, onDiscard, onOpen }: EntriesProps) {
   const now = useNow();
-  const groups: { chat?: ChatRef; day: string | null; entries: Entry[] }[] = [];
-  let day = "";
-  for (const entry of entries) {
-    const its = entry.at === null ? day : dayLabel(entry.at, now);
-    const group = groups.at(-1);
-    const sameChat = group && group.chat?.id === entry.chat?.id && group.chat?.title === entry.chat?.title;
-    if (sameChat && its === day) group.entries.push(entry);
-    else groups.push({ chat: entry.chat, day: its === day ? null : its, entries: [entry] });
-    day = its;
-  }
-  return groups.map(({ chat, day: newDay, entries: messages }) => (
-    <Fragment key={messages[0].key}>
-      {newDay && <p className="day">{newDay}</p>}
-      {chat ? (
-        <section className="other" aria-label={`Another chat: ${chat.title}`}>
+  const blocks = useMemo(() => blocksOf(entries, unanswered, now), [entries, unanswered, now]);
+  return blocks.map((block) => {
+    if (block.kind === "day") return <p key={block.key} className="day">{block.label}</p>;
+    if (block.kind === "other") {
+      const { chat } = block;
+      return (
+        <section key={block.key} className="other" aria-label={`Another chat: ${chat.title}`}>
           <p className="where">
             In another chat:{" "}
             {chat.id ? <button type="button" title="Open this chat" onClick={() => onOpen(chat.id!)}>{chat.title}</button> : chat.title}
           </p>
-          {messages.map((entry) => <Message key={entry.key} entry={entry} />)}
+          {block.entries.map((entry) => <Message key={entry.key} entry={entry} />)}
         </section>
-      ) : (
-        messages.map((entry) => <Message key={entry.key} entry={entry} />)
-      )}
-    </Fragment>
-  ));
+      );
+    }
+    const { key, entry, sent } = block;
+    return (
+      <Message key={key} entry={entry} state={sent?.state}>
+        {sent && <Unanswered message={sent} connected={connected} beingRead={isBeingRead(sent, unanswered)} {...{ onRetry, onDiscard }} />}
+      </Message>
+    );
+  });
 });
 
-const Message = memo(function Message({ entry }: { entry: Entry }) {
+/** `children`: what stands under it in place of the time, as long as it has no answer. */
+const Message = memo(function Message({ entry, state = "", children }: { entry: Entry; state?: Outgoing["state"] | ""; children?: ReactNode }) {
   const { role, text, at, via, speaker, quote, image } = entry;
   const label = [entry.as, via, speaker, image && "Image"].filter(Boolean).join(" · ");
+  const element = useRef<HTMLElement>(null);
+  useLayoutEffect(() => arrive(element.current!, entry), []); // only what is new at the time
   return (
-    <article className={role === "user" ? "message user" : "message neuro"}>
+    <article ref={element} className={`message ${role === "user" ? "user" : "neuro"} ${state}`}>
       <span className="visually-hidden">{role === "user" ? "You:" : "Neuro:"}</span>
       {label && <p className="label">{label}</p>}
       {(text || quote) && (
@@ -540,9 +554,13 @@ const Message = memo(function Message({ entry }: { entry: Entry }) {
           {role === "user" ? text && <p>{plainReaction(text)}</p> : <Markdown text={text} />}
         </div>
       )}
-      <footer>
-        {at !== null && <time dateTime={new Date(at).toISOString()}>{timeLabel(at)}</time>}
-        {role === "assistant" && <CopyButton text={text} label="Copy message" />}
+      <footer role={children ? "status" : undefined}>
+        {children || (
+          <>
+            {at !== null && <time dateTime={new Date(at).toISOString()}>{timeLabel(at)}</time>}
+            {role === "assistant" && <CopyButton text={text} label="Copy message" />}
+          </>
+        )}
       </footer>
     </article>
   );
@@ -551,26 +569,27 @@ const Message = memo(function Message({ entry }: { entry: Entry }) {
 interface UnansweredProps {
   message: Outgoing;
   connected: boolean;
+  beingRead: boolean;
   onRetry: (message: Outgoing) => void;
   onDiscard: (message: Outgoing) => void;
 }
 
-function Unanswered({ message, connected, onRetry, onDiscard }: UnansweredProps) {
+function Unanswered({ message, connected, beingRead, onRetry, onDiscard }: UnansweredProps) {
+  if (message.state === "waiting") return null;
+  if (message.state === "lost") return <span>The connection was lost. Neuro may have answered: this is checked once it is back.</span>;
   return (
-    <article className={`message user ${message.state}`}>
-      <span className="visually-hidden">You:</span>
-      <div className="body"><p>{message.text}</p></div>
-      <footer role="status">
-        {message.state === "lost" && <span>The connection was lost. Neuro may have answered: this is checked once it is back.</span>}
-        {message.state === "failed" && (
-          <>
-            <span className="reason">{message.problem}</span>
-            <button className="btn" disabled={!connected} onClick={() => onRetry(message)}>Retry</button>
-            <button className="btn plain" onClick={() => onDiscard(message)}>Discard</button>
-          </>
-        )}
-      </footer>
-    </article>
+    <>
+      <span className="reason">{message.problem}</span>
+      <button
+        className="btn" disabled={!connected || beingRead} onClick={() => onRetry(message)}
+        title={beingRead ? "Neuro reads it with your next message" : undefined}
+      >
+        Retry
+      </button>
+      {message.kept ? (
+        <button className="btn plain" title="Only hides it: Neuro still reads it with your next message" onClick={() => onDiscard(message)}>Hide</button>
+      ) : <button className="btn plain" onClick={() => onDiscard(message)}>Discard</button>}
+    </>
   );
 }
 
@@ -606,11 +625,13 @@ function Composer({ ref, text, offline, ready, onChange, onSend }: ComposerProps
       }}
     >
       <div className="measure">
-        <textarea
-          ref={ref} className="input" rows={1} placeholder="Message Neuro" aria-label="Message Neuro" aria-describedby="chat-offline"
-          value={text} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
-        />
-        <button className="btn primary" disabled={!canSend}>Send</button>
+        <div className="field">
+          <textarea
+            ref={ref} rows={1} placeholder="Message Neuro" aria-label="Message Neuro" aria-describedby="chat-offline"
+            value={text} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
+          />
+          <button className="btn primary send" aria-label="Send" title="Send (Enter)" disabled={!canSend}><Icon name="send" /></button>
+        </div>
         <p id="chat-offline" role="status">{offline}</p>
       </div>
     </form>

@@ -1,24 +1,23 @@
 .chat { display: grid; grid-template-columns: 264px minmax(0, 1fr); height: 100%; }
 .chat .measure { width: 100%; max-width: 808px; margin: 0 auto; padding: 0 24px; } /* 760px of text */
-.chat .problem { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 6px; font-size: 13px; }
 
 /* ------------------------------------------------------------------- chats */
 
 .chat .chats { display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 24px 6px 0 16px; border-right: 1px solid var(--line); }
 .chat .chats > :not(ul) { margin-right: 10px; } /* the list has a scrollbar there */
-.chat .chats > header { display: flex; align-items: center; justify-content: space-between; }
-.chat .chats .btn { flex: none; padding: 4px 12px; font-size: 13px; }
+.chat .chats > header { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
 .chat .chats .input { width: auto; }
-.chat .chats .problem { flex-wrap: wrap; }
+.chat .chats .empty { min-height: 0; padding: 24px 0; }
+.chat .chats .loading { width: auto; padding: 10px; }
 .chat .chats ul { flex: 1; min-height: 0; padding-bottom: 16px; overflow-y: auto; scrollbar-gutter: stable; }
-.chat .chats .open { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: 6px; color: var(--soft); text-align: left; cursor: pointer; }
+.chat .chats .open { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: var(--radius); color: var(--soft); text-align: left; cursor: pointer; }
 .chat .chats .open:focus-visible { outline-offset: -2px; }
-.chat .chats .open:hover { background: var(--raised); color: var(--text); }
+.chat .chats .open:hover { background: var(--hover); color: var(--text); }
 .chat .chats .open[aria-current] { background: var(--pressed); color: var(--text); }
 .chat .chats li { position: relative; }
-.chat .chats li:hover .open { background: var(--raised); color: var(--text); }
+.chat .chats li:hover .open { background: var(--hover); color: var(--text); }
 .chat .chats li:hover .open[aria-current] { background: var(--pressed); }
-.chat .chats .delete { position: absolute; top: 50%; right: 5px; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; transform: translateY(-50%); background: none; border: 0; border-radius: 5px; color: var(--soft); opacity: 0; cursor: pointer; }
+.chat .chats .delete { position: absolute; top: 50%; right: 5px; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; transform: translateY(-50%); background: none; border: 0; border-radius: var(--radius); color: var(--soft); opacity: 0; cursor: pointer; }
 .chat .chats li:hover .delete, .chat .chats .delete:focus-visible { opacity: 1; }
 .chat .chats .delete:hover { background: var(--pressed); color: var(--bad); }
 .chat .chats li:has(.delete):hover .when, .chat .chats li:has(.delete:focus-visible) .when { visibility: hidden; } /* the button is there */
@@ -26,74 +25,91 @@
 .chat .chats .when { flex: none; color: var(--quiet); font-size: 12px; }
 .chat .chats .unread { flex: none; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-.chat .confirm { width: 420px; max-width: calc(100vw - 48px); margin: auto; padding: 20px 22px; background: #101114; border: 1px solid var(--line-strong); border-radius: 10px; color: var(--text); }
-.chat .confirm::backdrop { background: rgba(0, 0, 0, 0.6); }
-.chat .confirm h2 { overflow-wrap: anywhere; }
-.chat .confirm p { margin-top: 10px; color: var(--soft); }
-.chat .confirm footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.chat .confirm .danger { border-color: var(--bad); color: var(--bad); }
-
 /* ------------------------------------------------------------ conversation */
 
 .chat .conversation { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .chat .conversation > header, .chat .composer { flex: none; overflow: hidden; scrollbar-gutter: stable both-edges; } /* as wide as the transcript */
-.chat .conversation > header { padding: 26px 0 12px; }
-.chat .conversation h2 { min-height: 1.25em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat .conversation > .problem { margin: 0 34px 8px; }
+.chat .conversation > header { padding: 24px 0 12px; }
+.chat .conversation h2 { height: 36px; font-size: 18px; line-height: 36px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat .conversation > .notice { flex: none; margin: 0 34px 8px; }
 .chat .transcript { position: relative; flex: 1; min-height: 0; }
 .chat .scroll { height: 100%; padding: 8px 0 12px; overflow-y: auto; scrollbar-gutter: stable both-edges; }
 .chat .scroll:focus-visible { outline-offset: -2px; }
 .chat .earlier { display: block; margin: 0 auto 16px; font-size: 13px; }
-.chat .newer { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: #101114; border-color: var(--line-strong); }
-.chat .newer:hover { background: #1b1d21; }
+.chat .newer { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: var(--float); border-color: var(--line-strong); box-shadow: var(--shadow-float); transition: opacity 150ms var(--out), translate 150ms var(--out), scale var(--fast), background-color var(--fast); }
+@starting-style { .chat .newer { opacity: 0; translate: 0 8px; } }
+.chat .newer:hover { background: var(--pressed); }
 .chat .day { display: flex; align-items: center; gap: 12px; margin: 8px 0 16px; color: var(--quiet); font-size: 12px; }
 .chat .day::before, .chat .day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 
-.chat .message { display: flex; flex-direction: column; font-size: 15px; overflow-wrap: anywhere; }
+.chat .message { display: flex; flex-direction: column; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
 .chat .message p { white-space: pre-wrap; }
 .chat .message.user { align-items: flex-end; }
-.chat .message.user .body { max-width: 82%; padding: 8px 14px; background: var(--pressed); border-radius: 12px; }
+.chat .message.user .body { max-width: 82%; padding: 8px 14px; background: var(--pressed); border-radius: var(--radius-bubble) var(--radius-bubble) 4px var(--radius-bubble); transition: background-color var(--base), opacity var(--base); }
+.chat .message.lost .body { opacity: 0.7; }
+.chat .message.failed .body { background: color-mix(in srgb, var(--bad) 12%, var(--raised)); }
 .chat .message .label { margin-bottom: 4px; color: var(--quiet); font-size: 12px; }
 .chat .message .quote { margin-bottom: 4px; color: var(--soft); font-size: 13px; }
-.chat .message footer { display: flex; align-items: center; gap: 10px; min-height: 26px; margin-bottom: 4px; color: var(--quiet); font-size: 12px; }
-.chat .message time, .chat .copy { opacity: 0; }
+.chat .message footer { display: flex; align-items: center; gap: 8px; min-height: 26px; margin-bottom: 6px; line-height: 1.5; color: var(--quiet); font-size: 12px; }
+.chat .message time, .chat .copy { opacity: 0; transition: opacity var(--fast), background-color var(--fast), color var(--fast); }
 .chat .message:hover time, .chat .message:hover .copy, .chat .message:focus-within time, .chat .message:focus-within .copy { opacity: 1; }
-.chat .copy { padding: 1px 6px; background: none; border: 0; border-radius: 4px; color: var(--quiet); font-size: 12px; cursor: pointer; }
+.chat .copy { min-height: 24px; padding: 1px 8px; background: none; border: 0; border-radius: var(--radius); color: var(--quiet); font-size: 12px; cursor: pointer; }
 .chat .copy:hover { background: var(--pressed); color: var(--text); }
-.chat .message.failed footer, .chat .message.lost footer { margin: 6px 0 12px; }
+.chat .message.failed footer, .chat .message.lost footer { flex-wrap: wrap; justify-content: flex-end; margin: 6px 0 14px; }
 .chat .message .reason { color: var(--bad); }
-.chat .message footer .btn { padding: 2px 10px; color: var(--text); }
+.chat .message footer .btn { padding: 3px 10px; color: var(--text); }
 
-.chat .other { margin: 4px 0 20px; padding: 10px 16px 0; border: 1px dashed var(--line-strong); border-radius: 10px; }
+.chat .other { margin: 4px 0 20px; padding: 10px 16px 0; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); }
 .chat .other .where { margin-bottom: 8px; color: var(--quiet); font-size: 12px; }
 .chat .other .where button { padding: 0; background: none; border: 0; color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; cursor: pointer; }
 .chat .other .where button:hover { text-decoration-color: currentcolor; }
 .chat .other .message { color: var(--soft); font-size: 14px; }
 
-.chat .thinking { padding: 2px 0 12px; color: var(--quiet); }
-.chat .thinking i { font-style: normal; animation: chat-thinking 1.4s infinite; }
-.chat .thinking i:nth-child(2) { animation-delay: 0.2s; }
-.chat .thinking i:nth-child(3) { animation-delay: 0.4s; }
-@keyframes chat-thinking { 0%, 60%, 100% { opacity: 0.2; } 30% { opacity: 1; } }
+/* Its room is there at once, but it shows only after a moment: an error often comes quickly. */
+.chat .thinking { display: flex; align-items: center; gap: 5px; height: 24px; margin-bottom: 12px; animation: chat-thinks var(--base) 300ms both; }
+.chat .thinking i { width: 6px; height: 6px; background: var(--mood); border-radius: 50%; animation: chat-thinking 1.2s ease-in-out infinite; }
+.chat .thinking i:nth-of-type(2) { animation-delay: 0.15s; }
+.chat .thinking i:nth-of-type(3) { animation-delay: 0.3s; }
+@keyframes chat-thinks { from { opacity: 0; } }
+@keyframes chat-thinking { 0%, 70%, 100% { opacity: 0.35; transform: none; } 35% { opacity: 1; transform: translateY(-2px); } }
 
 /* ---------------------------------------------------------------- markdown */
 
 .chat .markdown { display: grid; gap: 10px; }
 .chat .markdown li { display: flex; gap: 8px; margin-left: calc(var(--level) * 20px); white-space: pre-wrap; }
 .chat .markdown li + li { margin-top: 4px; }
-.chat .markdown .mark { flex: none; min-width: 12px; color: var(--quiet); }
+.chat .markdown .mark { flex: none; min-width: 14px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .chat .markdown code { font: 13px/1.5 var(--mono); }
 .chat .markdown :not(pre) > code { padding: 1px 5px; background: var(--pressed); border-radius: 4px; }
 .chat .markdown .code { position: relative; min-width: 0; }
-.chat .markdown pre { padding: 12px 14px; overflow-x: auto; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: normal; }
-.chat .markdown .code .copy { position: absolute; top: 6px; right: 6px; background: #101114; }
+.chat .markdown pre { padding: 12px 14px; overflow-x: auto; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-card); overflow-wrap: normal; }
+.chat .markdown .code .copy { position: absolute; top: 6px; right: 6px; background: var(--float); }
 .chat .markdown .cue, .chat .markdown .address { color: var(--quiet); }
+.chat .markdown .address { font-size: 13px; }
+.chat .markdown a { color: var(--accent); text-decoration-line: underline; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); text-underline-offset: 3px; transition: text-decoration-color var(--fast); }
+.chat .markdown a:hover { text-decoration-color: currentColor; }
+.chat .markdown a:focus-visible { border-radius: 2px; }
+.chat .markdown li > span { min-width: 0; }
 
 /* ---------------------------------------------------------------- composer */
 
+/* One field, with the button inside. Its edge shows the focus of the text. */
 .chat .composer { padding: 4px 0 0; }
-.chat .composer .measure { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0 8px; }
-.chat .composer textarea { field-sizing: content; max-height: 220px; padding: 9px 12px; resize: none; font-size: 15px; }
-.chat .composer textarea:focus-visible { outline: 0; border-color: var(--accent); }
-.chat .composer .btn { padding: 9px 18px; }
-.chat .composer p { grid-column: 1 / -1; height: 30px; padding-top: 5px; color: var(--quiet); font-size: 12.5px; } /* its room is kept, so nothing moves */
+.chat .composer .field { display: flex; align-items: flex-end; gap: 6px; padding: 5px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius-bubble); transition: border-color var(--fast), background-color var(--fast); }
+.chat .composer .field:hover { border-color: var(--quiet); }
+.chat .composer .field:has(textarea:focus-visible) { background: var(--float); border-color: var(--accent); }
+.chat .composer textarea { flex: 1; min-width: 0; field-sizing: content; max-height: min(220px, 34vh); padding: 6px 4px 6px 10px; background: none; border: 0; outline: 0; resize: none; font-size: 15px; line-height: 1.5; }
+.chat .composer textarea::placeholder { color: var(--quiet); }
+.chat .composer .send { display: grid; flex: none; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 9px; }
+.chat .composer .send:disabled { background: var(--pressed); border-color: transparent; color: var(--quiet); opacity: 1; }
+.chat .composer p { height: 30px; padding-top: 5px; color: var(--quiet); font-size: 13px; } /* its room is kept, so nothing moves */
+
+/* ----------------------------------------------------------- small windows */
+
+@media (max-width: 820px) {
+  .chat { grid-template-columns: 212px minmax(0, 1fr); }
+  .chat .chats { padding-left: 12px; }
+  .chat .measure { padding: 0 14px; }
+  .chat .conversation > .notice { margin: 0 24px 8px; }
+  .chat .message.user .body { max-width: 90%; }
+}
