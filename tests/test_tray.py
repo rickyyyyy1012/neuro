@@ -252,7 +252,7 @@ def test_the_icon_and_its_menu(world: World, tmp_path: Path, monkeypatch: pytest
     tray.run()
     icon, = built
     assert list(icon.menu) == ["Open Discord", "Open Brain", "Status", "Restart Bot", "Quit Neuro"]
-    assert icon.image.size == (64, 64) and icon.visible
+    assert icon.image.size == (32, 32) and icon.image.mode == "RGBA" and icon.visible
     icon.menu["Quit Neuro"](icon, None)
     deadline = time.monotonic() + 5
     while not icon.stopped and time.monotonic() < deadline:

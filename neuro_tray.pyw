@@ -33,7 +33,8 @@ INSTANCE_NAME = "neuro-chat-tray"
 HEALTH_TIMEOUT_S = 1.0
 STATUS_TIMEOUT_S = 5.0
 WATCH_INTERVAL_S = 2.0
-ICON_SIZE = 64
+ICON_SIZE = 32  # one of those in the file
+ICON_PATH = Path(__file__).resolve().parent / "desktop" / "src-tauri" / "icons" / "icon.ico"  # the desktop app's, made by scripts/make_icon.py
 LOCK_SLACK_S = 60.0  # the clock may be set while Windows starts
 SERVICE, BOT = "service", "bot"
 NAMES = {SERVICE: "The companion service", BOT: "The Discord bot"}
@@ -276,15 +277,12 @@ class Tray:
 
 
 def icon_image() -> Any:
-    """Neuro: a matte black ball with two white eyes."""
-    from PIL import Image, ImageDraw
+    """Neuro: a black ball with two white eyes, in a ring of colours."""
+    from PIL import Image
 
-    image = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.ellipse((1, 1, 62, 62), fill=(18, 18, 20, 255), outline=(90, 90, 96, 255), width=2)  # seen on a dark taskbar
-    for left in (17, 37):
-        draw.ellipse((left, 22, left + 10, 42), fill=(255, 255, 255, 255))
-    return image
+    with Image.open(ICON_PATH) as file:
+        file.size = (ICON_SIZE, ICON_SIZE)
+        return file.convert("RGBA")
 
 
 def main() -> int:

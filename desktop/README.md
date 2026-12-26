@@ -89,4 +89,4 @@ start of the service. Set `NEURO_DEV_UI_PORT` for another port than 1420.
 | Pages | `npm test` |
 | Rust | `cargo test` in `src-tauri`. Also `cargo clippy --all-targets`, after `rustup component add clippy` |
 
-The icon is the tray's. To change it: `npm run tauri icon <a square PNG>`, then keep only `icon.ico` and `icon.png`.
+The icon is also that of the Python tray. To change it: edit `scripts/make_icon.py`, run it (it needs Pillow and numpy), and build the app again.
