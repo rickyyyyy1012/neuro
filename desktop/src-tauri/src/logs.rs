@@ -7,19 +7,23 @@ use std::path::Path;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
-const MAX_LOG_BYTES: u64 = 1024 * 1024; // a log larger than this is started over
+const MAX_LOG_BYTES: u64 = 1024 * 1024; // a log larger than this is put aside, see `open`
 const BLOCK: u64 = 64 * 1024;
 const MAX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
 
-/// The file to write to, with a first line that says who started the process.
+/// The file to write to, with a first line that says who started the process. One that is too long becomes
+/// `<name>.old.log` first: after a crash the reason may be in it.
 pub fn open(path: &Path) -> io::Result<File> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    if fs::metadata(path).is_ok_and(|file| file.len() > MAX_LOG_BYTES) {
-        File::create(path)?;
-    }
+    let old = path.with_extension("old.log");
+    // If another process still writes to it, it goes on in the same file.
+    let moved = fs::metadata(path).is_ok_and(|file| file.len() > MAX_LOG_BYTES) && fs::rename(path, &old).is_ok();
     let mut log = OpenOptions::new().create(true).append(true).open(path)?;
+    if moved && let Some(old) = old.file_name() {
+        writeln!(log, "--- what was here before is in {}", old.display())?;
+    }
     writeln!(log, "--- {} started by neuro.exe", local_time())?;
     Ok(log)
 }
@@ -91,10 +95,14 @@ mod tests {
             open(&path).unwrap();
             assert!(fs::metadata(&path).unwrap().len() > old as u64);
         }
-        open(&path).unwrap(); // now it is larger
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("--- 2") && text.ends_with(" started by neuro.exe\n"), "{text}");
-        assert_eq!(text.lines().count(), 1);
+        for crash in ["first crash", "second crash"] {
+            fs::write(&path, "x".repeat(MAX_LOG_BYTES as usize) + crash).unwrap();
+            open(&path).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.starts_with("--- what was here before is in service.old.log\n--- 2"), "{text}");
+            assert!(text.ends_with(" started by neuro.exe\n") && text.lines().count() == 2, "{text}");
+            assert!(fs::read_to_string(path.with_file_name("service.old.log")).unwrap().ends_with(crash));
+        }
     }
 
     #[test]

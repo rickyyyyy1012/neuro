@@ -9,7 +9,7 @@ use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Url, WebviewUrl};
 
 use crate::supervisor::{ServiceInfo, State, Supervisor};
-use crate::{BLACK, MAIN, lock};
+use crate::{GROUND, MAIN, lock};
 
 const LABEL: &str = "brain";
 
@@ -101,7 +101,7 @@ fn place(
         let window = app.get_window(MAIN).ok_or(tauri::Error::WindowNotFound)?;
         let allowed = brain.allowed.clone();
         let page = WebviewBuilder::new(LABEL, WebviewUrl::External(new.clone()))
-            .background_color(BLACK)
+            .background_color(GROUND)
             .focused(false)
             // Not even a reload: the page has taken the token out of its address by then.
             .on_navigation(move |to| lock(&allowed).as_ref() == Some(to))

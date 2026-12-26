@@ -467,7 +467,7 @@ class ChatApp(App[None]):
                 assert self.memory is not None
                 self.memory.add_turn("user", user_text)
                 self.memory.add_turn("assistant", full_response)
-                await self.memory.maybe_summarize(self._summarize_via_provider)
+                self._update_summary()
         except Exception as exc:  # noqa: BLE001
             if self.is_streaming:
                 self._set_streaming(False)
@@ -479,6 +479,16 @@ class ChatApp(App[None]):
                 self._set_streaming(False)
             self._refresh_counter()
             log.scroll_end(animate=False)
+
+    @work(group="summary")  # not exclusive: this runs after every reply, and would end a summary that is being made
+    async def _update_summary(self) -> None:
+        """In a worker of its own: the next message can be sent meanwhile, and one of the two would be lost."""
+        assert self.memory is not None
+        try:
+            await self.memory.maybe_summarize(self._summarize_via_provider)
+        except Exception as exc:  # noqa: BLE001
+            self._add_entry("error", str(exc) or exc.__class__.__name__)
+        self._refresh_counter()
 
     # ---------------------------------------------------------------- actions
 
@@ -509,7 +519,7 @@ class ChatApp(App[None]):
         self.config.ui.theme = name
         try:
             persist_ui_theme(self.config_path, name)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # ValueError: config.toml has a typo. It is left as it is
             self.notify(f"Theme not saved: {exc}", severity="warning", timeout=3, markup=False)
         self.notify(f"Theme: {name}", timeout=1.5)
 
@@ -634,7 +644,7 @@ class ChatApp(App[None]):
             request_id = event.get("request_id")
             code = str(event.get("error") or "error")
             if request_id and request_id == self._pending_request:
-                self._request_failed(request_id, SERVICE_ERROR_TEXT.get(code, f"Companion error: {code}"))
+                self._request_failed(request_id, SERVICE_ERROR_TEXT.get(code) or f"Companion error: {event.get('detail') or code}")
             return
         if kind == "user_message":
             # Typed on another client (Discord); its reply follows as a normal "reply".

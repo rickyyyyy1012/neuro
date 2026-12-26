@@ -24,8 +24,10 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 ureq = { version = "3", default-features = false }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

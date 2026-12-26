@@ -2,16 +2,17 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 use crate::logs;
@@ -19,6 +20,7 @@ use crate::logs;
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 const BOT_LOCK: &str = "bot.lock"; // in memory_dir: the pid of the running Discord bot
+const LOCK_SLACK: u64 = 60 * 10_000_000; // a minute: the clock may be set while Windows starts
 
 /// How to start one of the two.
 #[derive(Clone, Debug, PartialEq)]
@@ -154,30 +156,47 @@ pub fn ask_all(processes: Vec<Background>, timeout: Duration) -> Vec<Background>
 
 /// Whether a Discord bot runs, whoever started it.
 pub fn bot_is_up(memory_dir: &Path) -> bool {
-    let pid = fs::read_to_string(memory_dir.join(BOT_LOCK)).ok().and_then(|text| text.trim().parse().ok());
-    pid.is_some_and(|pid: u32| pid > 0 && is_python(pid))
+    let lock = memory_dir.join(BOT_LOCK);
+    let pid = fs::read_to_string(&lock).ok().and_then(|text| text.trim().parse().ok());
+    let Some((program, created)) = pid.filter(|pid| *pid > 0).and_then(running_program) else {
+        return false;
+    };
+    let is_python =
+        program.file_name().and_then(OsStr::to_str).is_some_and(|name| name.to_lowercase().starts_with("python"));
+    is_python && fs::metadata(&lock).is_ok_and(|lock| wrote(created, lock.last_write_time()))
 }
 
-/// Whether the process runs, and is a Python: Windows gives the pid of an ended process to a new one.
-fn is_python(pid: u32) -> bool {
+/// Whether a process of that age can have written the file. Windows gives the pid of an ended process to a new one,
+/// which may be a Python too: our own service, for example.
+fn wrote(created: u64, written: u64) -> bool {
+    created <= written.saturating_add(LOCK_SLACK)
+}
+
+/// The exe of a process that runs, and when it was created, in the time of Windows files (0 if that is not known).
+fn running_program(pid: u32) -> Option<(PathBuf, u64)> {
     let mut name = [0u16; 1024];
     let (mut size, mut code) = (name.len() as u32, 0);
+    let (mut created, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
     // SAFETY: the handle is checked and closed, and the buffer is as long as `size` says.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return false;
+            return None;
         }
         let known = GetExitCodeProcess(process, &mut code) != 0
             && code == STILL_ACTIVE as u32
             && QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut size) != 0;
+        let [exit, kernel, user] = &mut other;
+        if GetProcessTimes(process, &mut created, exit, kernel, user) == 0 {
+            created = FILETIME::default();
+        }
         CloseHandle(process);
         if !known {
-            return false;
+            return None;
         }
     }
-    let path = PathBuf::from(String::from_utf16_lossy(&name[..size as usize]));
-    path.file_name().and_then(OsStr::to_str).is_some_and(|name| name.to_lowercase().starts_with("python"))
+    let created = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+    Some((PathBuf::from(String::from_utf16_lossy(&name[..size as usize])), created))
 }
 
 #[cfg(test)]
@@ -259,5 +278,19 @@ mod tests {
             fs::write(&lock, content).unwrap();
             assert!(!bot_is_up(temp.path()), "{content}");
         }
+    }
+
+    #[test]
+    fn a_process_that_is_younger_than_the_lock_did_not_write_it() {
+        let temp = TempDir::new();
+        let lock = temp.path().join(BOT_LOCK);
+        fs::write(&lock, "").unwrap();
+        let written = fs::metadata(&lock).unwrap().last_write_time();
+        let (program, created) = running_program(std::process::id()).unwrap();
+        assert_eq!(program.file_name(), std::env::current_exe().unwrap().file_name());
+        assert!(created > 0 && created <= written, "{created} {written}");
+        assert!(wrote(created, written));
+        assert!(wrote(created, created - LOCK_SLACK / 2), "the clock was set");
+        assert!(!wrote(created, created - 2 * LOCK_SLACK));
     }
 }
