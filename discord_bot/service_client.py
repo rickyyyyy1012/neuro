@@ -21,6 +21,7 @@ from core.service_link import ServiceInfo, find_service
 
 log = logging.getLogger("discord_bot.service")
 
+BOT_PROCESS = uuid.uuid4().hex  # tells the service whether a bot that comes back is the same one, or was started anew
 BACKOFF_BASE_S = 1.0
 BACKOFF_MAX_S = 10.0
 REQUEST_TIMEOUT_S = 10.0
@@ -69,7 +70,7 @@ class ServiceClient:
             self._http = aiohttp.ClientSession()
         try:
             self._ws = await self._http.ws_connect(
-                f"{info.base_url}/ws", params={"client": "discord"}, headers=info.auth, max_msg_size=MAX_MSG_BYTES
+                f"{info.base_url}/ws", params={"client": "discord", "bot": BOT_PROCESS}, headers=info.auth, max_msg_size=MAX_MSG_BYTES
             )
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             raise ServiceUnavailable(type(exc).__name__) from None

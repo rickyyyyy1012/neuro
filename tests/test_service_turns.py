@@ -52,8 +52,8 @@ async def running(tmp_path: Path, brain: Brain, **kw: Any) -> AsyncIterator[Any]
     base = f"http://127.0.0.1:{await server.start(port=0, background=False)}"
     try:
         async with aiohttp.ClientSession() as session:
-            def connect(client: str = "discord") -> Any:
-                return session.ws_connect(f"{base}/ws", params={"token": server.token, "client": client})
+            def connect(client: str = "discord", **more: str) -> Any:
+                return session.ws_connect(f"{base}/ws", params={"token": server.token, "client": client, **more})
 
             yield SimpleNamespace(server=server, connect=connect)
     finally:
@@ -164,23 +164,55 @@ async def test_the_error_goes_to_the_bot_that_asked_again(tmp_path: Path) -> Non
             assert [(e["error"], e["request_id"]) for e in await everything(bot)] == [("RuntimeError", "r2")]
 
 
-async def test_asked_again_after_the_reply_was_posted(tmp_path: Path) -> None:
-    brain, clock = Brain(), SimpleNamespace(now=1000.0)
-    async with running(tmp_path, brain, clock=lambda: clock.now) as it:
-        async with it.connect() as bot:
-            await bot.send_json(ask("hi", "r1"))
+@pytest.mark.parametrize("process", [{}, {"bot": "new"}])
+async def test_the_same_words_after_a_kept_reply_are_a_new_message(tmp_path: Path, process: dict[str, str]) -> None:
+    brain = Brain()
+    async with running(tmp_path, brain) as it:
+        async with it.connect(**({"bot": "old"} if process else {})) as bot:
+            await bot.send_json(ask("ok", "r1"))
             await _until(lambda: brain.started)
         await _until(lambda: not it.server.discord_connected())
-        async with it.connect() as bot:
+        brain.gate.set()
+        await _until(lambda: it.server._answers)  # noqa: SLF001
+        async with it.connect(**process) as bot:
+            assert [e["request_id"] for e in await everything(bot)] == ["r1"]
+            await bot.send_json(ask("ok", "r2"))
+            await _until(lambda: len(brain.calls) == 2)
+
+
+async def test_the_same_words_from_the_same_bot_during_the_turn_are_a_new_message(tmp_path: Path) -> None:
+    """It asks again with the ids it knows, so another id is another message."""
+    brain = Brain()
+    async with running(tmp_path, brain) as it:
+        async with it.connect(bot="one") as bot:
+            await bot.send_json(ask("ok", "r1"))
+            await _until(lambda: brain.started)
+        await _until(lambda: not it.server.discord_connected())
+        async with it.connect(bot="one") as bot:
+            await bot.send_json(ask("ok", "r1"))
+            await bot.send_json(ask("ok", "r2"))
+            await _until(lambda: len(it.server._waiting) == 1)  # noqa: SLF001
             brain.gate.set()
-            await _until(lambda: not it.server._busy.locked())  # noqa: SLF001
+            await _until(lambda: len(brain.calls) == 2 and not it.server._busy.locked())  # noqa: SLF001
+            assert [e["request_id"] for e in await everything(bot)] == ["r1", "r2"]
+
+
+async def test_a_reply_that_was_sent_but_not_read_answers_all_its_messages(tmp_path: Path) -> None:
+    brain = Brain(can_start_over=True)
+    async with running(tmp_path, brain) as it:
+        async with it.connect(bot="one") as bot:
+            await bot.send_json(ask("one", "r1"))
+            await _until(lambda: brain.started)
+            await bot.send_json(ask("two", "r2"))
+            await _until(lambda: brain.started == ["one", "one\ntwo"])
+            brain.gate.set()
+            await _until(lambda: it.server._answers and not it.server._busy.locked())  # noqa: SLF001
+        async with it.connect(bot="one") as bot:
+            await bot.send_json(ask("one", "r1"))
+            await bot.send_json(ask("two", "r2"))
             [reply] = await everything(bot)
-            assert (reply["reply"], reply["channel_id"]) == ("you said: hi", 7)
-            await bot.send_json(ask("hi", "r2"))
-            [end] = await everything(bot)
-            assert (end["reply"], end["request_id"]) == ("", "r2")  # nothing to post, but no "typing…" for ever
-            await bot.send_json(ask("hi", "r3"))  # now they do mean it
-            await _until(lambda: not it.server._busy.locked() and len(brain.started) == 2)  # noqa: SLF001
+            assert (reply["reply"], reply["request_id"], reply["merged"]) == ("you said: one\ntwo", "r1", ["r2"])
+    assert len(brain.started) == 2
 
 
 async def test_two_pictures_without_a_word_are_not_the_same_question(tmp_path: Path) -> None:

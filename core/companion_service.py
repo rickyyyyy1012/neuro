@@ -10,6 +10,7 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 - ``GET  /ws?token=...``              -> WebSocket (see "WS messages"). Bad token -> 401 before upgrade.
                                          ``&client=terminal|discord|other`` tags the client. No tag, or
                                          an unknown one, = ``other``, which behaves like a terminal.
+                                         ``&bot=<any id>``: of the bot's process, to tell a new one from one that is back.
 - ``GET  /tts/{id}?token=...``        -> ``audio/mpeg`` for a reply id, sent while it is made; 404 if unknown.
 - the endpoints of the plug-in features (``core/features/_registry.py``), with the same token. Those of the desktop app:
   ``GET /settings`` and ``POST /settings``, ``POST /keys`` (``settings_api``), ``GET /memory/list`` (``memory_list``),
@@ -82,8 +83,8 @@ WS messages, server -> client:
   typed turn comes only just before its reply. What the bot asked is also dropped when its connection ends: it asks
   again when it is back. A turn that cannot be dropped any more goes on, and its reply is kept for ``KEEP_ANSWERS_S``: a
   bot that connects gets it, with the ``channel_id`` of the question. If the bot asks the same again meanwhile (the same
-  ``request_id``, or after a restart the same text in the same chat), there is no second turn. The one reply has the new
-  ``request_id`` then, or if it was sent already, an empty ``reply`` ends the waiting for the new one.
+  ``request_id``, or while the turn runs, from a bot that was started anew, the same text in the same chat), there is no
+  second turn. The one reply has the new ``request_id`` then, and ``merged`` has all the others.
 - ``{"type": "error", "error", "detail"?, "request_id"?, "merged"?}`` (to the sender only). ``busy``: too many are waiting. ``timeout``: the turn
   took over two minutes and was given up. ``detail`` is our own Gemini error text, e.g. the invalid-JSON snippet.
 
@@ -183,7 +184,6 @@ SEND_TIMEOUT_S = 5.0  # a client that takes nothing for this long is dropped
 STOP_TURN_S = 5.0  # what a turn that changed something gets to finish when the service stops. The launcher kills after 10 s
 KEEP_ANSWERS_S = 600.0  # how long a reply waits for the bot that asked for it
 MAX_ANSWERS = 20  # that are remembered for that
-ASKED_AGAIN_S = 60.0  # how long after a kept reply the same text is the same question. Later the user means it
 TYPED_SOURCES = ("terminal", "discord")  # a turn of these starts over with what is typed next
 MERGED_SOURCES = ("terminal", "discord", "discord-voice")  # what a person says in pieces
 MAX_RESTARTS = 3  # of one turn, for messages that come while the model thinks; each costs a request. More wait
@@ -390,6 +390,16 @@ def _lines(*texts: str) -> str:
 def _request_ids(data: dict[str, Any]) -> list[str]:
     """Of the message, and of those that became one turn with it. The newest is last."""
     return [*data.get("merged", ()), *([str(data["request_id"])] if data.get("request_id") else ())]
+
+
+def _same_request(asked: dict[str, Any], data: dict[str, Any]) -> bool:
+    return bool(data.get("request_id")) and str(data["request_id"]) in _request_ids(asked)
+
+
+def _asked_as(data: dict[str, Any], asked: dict[str, Any]) -> dict[str, Any]:
+    """The ids for the answer to ``asked`` if it goes to ``data``: that one, and all the others, which it answers too."""
+    ids = dict.fromkeys([*_request_ids(asked), *_request_ids(data)])
+    return {"request_id": data.get("request_id"), "merged": [one for one in ids if one != str(data.get("request_id"))]}
 
 
 def _question(data: dict[str, Any]) -> tuple[Any, ...]:
@@ -916,6 +926,7 @@ class CompanionService:
                 if kind != "chat":
                     await self._send(ws, {"type": "error", "error": "unknown_type"})
                     continue
+                data["bot"] = request.query.get("bot")
                 data["client"] = kind_tag  # it may be gone when its message has its turn
                 source = self._input_source(kind_tag, data)
                 is_watch, is_reaction = source == "watch", source == "discord-reaction"
@@ -962,37 +973,30 @@ class CompanionService:
         ws, data = entry
         if self._thinking is not None and self._is_repeated(self._thinking[0], data):
             (_, asked), task = self._thinking
-            ids = [one for one in dict.fromkeys([*_request_ids(asked), *_request_ids(data)]) if one != str(data.get("request_id"))]
             # The answer goes by the id that the bot knows now, so it finds the channel and the message.
-            self._thinking = (ws, {**asked, "request_id": data.get("request_id"), "merged": ids}), task
+            self._thinking = (ws, {**asked, **_asked_as(data, asked)}), task
             return True
         now = self.clock()
         for answer in self._answers:
-            asker = answer.entry[0]
-            if now - answer.at > KEEP_ANSWERS_S or not self._is_repeated(answer.entry, data):
+            # Only by the id: once a bot has the reply, the same words are a new message.
+            if now - answer.at > KEEP_ANSWERS_S or not _same_request(answer.entry[1], data):
                 continue
-            same_id = data.get("request_id") and str(data["request_id"]) in _request_ids(answer.entry[1])
-            if not same_id and answer.got_by and (asker in answer.got_by or now - answer.at > ASKED_AGAIN_S):
-                continue  # it was answered in the usual way, or some time ago: the user says it once more
-            event = {**answer.event, "request_id": data.get("request_id")}
-            if ws in answer.got_by:
-                if same_id:
-                    return True
-                event = {**event, "reply": "", "speak": False}  # it was posted, so this only ends the "typing…"
-                event.pop("react", None)
-                answer.at = 0.0  # not a third time
-            answer.got_by.add(ws)
-            await self._send(ws, event)
+            if ws not in answer.got_by:
+                answer.got_by.add(ws)
+                await self._send(ws, {**answer.event, **_asked_as(data, answer.entry[1])})
             return True
         return False
 
     def _is_repeated(self, entry: Entry, data: dict[str, Any]) -> bool:
-        """Whether ``data`` asks the same as ``entry``. By its text only if who asked that is gone: people do say things twice."""
+        """Whether ``data`` asks the same as ``entry``. By its text only if another bot process asked
+        that, and is gone: people do say things twice."""
         asker, asked = entry
         if asked.get("client") != "discord":
             return False
-        if data.get("request_id") and str(data["request_id"]) in _request_ids(asked):
+        if _same_request(asked, data):
             return True
+        if data.get("bot") and data["bot"] == asked.get("bot"):
+            return False  # that bot still knows its ids, so this is a new message
         # A picture without a word looks like any other.
         return asker not in self._sockets and _question(asked) == _question(data) and bool(_question(data)[-1])
 
