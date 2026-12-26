@@ -48,6 +48,8 @@ REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 TYPING_TIMEOUT_S = 780.0
 SERVICE_LOST_S = 30.0  # how long a service that went away may take to come back before the user hears of it
 UNREAD_S = 24 * 3600.0  # how long a message that got no answer waits for the service, or the next one of the same person
+LATE_START = "[written "  # the remark before such a message begins with this
+OLD_PICTURE = "[the picture is from then, not from now]"
 LATE_AFTER = timedelta(minutes=10)  # a missed message that is older says so
 ERROR_TEXT = {
     "busy": "Still answering the last messages. Try again in a moment.",
@@ -62,6 +64,8 @@ ERROR_TEXT = {
 }
 UNHEARD = ("busy", "timeout")  # errors before or without the brain, which keeps what it could not answer by itself
 HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded", "unknown_chat")  # nobody keeps these: the next message would fail too
+IMAGE_ONLY = "[image]"  # what the chat has for a picture without a word (``IMAGE_MARK`` in core/brain.py)
+VOICE_NOTE = "[voice note] "  # what features/voice_notes.py puts before what is said in one
 NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
 KEPT = " I kept what you wrote: I'll read it once I can, or together with your next message."
 
@@ -93,7 +97,7 @@ def _late_remark(at: datetime, now: datetime) -> list[str]:
         return []
     minutes = round((now - at).total_seconds() / 60)
     ago = f"{minutes} minutes" if minutes < 90 else f"{round(minutes / 60)} hours"
-    return [f"[written {ago} ago, while you were offline]"]
+    return [f"{LATE_START}{ago} ago, while you were offline]"]
 
 
 def _lines(parts: Iterable[str]) -> str:
@@ -206,10 +210,15 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         if first.at is not None and last.at is not None and first.at > last.at:  # one that the bot missed is found later
             first, last = last, first
         ids, image = first.ids + last.ids, last.extra.get("image") or first.extra.get("image")
-        if first.text == last.text:
+        remark = _late_remark(first.at, last.at) if first.at is not None and last.at is not None else []
+        if first.text == last.text and not remark:
             return replace(last, ids=ids, extra={**last.extra, "image": image})
         own = [each.text if each.own is None else each.own for each in (first, last)]
-        return replace(last, text=_lines((first.text, last.text)), own=_lines(own), ids=ids, extra={**last.extra, "image": image})
+        old_picture = [OLD_PICTURE] if remark and image is not None and last.extra.get("image") is None else []
+        if first.text.startswith(LATE_START) or not (first.text or old_picture):  # it says so already, or there is nothing left of it
+            remark = []
+        text = _lines((*remark, *old_picture, first.text, last.text))
+        return replace(last, text=text, own=_lines(own), ids=ids, extra={**last.extra, "image": image})
 
     def _dealt_with(self, channel: Any, ids: Iterable[int]) -> None:
         """These messages of the owner need nothing any more. What is older and still waits keeps the mark behind it."""
@@ -308,7 +317,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         for key, turn in sorted(waiting, key=lambda item: item[1].at or now):
             since = turn.at or now
             try:
-                has_it = bool(turn.text) and self._has(await self._entries(turn.extra["chat_id"]), turn.text, since, whole=True)
+                has_it = bool(turn.text) and self._has(await self._entries(turn.extra["chat_id"]), turn.text, since)
             except ServiceUnavailable:
                 return  # gone again: all of them go on waiting
             if (kept := self._unread.get(key)) is None or kept[0] is not turn:
@@ -411,13 +420,30 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         if not messages:
             return []
         entries = await self._entries(self.config.chat_for(messages[-1].channel.id) or "")
-        if self._has(entries, messages[-1].clean_content.strip(), messages[-1].created_at):
-            return []
-        for number in range(len(messages) - 1, 0, -1):
-            text = messages[number - 1].clean_content.strip()
-            if text and self._has(entries, text, messages[number - 1].created_at, whole=True):
+        words = {text for message in messages if (text := message.clean_content.strip())}
+        for number in range(len(messages), 0, -1):
+            if self._is_there(entries, messages[number - 1], words):
                 return messages[number:]
         return messages
+
+    def _is_there(self, entries: list[dict[str, Any]], message: Any, words: set[str]) -> bool:
+        """Whether the chat has this message. ``words`` are the texts that may have become one turn with it."""
+        since = message.created_at
+        if text := message.clean_content.strip() or _lines(described(message)):
+            return self._has(entries, text, since)
+        for entry in entries:  # only files: the chat has their names, the picture mark, or what is said in them
+            if entry["role"] != "user" or not _is_after(entry["ts"], since):
+                continue
+            content = entry["content"]
+            if any(f"[attachment: {attachment.filename}" in content for attachment in message.attachments):
+                return True
+            kinds = {str(attachment.content_type or "").split("/")[0] for attachment in message.attachments}
+            if "audio" in kinds and VOICE_NOTE in content:
+                return True
+            # A screenshot has the mark too, so another text than what was written with it is another picture.
+            if "image" in kinds and entry.get("image") and (content == IMAGE_ONLY or words.intersection(content.split("\n"))):
+                return True
+        return False
 
     async def _entries(self, chat_name: str) -> list[dict[str, Any]]:
         """The messages of a chat, by its id or title."""
@@ -425,11 +451,11 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         return (await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None) or []
 
     @staticmethod
-    def _has(entries: list[dict[str, Any]], text: str, since: datetime, *, whole: bool = False) -> bool:
-        """Whether something with this text of the user is among them since then. ``whole``: on lines of its own."""
-        text = f"\n{text}\n" if whole else text
+    def _has(entries: list[dict[str, Any]], text: str, since: datetime) -> bool:
+        """Whether the user's messages since then have this text, on lines of its own: "ok" is not in "ok thanks"."""
         return any(
-            entry["role"] == "user" and text in f"\n{entry['content']}\n" and _is_after(entry["ts"], since) for entry in entries
+            entry["role"] == "user" and f"\n{text}\n" in f"\n{entry['content']}\n" and _is_after(entry["ts"], since)
+            for entry in entries
         )
 
     async def _unarchive(self, thread: Any) -> None:

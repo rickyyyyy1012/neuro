@@ -380,3 +380,68 @@ async def test_closing_the_bot_is_no_error(caplog: pytest.LogCaptureFixture) -> 
     await bot.close()
     await asyncio.sleep(0.01)
     assert bot.exit_code == 0 and "ended for good" not in caplog.text
+
+
+# ------------------------------------------------ old ones, and what the chat has
+
+
+@pytest.mark.parametrize(("minutes", "late"), [(200, True), (2, False)])
+async def test_an_old_kept_message_says_its_age_when_it_goes_along(minutes: float, late: bool) -> None:
+    bridge, channel, service = _bridge()
+    picture = FakeAttachment("a.png", "image/png", b"png")
+    service.up = False
+    await bridge.on_message(_message("look", channel=channel, at=_at(minutes), attachments=(picture,)))
+    service.up = True
+    await bridge.on_message(_message("hi", channel=channel, at=_at(0)))
+    sent, = service.sent
+    remark = f"[written 3 hours ago, while you were offline]\n{bridge_module.OLD_PICTURE}\n" if late else ""
+    assert sent["text"] == f"{remark}look\nhi" and sent["image"] == (b"png", "image/png")
+    assert sent.get("typed", sent["text"]) == "look\nhi"
+    bridge.stop_all_typing()
+
+
+async def test_the_same_words_hours_later_are_two_messages() -> None:
+    bridge, channel, service = _bridge()
+    service.up = False
+    await bridge.on_message(_message("you there?", channel=channel, at=_at(200)))
+    service.up = True
+    await bridge.on_message(_message("you there?", channel=channel, at=_at(0)))
+    assert service.sent[0]["text"] == "[written 3 hours ago, while you were offline]\nyou there?\nyou there?"
+    bridge.stop_all_typing()
+
+
+PHOTO = FakeAttachment("a.png", "image/png", b"png")
+VOICE, PAPER = FakeAttachment("v.ogg", "audio/ogg"), FakeAttachment("a.pdf", "application/pdf")
+
+
+@pytest.mark.parametrize(("text", "files", "content", "image", "known"), [
+    ("ok", (), "ok thanks, look", False, False),
+    ("ok", (), "first\nok", False, True),
+    ("", (PHOTO,), "something else", False, False),
+    ("", (PHOTO,), "look at my screen", True, False),  # a screenshot
+    ("", (PHOTO,), "[image]", True, True),
+    ("", (VOICE,), "something else", False, False),
+    ("", (VOICE,), "[voice note] hello", False, True),
+    ("", (PAPER,), "something else", False, False),
+    ("", (PAPER,), "[attachment: a.pdf (you cannot open it)]", False, True),
+])
+async def test_what_the_chat_has_of_a_missed_message(text: str, files: Any, content: str, image: bool, known: bool) -> None:
+    channel = FakeChannel()
+    channel.past = [_message(text, channel=channel, at=_at(3), attachments=files)]
+    entry = {"ts": _at(2).isoformat(), "role": "user", "content": content, **({"image": "True"} if image else {})}
+    bot = _new_bot(channel)
+    bot.service.responses = {"/history/list": [{"chat_id": "c1", "title": "Companion"}], "/history/c1/messages": [entry]}
+    await bot.on_ready()
+    await bot.close()
+    assert len(bot.service.sent) == (0 if known else 1)
+
+
+async def test_a_photo_that_was_one_turn_with_a_text_is_known_too() -> None:
+    channel = FakeChannel()
+    channel.past = [_message("look", channel=channel, at=_at(4)), _message("", channel=channel, at=_at(3), attachments=(PHOTO,))]
+    bot = _new_bot(channel)
+    entry = {"ts": _at(2).isoformat(), "role": "user", "content": "look", "image": "True"}
+    bot.service.responses = {"/history/list": [{"chat_id": "c1", "title": "Companion"}], "/history/c1/messages": [entry]}
+    await bot.on_ready()
+    await bot.close()
+    assert bot.service.sent == []

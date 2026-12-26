@@ -291,6 +291,7 @@ async def test_a_voice_note_that_was_answered_is_not_heard_again(world: World) -
         return True
 
     await world.say("")
+    world.room.past[-1].attachments = [types.SimpleNamespace(filename="voice-message.ogg", content_type="audio/ogg", size=5)]
     world.service.history.append(world.service.history.create_chat("Companion"), "user", "[voice note] hey")  # type: ignore[union-attr]
     await world.start_bot(takes)
     assert heard == [] and world.room.sent == []

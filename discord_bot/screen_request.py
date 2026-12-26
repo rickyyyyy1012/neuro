@@ -32,26 +32,31 @@ _ASKS = re.compile("|".join((
     r"\b(?:take|grab|make|get) (?:a |another |one more )?(?:screenshot|screen shot|screen capture)\b",
     r"\b(?:look|see) (?:at )?what i am (?:looking at|watching|seeing|doing)\b",
 )))
-_SAYS_NO = re.compile(r"\b(?:do not|never|stop|cannot|can not|should not|will not|would not|could not|have not|has not|is not|are not|no need to|"
-                      r"without|did not|was not|were not|no idea|no clue|not sure) (?:\w+ ){0,3}$"
-                      r"|\byou not $"
+# Only words like these may stand between: "this will not open, look at my screen" often has no comma, and is a request.
+_REALLY = r"(?:(?:even|ever|just|really|always|already|also|quickly|usually|often|only|exactly|probably) )?"
+_A = r"(?:a|an|another|one) (?:(?:quick|good|close|closer|long|brief|short|little|proper|second|last|nice) )?"
+_SAYS_NO = re.compile(r"\b(?:do not|never|stop|cannot|can not|should not|no need to|without|did not|was not|were not) (?:\w+ ){0,3}$"
+                      rf"|\b(?:will|would|could|have|has|is|are|you) not {_REALLY}$"
                       r"|\bhow (?:to|do i|do you|can i|would i) (?:\w+ )?$"  # "how do I take a screenshot"
-                      r"|\b(?:how|why|when) (?:\w+ )?(?:do|does|did|can|could|would|will|are|were) (?:i|you|we) (?:\w+ ){0,2}$")
+                      rf"|\b(?:how|why|when) (?:\w+ )?(?:do|does|did|can|could|would|will|are|were) (?:i|you|we) {_REALLY}$")
 # What somebody does or did, not what Neuro should do. All of these are matched against the words before the request.
 _REPORTS = re.compile("|".join((
-    r"\b(?:did|were|had|have) you (?:\w+ )?$",
-    r"\b(?:when|whenever|while|after|before|once|until|unless|since) you (?:\w+ )?$",
-    r"\b(?:let|lets|makes?|made|making|watch|watched|saw) (?:us|me|him|her|them) (?:(?!know )\w+ )?$",
-    r"\blet us (?:\w+ )?$",
-    r"\b(?:had|took|taking|having|got) (?:a|an|another|one) (?:\w+ )?$",  # "I had a look at my screen"
-    r"\b(?:asked|asks|told|tells|said|says|knows|knew|sees) (?:(?!you\b|neuro\b)\w+ ){0,3}$",
-    r"\b(?:tell|show|send|give|teach) you (?:\w+ )?$",  # "I can tell you what is on my screen"
-    r"\bi (?:\w+ )?(?:like|love|hate|know|understand|see|saw|remember|forgot|enjoy) $",
-    r"\b(?:this|that|it|here|which) is (?:\w+ )?$",
+    rf"\b(?:did|were|had|have) you {_REALLY}$",
+    rf"\b(?:when|whenever|while|after|before|once|until|unless|since) you {_REALLY}$",
+    rf"\b(?:let|lets|makes?|made|making|watch|watched|saw) (?:us|me|him|her|them) {_REALLY}(?:go )?$",
+    rf"\b(?:had|took|taking|having|got) {_A}$",  # "I had a look at my screen"
+    r"(?<!\bi )\b(?:asked|told|said|asks|tells|says|knows|knew|sees) $",  # but "I said look at my screen"
+    r"\b(?:asked|told|asks|tells) (?:us|me|him|her|them|everyone|people) $",
 )))
-_TAKES_A = re.compile(r"\b(?:have|take|get|give) (?:a|an|another|one) (?:\w+ )?$")  # "take a quick" before "look at my screen"
+_REPORTS_WHAT = re.compile("|".join((  # the same, before "what is on my screen"
+    r"\b(?:tell|show|send|give|teach) you $",
+    rf"\bi {_REALLY}(?:like|love|hate|know|understand|see|saw|remember|forgot|enjoy) $",
+    rf"\b(?:this|that|it|here|which) is {_REALLY}$",
+    r"\b(?:no idea|no clue|not sure) $",
+)))
+_TAKES_A = re.compile(rf"\b(?:have|take|get|give) {_A}$")  # "take a quick" before "look at my screen"
 _IDIOM = re.compile(r"\byou (?:should|must|have to|got to) $")  # "you should see my screen, it is huge"
-_STATES = re.compile(r" (?:is|was|looks|does|has|will) ")  # "what is on my screen is private"
+_STATES = re.compile(r" (?:is|was|looks|does|has|will) (?!it\b|this\b|that\b|there\b)")  # "what is on my screen is private"
 _SUBJECTS = frozenset("i we he she they people who someone somebody anyone anybody everyone everybody nobody".split())
 _OTHERS = _SUBJECTS | {"me", "us", "him", "her", "them"}
 _NEURO = frozenset(("you", "neuro"))
@@ -106,7 +111,7 @@ def _is_asked(sentence: str, found: re.Match[str]) -> bool:
         return False
     if found[0].startswith("see ") and _IDIOM.search(before):
         return False
-    if found[0].startswith("what ") and _STATES.match(sentence[found.end():]):
+    if found[0].startswith("what ") and (_REPORTS_WHAT.search(before) or _STATES.match(sentence[found.end():])):
         return False
     return not _is_about_somebody_else(_TAKES_A.sub("", before))
 
