@@ -1,10 +1,12 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { type Api, ApiError, readProblem } from "../lib/api";
 import {
   ago, count, dateTime, factLabels, type FactSort, number, parseTime, searchFacts, searchTalks, shorten, sortFacts,
 } from "../lib/format";
+import { Loading } from "../lib/loading";
+import { fadeIn, fadeOut } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { Fact, FactAction, FactList, Talk } from "../lib/types";
@@ -22,7 +24,9 @@ const PROBLEMS: Record<string, string> = {
   unreachable: "No answer from Neuro. It may not have been done.",
 };
 
-let lastSort: FactSort = "newest"; // the page is gone while another one is shown
+// The page is gone while another one is shown. When it comes back, it begins with what it had, and asks for the new list meanwhile.
+let lastSort: FactSort = "newest";
+const lastLists = new Map<boolean, FactList>(); // by whether it is that of the forgotten ones
 
 const memories = (value: number) => count(value, "memory", "memories");
 
@@ -31,7 +35,7 @@ export default function MemoryPage() {
   const toast = useToast();
   const [talks, setTalks] = useState(false); // her notes on conversations, instead of the memories
   const [forgotten, setForgotten] = useState(false);
-  const [list, setList] = useState<FactList | null>(null);
+  const [list, setList] = useState<FactList | null>(() => lastLists.get(false) ?? null);
   const [failed, setFailed] = useState(""); // why the list could not be read
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [undoable, setUndoable] = useState<ReadonlyMap<string, Fact>>(new Map()); // just forgotten, still in the list
@@ -51,6 +55,7 @@ export default function MemoryPage() {
     try {
       const next = await from.facts("all", forgotten);
       if (request !== requests.current) return;
+      lastLists.set(forgotten, next);
       setList((old) => ({ ...next, facts: keepSame(old?.facts ?? [], next.facts) }));
       setFailed("");
     } catch (error) {
@@ -77,7 +82,7 @@ export default function MemoryPage() {
     setTalks(false);
     if (state === forgotten) return;
     setForgotten(state);
-    setList(null);
+    setList(lastLists.get(state) ?? null);
     setFailed("");
     setUndoable(new Map());
     setHeld(new Map());
@@ -90,6 +95,7 @@ export default function MemoryPage() {
     setBusy(new Set(acting.current));
     try {
       await api.factAction(action, id);
+      lastLists.delete(!forgotten); // it goes from one to the other
       if (latest.current.forgotten !== forgotten) return; // the other list is open now
       const row = rowOf(rows.current, id);
       const focused = row?.contains(document.activeElement);
@@ -229,7 +235,7 @@ export default function MemoryPage() {
             ))}
           </ul>
         ) : (
-          <div className="empty"><Nothing {...{ info, api, list, failed, forgotten, query, chosen }}
+          !list && api && !failed ? <Loading rows={6} /> : <div className="empty"><Nothing {...{ info, api, list, failed, forgotten, query, chosen }}
             onRetry={() => api && void load(api)} onClear={clear} /></div>
         )}
       </div>
@@ -246,12 +252,12 @@ function Nothing({ info, api, list, failed, forgotten, query, chosen, onRetry, o
   }
   if (list) {
     return forgotten
-      ? <p>Nothing is forgotten. What you forget goes here, and you can bring it back.</p>
-      : <p>No memories yet. Neuro picks things up while you talk.</p>;
+      ? <><h2>Nothing is forgotten</h2><p>What you forget goes here, and you can bring it back.</p></>
+      : <><h2>No memories yet</h2><p>Neuro picks things up while you talk.</p></>;
   }
   if (!api && info?.state === "down") return <><p>Neuro's service is not running.</p>{info.problem && <p>{info.problem}</p>}</>;
   if (failed) return <><p>{failed}</p><button className="btn" onClick={onRetry}>Try again</button></>;
-  return <p role="status">{api ? "Loading…" : "Waiting for Neuro's service…"}</p>;
+  return <p role="status">Waiting for Neuro's service…</p>;
 }
 
 interface RowProps {
@@ -276,12 +282,19 @@ const Row = memo(function Row({ fact, now, guest, state, actions, idle, onAct, o
       timer = window.setTimeout(() => {
         const inUse = row.current?.matches(":hover, :has(:focus-visible)"); // somebody is about to use it
         if (inUse) wait(1000);
-        else onExpire(id);
+        else fadeOut(row.current, () => onExpire(id));
       }, ms);
     };
     wait(UNDO_MS);
     return () => window.clearTimeout(timer);
   }, [state, id, onExpire]);
+
+  // Its words and buttons changed places. Not for a whole list that comes: only for a row that was there.
+  const before = useRef(state);
+  useLayoutEffect(() => {
+    if (before.current !== state && row.current) fadeIn(row.current);
+    before.current = state;
+  }, [state]);
 
   const learned = parseTime(fact.created_at);
   const recalled = parseTime(fact.last_retrieved);

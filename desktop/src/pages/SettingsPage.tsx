@@ -5,6 +5,7 @@ import {
 } from "react";
 
 import type { Api } from "../lib/api";
+import { Loading } from "../lib/loading";
 import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
 import {
@@ -150,7 +151,7 @@ export default function SettingsPage() {
               <p>{problem}</p>
               <button className="btn" onClick={() => void load()}>Try again</button>
             </div>
-          ) : <p className="empty">Loading…</p>}
+          ) : <Loading rows={6} />}
       </div>
     );
   }

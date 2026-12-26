@@ -11,6 +11,7 @@ import { parseTime } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { type Drafts, keep, readKept } from "../lib/kept";
 import { CopyButton, Markdown } from "../lib/markdown";
+import { Loading } from "../lib/loading";
 import { arrive, useReorder } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
@@ -224,7 +225,7 @@ export default function ChatPage({ active }: { active: boolean }) {
         )}
         <Transcript
           key={state.view} entries={entries} unanswered={unanswered} connected={connected} isNew={openId === null}
-          loading={history === null && !loadProblem ? (offline ?? "Loading…") : null} onRetry={retry} onDiscard={discard} onOpen={open}
+          loading={history === null && !loadProblem} offline={offline} onRetry={retry} onDiscard={discard} onOpen={open}
         />
         <Composer
           ref={composer} text={draft} offline={offline} ready={openId !== undefined}
@@ -275,8 +276,7 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
   };
 
   let note: string | null = null;
-  if (!chats) note = loading && !problem ? "Loading…" : null;
-  else if (!shown.length) note = query ? "No chat has this title." : "No chats yet.";
+  if (chats && !shown.length) note = query ? "No chat has this title." : "No chats yet.";
 
   return (
     <aside className="chats">
@@ -294,6 +294,7 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
           <button className="btn small" onClick={onRetry}>Try again</button>
         </p>
       )}
+      {!chats && loading && !problem && <Loading />}
       {note && <p className="empty">{note}</p>}
       <ul ref={list} aria-label="Chats" onKeyDown={onArrow}>
         {shown.map((chat) => {
@@ -383,14 +384,16 @@ interface TranscriptProps {
   unanswered: Outgoing[];
   connected: boolean;
   isNew: boolean;
-  loading: string | null;
+  loading: boolean;
+  /** Why nothing comes now. */
+  offline: string | null;
   onRetry: (message: Outgoing) => void;
   onDiscard: (message: Outgoing) => void;
   onOpen: (chatId: string) => void;
 }
 
 const Transcript = memo(function Transcript(props: TranscriptProps) {
-  const { entries, unanswered, connected, isNew, loading, onRetry, onDiscard, onOpen } = props;
+  const { entries, unanswered, connected, isNew, loading, offline, onRetry, onDiscard, onOpen } = props;
   const [limit, setLimit] = useState(SHOWN);
   const atEnd = useRef(true);
   const shownFrom = useRef(0);
@@ -409,7 +412,7 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
   const empty = !entries.length && !unanswered.length;
   return (
     <div className="transcript">
-      <div className="scroll" ref={box} tabIndex={0} role="log" aria-label="Messages" aria-busy={loading !== null}>
+      <div className="scroll" ref={box} tabIndex={0} role="log" aria-label="Messages" aria-busy={loading}>
         <div className="measure" ref={content}>
           {first > 0 && (
             <button
@@ -422,7 +425,12 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
               Show earlier messages
             </button>
           )}
-          {empty && <p className="empty">{loading ?? (isNew ? "Say something to start a new chat." : "Nothing was said here yet.")}</p>}
+          {empty && (loading ? (offline ? <p className="empty">{offline}</p> : <Loading rows={5} />) : (
+            <div className="empty">
+              <h2>{isNew ? "A new chat" : "Nothing here yet"}</h2>
+              <p>{isNew ? "Say something, and it begins." : "Nothing was said in this chat so far."}</p>
+            </div>
+          ))}
           <Entries entries={shown} {...{ unanswered, connected, onRetry, onDiscard, onOpen }} />
           {unanswered.some((message) => message.state === "waiting") && (
             <p className="thinking"><span className="visually-hidden">Neuro is thinking</span><i /><i /><i /></p>

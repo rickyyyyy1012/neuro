@@ -95,6 +95,14 @@ select.input option { background: var(--float); }
 .empty > * { max-width: 46ch; }
 .empty > h2 { color: var(--text); }
 .empty > .btn { margin-top: 10px; color: var(--text); }
+
+/* Rows without words, which stand still. Only after a moment, or a quick answer would flash. */
+.loading { display: grid; align-content: start; gap: 22px; width: 100%; max-width: 640px; padding: 14px 2px; animation: loading-shows var(--base) 200ms both; }
+.loading i { height: 10px; background: var(--pressed); border-radius: 5px; }
+.loading i:nth-of-type(odd) { width: 72%; }
+.loading i:nth-of-type(even) { width: 48%; }
+@keyframes loading-shows { from { opacity: 0; } }
+
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Above the chat's message box, and never in the way of the mouse. */

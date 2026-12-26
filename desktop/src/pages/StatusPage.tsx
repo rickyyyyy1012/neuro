@@ -3,6 +3,7 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useL
 import {
   ago, clock, count, dateTime, droppedLines, duration, modelRows, number, parseTime, percent, quotaNote, share,
 } from "../lib/format";
+import { Loading } from "../lib/loading";
 import { type LogName, logTail, type ServiceInfo } from "../lib/native";
 import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
@@ -15,10 +16,13 @@ const LOG_LINES = 200;
 const LINE_PX = 18; // as in status.css
 const LOGS: Record<LogName, string> = { service: "service.log", bot: "discord_bot.log" };
 
+let last: { status: Status; at: number } | null = null; // to begin with, when the page is opened again
+const lastLogs = new Map<LogName, string[]>();
+
 export default function StatusPage() {
   const { info, api } = useService();
-  const [status, setStatus] = useState<Status | null>(null);
-  const [updated, setUpdated] = useState(0);
+  const [status, setStatus] = useState(last?.status ?? null);
+  const [updated, setUpdated] = useState(last?.at ?? 0);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async (signal: AbortSignal) => {
@@ -26,8 +30,9 @@ export default function StatusPage() {
     try {
       const next = await api.status();
       if (signal.aborted) return;
+      last = { status: next, at: Date.now() };
       setStatus(next);
-      setUpdated(Date.now());
+      setUpdated(last.at);
       setFailed(false);
     } catch {
       if (!signal.aborted) setFailed(true);
@@ -237,7 +242,7 @@ function Dial({ label, value }: { label: string; value: number }) {
       aria-valuetext={percent(filled)}>
       <svg viewBox="0 0 80 72" aria-hidden="true">
         <path d={ARC} pathLength={100} />
-        {filled > 0 && <path className="fill" d={ARC} pathLength={100} strokeDasharray={`${filled * 100} 200`} />}
+        <path className="fill" d={ARC} pathLength={100} style={{ strokeDasharray: `${filled * 100} 200`, opacity: filled > 0 ? 1 : 0 }} />
         <text x="40" y="46">{percent(filled)}</text>
       </svg>
       <span aria-hidden="true">{label}</span>
@@ -260,14 +265,16 @@ function Log() {
       if (signal.aborted) return;
       const pre = block.current;
       atEnd.current = !pre || pre.scrollHeight - pre.scrollTop - pre.clientHeight < LINE_PX;
-      setLog({ name, lines: text ? text.replace(/\n$/, "").split(/\r?\n/) : [], failed: false });
+      const lines = text ? text.replace(/\n$/, "").split(/\r?\n/) : [];
+      lastLogs.set(name, lines);
+      setLog({ name, lines, failed: false });
     } catch {
       if (!signal.aborted) setLog((old) => (old?.name === name ? { ...old, failed: true } : { name, lines: [], failed: true }));
     }
   }, [name]);
   usePolling(load);
 
-  const lines = log?.name === name ? log.lines : null; // not those of the other log
+  const lines = log?.name === name ? log.lines : lastLogs.get(name) ?? null; // not those of the other log
   useLayoutEffect(() => {
     const pre = block.current;
     if (!pre || !lines) return;
@@ -292,7 +299,7 @@ function Log() {
       {lines && lines.length > 0 ? (
         <pre ref={block} tabIndex={0} role="region" aria-label={LOGS[name]}>{lines.join("\n")}</pre>
       ) : (
-        <p className="empty">{lines ? "Nothing in this log." : "Loading…"}</p>
+        <div className="none">{lines ? <p className="empty">Nothing in this log.</p> : <Loading />}</div>
       )}
     </section>
   );

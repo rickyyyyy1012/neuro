@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useS
 import { type Api, readProblem } from "../lib/api";
 import { ACTIONS, byDay, changesNothing, chatChange, fileSize, fileTree, restoreCommand, type TreeNode } from "../lib/backups";
 import { ago, count, dateTime, factLabels, number, parseTime, searchFacts, timeOfDay } from "../lib/format";
+import { Loading } from "../lib/loading";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { BackupChanges, BackupContents, BackupInfo, BackupSide, Fact, RestoreAction } from "../lib/types";
@@ -46,7 +47,8 @@ function useLoaded<T>(read: ((api: Api) => Promise<T>) | null): Loaded<T> {
 function Waiting({ of: { failed, retry } }: { of: Loaded<unknown> }) {
   const { api, info } = useService();
   if (failed) return <div className="empty" role="alert"><p>{failed}</p><button className="btn" onClick={retry}>Try again</button></div>;
-  return <div className="empty" role="status">{api ? "Loading…" : info?.state === "down" ? "Neuro's service is not running." : "Waiting for Neuro's service…"}</div>;
+  if (api) return <Loading />;
+  return <div className="empty" role="status">{info?.state === "down" ? "Neuro's service is not running." : "Waiting for Neuro's service…"}</div>;
 }
 
 const when = (raw: string | null) => {
@@ -72,7 +74,7 @@ export default function BackupsPage() {
         {backups && <button className="btn" onClick={list.retry}>Refresh</button>}
       </header>
       {!backups ? <Waiting of={list} /> : !backup ? (
-        <div className="empty"><p>No backups yet. Neuro makes them while she runs, unless “Make backups” is switched off in Settings.</p></div>
+        <div className="empty"><h2>No backups yet</h2><p>Neuro makes them while she runs, unless “Make backups” is switched off in Settings.</p></div>
       ) : (
         <div className="split">
           <nav className="picker" aria-label="Backups">

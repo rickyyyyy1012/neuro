@@ -7,6 +7,8 @@
 .chat .chats > :not(ul) { margin-right: 10px; } /* the list has a scrollbar there */
 .chat .chats > header { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
 .chat .chats .input { width: auto; }
+.chat .chats .empty { min-height: 0; padding: 24px 0; }
+.chat .chats .loading { width: auto; padding: 10px; }
 .chat .chats ul { flex: 1; min-height: 0; padding-bottom: 16px; overflow-y: auto; scrollbar-gutter: stable; }
 .chat .chats .open { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: var(--radius); color: var(--soft); text-align: left; cursor: pointer; }
 .chat .chats .open:focus-visible { outline-offset: -2px; }
