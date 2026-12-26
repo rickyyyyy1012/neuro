@@ -5,7 +5,17 @@
       "Bash(python -m app:*)",
       "Bash(python scripts:*)",
       "Bash(pip install:*)",
-      "Bash(git:*)"
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git switch:*)",
+      "Bash(git merge-tree:*)",
+      "Bash(git ls-files:*)",
+      "Bash(git rev-parse:*)",
+      "Bash(git worktree list:*)"
     ]
   }
 }
