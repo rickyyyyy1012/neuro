@@ -104,6 +104,51 @@ function widthOf(text, font) { // of a label, in pixels
 const labelsTouch = (a, b) => a.labelX <= b.labelX + b.labelWidth && b.labelX <= a.labelX + a.labelWidth
   && Math.abs(a.labelY - b.labelY) <= 19;
 
+// Faint dust far behind the memories. It only gives depth when the map turns: no name, no meaning, and it cannot be pointed at.
+const SKY_POINTS = 900;
+const SKY_RADIUS = [8, 18]; // the camera sees as far as 20
+
+function makeSky() {
+  const position = new Float32Array(3 * SKY_POINTS);
+  const seed = new Float32Array(SKY_POINTS);
+  let last = 7; // the same sky each time
+  const next = () => (last = (last * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < SKY_POINTS; i += 1) {
+    const height = 2 * next() - 1;
+    const turn = 2 * Math.PI * next();
+    const far = SKY_RADIUS[0] + (SKY_RADIUS[1] - SKY_RADIUS[0]) * next();
+    const flat = Math.sqrt(1 - height * height);
+    position.set([far * flat * Math.cos(turn), far * height, far * flat * Math.sin(turn)], 3 * i);
+    seed[i] = next();
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
+  geometry.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
+  const material = new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 }, uPixels: { value: Math.min(2, window.devicePixelRatio || 1) } },
+    vertexShader: `
+      attribute float aSeed; uniform float uTime; uniform float uPixels; varying float vLight; varying float vSeed;
+      void main() {
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = uPixels * (1.6 + 2.6 * aSeed * aSeed);
+        vLight = (0.28 + 0.5 * aSeed) * (0.72 + 0.28 * sin(uTime * (0.4 + aSeed) + 40.0 * aSeed));
+        vSeed = aSeed;
+      }`,
+    fragmentShader: `
+      varying float vLight; varying float vSeed;
+      void main() {
+        float disc = smoothstep(0.5, 0.1, length(gl_PointCoord - 0.5));
+        vec3 color = mix(vec3(0.62, 0.80, 1.0), vec3(0.78, 0.70, 1.0), step(0.6, fract(vSeed * 13.0)));
+        gl_FragColor = vec4(color, disc * vLight);
+      }`,
+    transparent: true, depthTest: false, depthWrite: false,
+  });
+  const sky = new THREE.Points(geometry, material);
+  sky.frustumCulled = false;
+  sky.renderOrder = -10;
+  return sky;
+}
+
 export class Cloud {
   // Throws if there is no WebGL. `labels` is an element over the canvas; the callbacks get a node id or null.
   constructor(canvas, labels, { onHover, onSelect }) {
@@ -111,10 +156,10 @@ export class Cloud {
     this.labels = labels;
     this.onHover = onHover;
     this.onSelect = onSelect;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // the colours are used as they are written
     const ground = hexToRgb(BACKGROUND);
-    this.renderer.setClearColor(new THREE.Color(...ground), 1);
+    this.renderer.setClearColor(new THREE.Color(...ground), 0); // the light behind it comes from app.css
     this.scene = new THREE.Scene();
     this.world = new THREE.Group();
     this.scene.add(this.world);
@@ -138,6 +183,8 @@ export class Cloud {
     this.lights = add(new THREE.Points(geometryOf(1, POINT_ATTRIBUTES), material(POINT_VERTEX, POINT_FRAGMENT)), 1); // along the edges
     this.dots = add(new THREE.Points(geometryOf(1, POINT_ATTRIBUTES), material(POINT_VERTEX, POINT_FRAGMENT)), 2);
 
+    this.sky = makeSky();
+    this.scene.add(this.sky);
     this.stars = new Map(); // node id -> what is drawn for it
     this.starList = []; // the same ones, sorted by depth in each frame
     this.edges = []; // [{a, b, own, sentAt, sentFrom}]: its two stars, its alpha, and the light on it
@@ -468,6 +515,8 @@ export class Cloud {
     this.last = now;
     this.isStill = this.still.matches;
     this.moveCamera(now);
+    this.sky.material.uniforms.uTime.value = this.isStill ? 0 : now / 1000;
+    this.sky.position.copy(this.camera.position).multiplyScalar(0.8); // it follows, so that it stays far away
     this.uniforms.uGlow.value += (this.glow - this.uniforms.uGlow.value) * this.ease(6);
     this.placeStars(now);
     this.drawStars();
