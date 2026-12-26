@@ -17,11 +17,11 @@
         "title": "Neuro",
         "width": 1100,
         "height": 720,
-        "minWidth": 1100,
-        "minHeight": 720,
+        "minWidth": 720,
+        "minHeight": 560,
         "center": true,
         "theme": "Dark",
-        "backgroundColor": "#000000"
+        "backgroundColor": "#0C0C0D"
       }
     ],
     "security": {

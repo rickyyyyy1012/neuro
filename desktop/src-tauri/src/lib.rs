@@ -8,7 +8,9 @@ mod brain;
 mod client;
 mod config;
 mod logs;
+mod native;
 mod paths;
+mod placement;
 mod process;
 mod service_file;
 mod supervisor;
@@ -30,7 +32,9 @@ use brain::{Bounds, Brain};
 use supervisor::{Part, ServiceInfo, Supervisor, Worker};
 
 const MAIN: &str = "main"; // the window, and our own webview in it
-const BLACK: Color = Color(0, 0, 0, 255); // like in tauri.conf.json, so that nothing flashes white
+const GROUND: Color = Color(0x0c, 0x0c, 0x0d, 255); // like in tauri.conf.json and base.css, so that nothing flashes
+const HIDDEN: &str = "--hidden"; // start in the tray, for a shortcut in the Startup folder
+const STARTED_AGAIN: &str = "NEURO_STARTED_AGAIN"; // by `exit`: the user wants to see the window, whatever the arguments say
 const MAX_TAIL_LINES: usize = 5000;
 
 /// The user has started the app while it was quitting, which can take 10 seconds and cannot be seen.
@@ -94,11 +98,12 @@ pub fn run() {
     let (supervisor, worker) = Supervisor::new(paths::find_root(), !without_bot);
     let app = tauri::Builder::default()
         // First: a second start ends here, before it does anything else.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| second_start(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| second_start(app, &args)))
         .plugin(tauri_plugin_http::init())
         .manage(supervisor)
         .manage(Brain::default())
         .manage(StartAgain::default())
+        .manage(placement::Noted::default())
         .invoke_handler(tauri::generate_handler![
             service_info, restart_service, restart_bot, log_tail, brain_show, brain_hide
         ])
@@ -114,6 +119,7 @@ pub fn run() {
                 api.prevent_close();
                 hide_window(window.app_handle());
             }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => placement::note(window),
             WindowEvent::ScaleFactorChanged { .. } => {
                 let app = window.app_handle().clone();
                 thread::spawn(move || brain::place_again(&app));
@@ -124,6 +130,7 @@ pub fn run() {
     match app {
         Ok(app) => app.run(|app, event| {
             if let RunEvent::Exit = event {
+                placement::save(app);
                 app.state::<Supervisor>().end_session(); // only if Windows ends the app: "Quit Neuro" has done it before
             }
         }),
@@ -135,9 +142,13 @@ fn set_up(app: &mut App, worker: Worker) -> tauri::Result<()> {
     let own = [Url::parse("http://tauri.localhost").ok(), app.config().build.dev_url.clone().filter(|_| tauri::is_dev())];
     let own = own.map(|url| url.map(|url| url.origin()));
     let window = app.config().app.windows[0].clone();
-    WebviewWindowBuilder::from_config(app, &window)?
+    let main = WebviewWindowBuilder::from_config(app, &window)?
+        .visible(false) // until it is in its place
         .on_navigation(move |to| own.contains(&Some(to.origin()))) // our page has access to Neuro: nothing else in its place
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(|url, _| {
+            native::open_link(&url); // a link in a message
+            NewWindowResponse::Deny
+        })
         .browser_accelerator_keys(tauri::is_dev()) // F5 would lose drafts. Copy, paste, undo and the like stay.
         .on_page_load(|window, load| {
             if load.event() == PageLoadEvent::Started {
@@ -146,6 +157,13 @@ fn set_up(app: &mut App, worker: Worker) -> tauri::Result<()> {
             }
         })
         .build()?;
+    native::colour_title_bar(&main);
+    let _ = placement::restore(&main); // or it opens where it always did
+    if starts_hidden(env::args(), env::var_os(STARTED_AGAIN).is_some()) {
+        let _ = app.get_webview(MAIN).map(|webview| webview.hide()); // like in `hide_window`
+    } else {
+        show_window(app.handle());
+    }
     let (changed, changes) = mpsc::channel();
     tray::create(app.handle(), changed.clone(), changes)?;
     let app = app.handle().clone();
@@ -160,23 +178,34 @@ fn set_up(app: &mut App, worker: Worker) -> tauri::Result<()> {
 /// without `hide` our page would go on asking for the status, and the brain page drawing. The brain page goes altogether,
 /// for its memory.
 fn hide_window(app: &AppHandle) {
+    placement::save(app);
     let _ = app.get_window(MAIN).map(|window| window.hide());
     let _ = app.get_webview(MAIN).map(|webview| webview.hide());
     let app = app.clone();
     thread::spawn(move || brain::close(&app));
 }
 
-fn second_start(app: &AppHandle) {
+fn starts_hidden(mut args: impl Iterator<Item = String>, again: bool) -> bool {
+    !again && args.any(|arg| arg == HIDDEN)
+}
+
+fn second_start(app: &AppHandle, args: &[String]) {
     if app.state::<Supervisor>().is_quitting() {
         app.state::<StartAgain>().0.store(true, Ordering::Relaxed);
-    } else {
+    } else if !args.iter().any(|arg| arg == HIDDEN) {
         show_window(app);
     }
 }
 
 /// After everything has stopped.
 fn exit(app: &AppHandle) {
-    if app.state::<StartAgain>().0.load(Ordering::Relaxed) { app.request_restart() } else { app.exit(0) }
+    if app.state::<StartAgain>().0.load(Ordering::Relaxed) {
+        // SAFETY: on Windows this is safe at any time. The new process gets our arguments, and with them `--hidden`.
+        unsafe { env::set_var(STARTED_AGAIN, "1") };
+        app.request_restart();
+    } else {
+        app.exit(0);
+    }
 }
 
 fn show_window(app: &AppHandle) {
@@ -198,9 +227,13 @@ fn could_not_start(error: &tauri::Error) {
     popup(&format!("Neuro could not start: {error}"));
 }
 
+/// For Windows: UTF-16 with a zero at the end.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
 /// A small message box. Blocks until it is closed.
 fn popup(text: &str) {
-    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
     // SAFETY: both texts end with a zero and live until the box is closed.
     unsafe {
         MessageBoxW(
@@ -222,4 +255,17 @@ fn keep_loopback_direct() {
     direct.push_str("127.0.0.1,localhost");
     // SAFETY: nothing else runs yet.
     unsafe { env::set_var("NO_PROXY", direct) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_starts_hidden_only_when_asked_and_not_after_quitting() {
+        let args = |more: &[&str]| ["neuro.exe"].iter().chain(more).map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert!(!starts_hidden(args(&[]).into_iter(), false));
+        assert!(starts_hidden(args(&["--hidden"]).into_iter(), false));
+        assert!(!starts_hidden(args(&["--hidden"]).into_iter(), true));
+    }
 }

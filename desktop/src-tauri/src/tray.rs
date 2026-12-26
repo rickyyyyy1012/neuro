@@ -10,10 +10,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::supervisor::{Part, ServiceInfo, State, Supervisor};
-use crate::{MAIN, client, exit, popup, show_window};
+use crate::{MAIN, client, exit, placement, popup, show_window};
 
 const ID: &str = "tray";
 const NOT_RUNNING: &str = "service not running";
+const BUSY: &str = "service busy"; // it runs, but did not answer in time, e.g. while it makes a backup
 /// The status line is made anew when the mouse comes to the icon. This is only for a menu that is opened in another way.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
 
@@ -83,6 +84,7 @@ fn restart(app: &AppHandle, part: Part) {
 
 /// Everything that can be seen goes at once. The app ends when what it has started has stopped.
 fn quit(app: &AppHandle) {
+    placement::save(app);
     if let Some(window) = app.get_window(MAIN) {
         let _ = window.hide();
     }
@@ -130,10 +132,10 @@ fn trouble(info: &ServiceInfo) -> Option<&'static str> {
     }
 }
 
-/// "41/1000 · energy 72% · mischief 41%". Older services have other names for the two numbers.
+/// Of a service that runs: "41/1000 · energy 72% · mischief 41%". Older services have other names for the two numbers.
 fn status_line(status: Option<&Value>) -> String {
     let Some(status) = status else {
-        return NOT_RUNNING.to_owned();
+        return BUSY.to_owned();
     };
     let number = |names: [&str; 2]| {
         names.iter().find_map(|name| status.get(name)?.as_u64()).map_or("?".to_owned(), |number| number.to_string())
@@ -178,7 +180,7 @@ mod tests {
 
     #[test]
     fn the_status_line_without_an_answer_or_with_an_odd_one() {
-        assert_eq!(status_line(None), "service not running");
+        assert_eq!(status_line(None), "service busy");
         for odd in [json!({}), json!([]), json!({"ok_count": "7", "mood": null})] {
             assert_eq!(status_line(Some(&odd)), "?/? · energy ? · mischief ?");
         }
