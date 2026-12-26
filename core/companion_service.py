@@ -24,7 +24,8 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          "facts_guest"}`` (null: it is off, or cannot be read now), ``consolidation_last``
                                          (null: never), ``bot_connected``, ``bot_in_voice``, ``voice_muted``, ``active_chat``
                                          ``{"chat_id", "title"}`` (where turns without a chat go; the id is null until that
-                                         chat exists) and ``chats_count``.
+                                         chat exists), ``chats_count``, and with backups on ``backup`` ``{"last_at", "error"}``
+                                         (null: none yet, and nothing is wrong).
 - ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
 - ``GET  /history/{chat_id}/messages?token=...`` -> ``[{"ts", "role", "content"}]``; 404 if unknown.
 - ``POST /history/append`` ``{"chat_id", "speaker", "turns": [{"role", "content"}]}`` -> ``{"ok", "appended"}``: turns without a
@@ -43,13 +44,17 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
 WS messages, client -> server:
 
 - ``{"type": "chat", "text", "image_b64"?, "image_mime"?, "chat_id"?, "request_id"?, "source"?,
-  "reply_to"?, "speaker"?, "channel_id"?}`` (``source`` is only honoured from ``other`` clients; the tag decides for the rest).
+  "reply_to"?, "speaker"?, "channel_id"?, "typed"?}`` (``source`` is only honoured from ``other`` clients; the tag decides for the rest).
   ``reply_to`` = ``{"message_id", "author_name", "is_from_bot", "content"}``: the Discord message
   this one answers; it goes into the prompt, not into the saved history.
   ``speaker`` = ``{"id", "name", "is_owner"}``: who wrote it, honoured for Discord turns only (every
   other turn is the owner's). It goes into the system instruction, not into the saved history.
   For Discord and ``watch`` turns ``chat_id`` may be a chat title; the brain creates that chat on first use.
+  An id (not a title) of a chat that no longer exists is the error ``unknown_chat``: a roleplay goes by its id, and must not
+  go on as a normal chat. Names in ``[discord]`` are always taken as titles.
   ``channel_id`` is the Discord channel or thread it was written in: for the log and for reminders, ``chat_id`` decides.
+  ``typed`` is what of ``text`` a Discord user typed themselves, without attached files or forwarded messages. Without it,
+  all of ``text`` was; ``""``: nothing was.
   Whether a turn is roleplay follows from the chat's own metadata, whichever client sends it.
 - ``{"type": "voice_state", "in_voice", "muted", "channel_id"}`` from the Discord bot: whether it is in a
   voice call (forgotten when that socket closes).
@@ -72,10 +77,13 @@ WS messages, server -> client:
   chat meanwhile become one turn, with their texts on lines of their own: it has the ``request_id`` of the last, and
   ``merged`` (also in an error) lists those of the others. One of them may have a picture. ``watch`` never waits,
   because its picture would be old.
-  If the message that is answered was typed in Discord too, and nothing has come of it yet (no tool was used), then its turn
+  If the message that is answered was typed too, and nothing has come of it yet (no tool was used), then its turn
   starts over with the new one in it, so that three quick messages get one answer. That is why the ``user_message`` of a
-  Discord turn comes only just before its reply. What the bot asked is also dropped when its connection ends: it asks
-  again when it is back.
+  typed turn comes only just before its reply. What the bot asked is also dropped when its connection ends: it asks
+  again when it is back. A turn that cannot be dropped any more goes on, and its reply is kept for ``KEEP_ANSWERS_S``: a
+  bot that connects gets it, with the ``channel_id`` of the question. If the bot asks the same again meanwhile (the same
+  ``request_id``, or after a restart the same text in the same chat), there is no second turn. The one reply has the new
+  ``request_id`` then, or if it was sent already, an empty ``reply`` ends the waiting for the new one.
 - ``{"type": "error", "error", "detail"?, "request_id"?, "merged"?}`` (to the sender only). ``busy``: too many are waiting. ``timeout``: the turn
   took over two minutes and was given up. ``detail`` is our own Gemini error text, e.g. the invalid-JSON snippet.
 
@@ -120,14 +128,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import argparse
 from collections.abc import AsyncIterator, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -140,7 +150,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-from core.backups import REPO_ROOT, backup_dir, backup_due, log_backup, run_backup
+from core.backups import REPO_ROOT, backup_dir, backup_due, last_backup, log_backup, missing_in, run_backup
 from core.config import AppConfig
 from core.emoji import strip_emoji
 from core.features._registry import (
@@ -153,6 +163,7 @@ from core.history import (
     SCENARIO_MAX_CHARS,
     SCENARIO_PREVIEW_CHARS,
     ChatHistory,
+    is_chat_id,
     one_line,
 )
 from core.process_control import stop_on_ctrl_break
@@ -169,6 +180,11 @@ MAX_WAITING_CHATS = 5  # messages that wait while another one is answered; more 
 MAX_WAITING_PIECES = 15  # the same for one that will share a turn with the last of them, so that nobody waits longer for it
 TURN_TIMEOUT_S = 120.0  # everybody waits for a turn, so one that hangs must end. The slowest good answer so far took 52 s
 SEND_TIMEOUT_S = 5.0  # a client that takes nothing for this long is dropped
+STOP_TURN_S = 5.0  # what a turn that changed something gets to finish when the service stops. The launcher kills after 10 s
+KEEP_ANSWERS_S = 600.0  # how long a reply waits for the bot that asked for it
+MAX_ANSWERS = 20  # that are remembered for that
+ASKED_AGAIN_S = 60.0  # how long after a kept reply the same text is the same question. Later the user means it
+TYPED_SOURCES = ("terminal", "discord")  # a turn of these starts over with what is typed next
 MERGED_SOURCES = ("terminal", "discord", "discord-voice")  # what a person says in pieces
 MAX_RESTARTS = 3  # of one turn, for messages that come while the model thinks; each costs a request. More wait
 ALLOWED_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp"}
@@ -186,6 +202,9 @@ SELF_DECLARED_SOURCES = ("terminal", "screenshot", *BOT_SOURCES)
 MAX_SPEAKER_NAME_CHARS = 64
 TITLE_TIMEOUT_S = 20.0  # /rp/start then falls back to the start of the scenario
 FALLBACK_TITLE_CHARS = 40
+LATE_NOTE = re.compile(r"\[written \d+ (?:minutes|hours) ago, while you were offline\]")  # by ``Bridge.on_missed``
+
+Entry = tuple[web.WebSocketResponse, dict[str, Any]]  # a chat message and the client that sent it
 
 
 def ready_line(port: int, token: str) -> str:
@@ -203,6 +222,8 @@ class Brain(Protocol):
         reply_to: dict[str, Any] | None = None,
         speaker: dict[str, Any] | None = None,
         channel_id: int | None = None,
+        *,
+        typed: str | None = None,  # only passed if it differs from ``user_text``
     ) -> Any: ...
     async def note_reaction(self, text: str, chat_id: str | None = None, speaker: dict[str, Any] | None = None) -> None: ...
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
@@ -249,6 +270,16 @@ class Speech:
             except asyncio.TimeoutError:
                 return False
         return True
+
+
+@dataclass(slots=True)
+class Answer:
+    """The reply to a Discord message, for a bot that was not there to get it, or that asks again."""
+
+    entry: Entry  # without its picture
+    event: dict[str, Any]
+    at: float
+    got_by: set[web.WebSocketResponse]
 
 
 class Quota(Protocol):
@@ -346,6 +377,27 @@ def _channel_id(data: dict[str, Any]) -> int | None:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
+def _typed(data: dict[str, Any]) -> str | None:
+    """The chat payload's ``typed``, or None: then all of its text was typed."""
+    raw = data.get("typed")
+    return raw if isinstance(raw, str) else None
+
+
+def _lines(*texts: str) -> str:
+    return "\n".join(text for text in texts if text)
+
+
+def _request_ids(data: dict[str, Any]) -> list[str]:
+    """Of the message, and of those that became one turn with it. The newest is last."""
+    return [*data.get("merged", ()), *([str(data["request_id"])] if data.get("request_id") else ())]
+
+
+def _question(data: dict[str, Any]) -> tuple[Any, ...]:
+    """What stays the same if the bot is started anew and asks once more: its request ids do not."""
+    text = "\n".join(line.strip() for line in str(data.get("text") or "").splitlines() if not LATE_NOTE.fullmatch(line.strip()))
+    return data.get("source") or "discord", data.get("chat_id"), (_discord_speaker(data) or {}).get("id"), text.strip()
+
+
 def warm_up(*loads: Callable[[], Any]) -> None:
     """Load what the first message would wait for: over a second of imports, and the embedding model. For a thread.
 
@@ -394,9 +446,13 @@ class CompanionService:
         self._usage = DailyUsage(config.paths.requests_log)
         self.clock = clock
         self._busy = asyncio.Lock()  # one turn at a time; it lets those who wait in one after the other
-        self._waiting: list[tuple[web.WebSocketResponse, dict[str, Any]]] = []  # chat messages without a turn yet
-        # the turn that the model thinks about, while it can start over with what else its writer says
-        self._thinking: tuple[tuple[web.WebSocketResponse, dict[str, Any]], asyncio.Task[Any]] | None = None
+        self._waiting: list[Entry] = []  # chat messages without a turn yet
+        self._thinking: tuple[Entry, asyncio.Task[Any]] | None = None  # the turn that the model thinks about
+        self._may_restart = False  # whether that turn may start over with what else its writer says
+        self._broken_off = False  # whether we cancelled it ourselves
+        self._answers: deque[Answer] = deque(maxlen=MAX_ANSWERS)
+        self._turns: set[asyncio.Task[None]] = set()  # every chat message that is not finished, also those that wait
+        self._stopping = False
         self._replies: OrderedDict[str, str] = OrderedDict()
         self._voices: dict[str, str] = {}  # reply id -> the voice of a roleplay character, if one says it
         self._speeches: dict[str, Speech] = {}  # reply id -> its audio, finished or being made
@@ -419,6 +475,7 @@ class CompanionService:
         self._last_chat_at: float | None = None  # start or end of the last turn, whoever caused it
         self.backup_root = backup_root  # folder holding memory/ and history/; None (tests, --fake) = no backups
         self._backup_retry_at = 0.0
+        self._backup_error: str | None = None  # why the last try failed
         self.features = features  # from load_features(); none in tests and with --fake
         self.warming: asyncio.Future[Any] | None = None  # ``warm_up`` at work; a turn waits for it, the event loop does not
         # last-client watchdog
@@ -479,17 +536,32 @@ class CompanionService:
         return int(self.port or 0)
 
     async def stop(self) -> None:
+        self._stopping = True
         tasks, self._tasks = self._tasks, []
-        tasks += [speech.task for speech in self._speeches.values()]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._cancel(tasks)
+        await self._end_turns()
+        await self._cancel([speech.task for speech in self._speeches.values()])  # last: a turn may have begun one
         close_features(self.features)  # before the cleanup, which waits for running requests such as /doc/add
         for ws in list(self._sockets):
             await ws.close()
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
+
+    @staticmethod
+    async def _cancel(tasks: Sequence[asyncio.Task[Any]]) -> None:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _end_turns(self) -> None:
+        """A turn that changed something already, or is being sent, may finish: else its tool ran, but nobody knows of it."""
+        self._waiting.clear()
+        turns = list(self._turns)
+        droppable = self._thinking is not None and getattr(self.brain, "can_start_over", True)
+        if turns and not droppable:
+            await asyncio.wait(turns, timeout=STOP_TURN_S)
+        await self._cancel(turns)
 
     # ---------------------------------------------------------------- auth
 
@@ -541,21 +613,25 @@ class CompanionService:
         channel_id = data.get("channel_id")
         self.bot_voice_channel_id = channel_id if self.bot_in_voice and isinstance(channel_id, int) else None
 
-    async def _broadcast(self, event: dict[str, Any], *, only: str | None = None) -> None:
-        """Send to every client, or just to clients of kind ``only``."""
+    async def _broadcast(self, event: dict[str, Any], *, only: str | None = None) -> set[web.WebSocketResponse]:
+        """Send to every client, or just to clients of kind ``only``. Returns those that it was sent to."""
         if event.get("speak"):
             self._speech(event["id"])  # start now: the bot asks for it in a moment
+        got = set()
         for ws in list(self._sockets):
-            if only is None or self._kinds.get(ws) == only:
-                await self._send(ws, event)
+            if (only is None or self._kinds.get(ws) == only) and await self._send(ws, event):
+                got.add(ws)
+        return got
 
-    async def _send(self, ws: web.WebSocketResponse, event: dict[str, Any]) -> None:
-        """Never raises, and never waits for long: a client that is closing, or takes nothing any more, must not stop a turn."""
+    async def _send(self, ws: web.WebSocketResponse, event: dict[str, Any]) -> bool:
+        """Whether it was sent. Never raises, and never waits for long: a client that is closing, or takes nothing any more,
+        must not stop a turn."""
         if ws.closed:
-            return
+            return False
         try:
             async with asyncio.timeout(SEND_TIMEOUT_S):
                 await ws.send_json(event)
+            return True
         except TimeoutError:
             print(f"companion service: dropped a client that does not read ({self._kinds.get(ws)})", file=sys.stderr)
             self._sockets.discard(ws)
@@ -564,6 +640,7 @@ class CompanionService:
                 transport.abort()  # ends its handler, which does the rest
         except (ConnectionError, RuntimeError):
             pass
+        return False
 
     def discord_connected(self) -> bool:
         return "discord" in self._kinds.values()
@@ -602,7 +679,7 @@ class CompanionService:
         config, used = self.config, self._usage.today()
         titles = _if_readable(self._chat_titles, {})
         active = config.discord.active_chat_id
-        return {
+        status = {
             "service_up": True,
             "service_started_at": datetime.fromtimestamp(self._started_at, timezone.utc).isoformat(),
             "version": VERSION,
@@ -624,6 +701,18 @@ class CompanionService:
             "active_chat": _if_readable(lambda: self._active_chat(titles), {"chat_id": None, "title": active}),
             "chats_count": len(titles),
         }
+        if self.backup_root is not None and config.backup.enabled:
+            status["backup"] = _if_readable(self._backup_status, {"last_at": None, "error": self._backup_error})
+        return status
+
+    def _backup_status(self) -> dict[str, str | None]:
+        """When the last backup was made, and what is wrong: with the last try, or with that backup."""
+        assert self.backup_root is not None
+        last = last_backup(backup_dir(self.config, self.backup_root), datetime.fromtimestamp(self.clock(), timezone.utc))
+        error = self._backup_error
+        if error is None and last is not None and (missing := missing_in(last[0])):
+            error = f"{' and '.join(missing)} could not be read, so the last backup is without it"
+        return {"last_at": last[1].isoformat() if last is not None else None, "error": error}
 
     def _fact_counts(self) -> dict[str, int] | None:
         """How many facts there are. None if the memory is off; an error if ``vectors.db`` is missing, locked or damaged."""
@@ -808,10 +897,11 @@ class CompanionService:
         self._kinds[ws] = kind_tag = client_kind(request.query.get("client"))
         self._ever_connected = True
         self._empty_since = None
-        tasks: set[asyncio.Task[None]] = set()
         try:
+            if kind_tag == "discord":
+                await self._hand_over(ws)
             async for msg in ws:
-                if msg.type != WSMsgType.TEXT:
+                if msg.type != WSMsgType.TEXT or self._stopping:
                     continue
                 try:
                     data = json.loads(msg.data)
@@ -829,6 +919,8 @@ class CompanionService:
                 data["client"] = kind_tag  # it may be gone when its message has its turn
                 source = self._input_source(kind_tag, data)
                 is_watch, is_reaction = source == "watch", source == "discord-reaction"
+                if kind_tag == "discord" and not (is_watch or is_reaction) and await self._asked_before((ws, data)):
+                    continue
                 if self._busy.locked() and not is_reaction and (is_watch or self._full((ws, data))):
                     await self._send(ws, _error_event("busy", data))
                     continue
@@ -837,9 +929,9 @@ class CompanionService:
                 if not is_watch:  # a timer, not a sign that the user is there
                     self._last_user_message_at = now
                 # A reaction needs no model, so it takes no place in the queue, where it would stand between two messages.
-                task = asyncio.create_task(self._run_chat(ws, data) if is_reaction else self._handle_chat(ws, data))
-                tasks.add(task)
-                task.add_done_callback(tasks.discard)
+                task = asyncio.create_task(self._note_reaction((ws, data)) if is_reaction else self._handle_chat((ws, data)))
+                self._turns.add(task)
+                task.add_done_callback(self._turns.discard)
                 await asyncio.sleep(0)  # let the task take the lock before the next message
         finally:
             self._sockets.discard(ws)
@@ -855,10 +947,61 @@ class CompanionService:
                 self._empty_since = self.clock()
         return ws
 
-    async def _handle_chat(self, ws: web.WebSocketResponse, data: dict[str, Any]) -> None:
-        entry = (ws, data)
+    async def _hand_over(self, ws: web.WebSocketResponse) -> None:
+        """Give a bot that has just connected the replies that no bot was there for."""
+        now = self.clock()
+        for answer in list(self._answers):
+            if not answer.got_by and now - answer.at <= KEEP_ANSWERS_S:
+                answer.got_by.add(ws)
+                answer.at = now
+                if not await self._send(ws, answer.event):
+                    answer.got_by.discard(ws)
+
+    async def _asked_before(self, entry: Entry) -> bool:
+        """Whether the bot, after a lost connection, asks what is being answered or just was: it gets that one answer."""
+        ws, data = entry
+        if self._thinking is not None and self._is_repeated(self._thinking[0], data):
+            (_, asked), task = self._thinking
+            ids = [one for one in dict.fromkeys([*_request_ids(asked), *_request_ids(data)]) if one != str(data.get("request_id"))]
+            # The answer goes by the id that the bot knows now, so it finds the channel and the message.
+            self._thinking = (ws, {**asked, "request_id": data.get("request_id"), "merged": ids}), task
+            return True
+        now = self.clock()
+        for answer in self._answers:
+            asker = answer.entry[0]
+            if now - answer.at > KEEP_ANSWERS_S or not self._is_repeated(answer.entry, data):
+                continue
+            same_id = data.get("request_id") and str(data["request_id"]) in _request_ids(answer.entry[1])
+            if not same_id and answer.got_by and (asker in answer.got_by or now - answer.at > ASKED_AGAIN_S):
+                continue  # it was answered in the usual way, or some time ago: the user says it once more
+            event = {**answer.event, "request_id": data.get("request_id")}
+            if ws in answer.got_by:
+                if same_id:
+                    return True
+                event = {**event, "reply": "", "speak": False}  # it was posted, so this only ends the "typing…"
+                event.pop("react", None)
+                answer.at = 0.0  # not a third time
+            answer.got_by.add(ws)
+            await self._send(ws, event)
+            return True
+        return False
+
+    def _is_repeated(self, entry: Entry, data: dict[str, Any]) -> bool:
+        """Whether ``data`` asks the same as ``entry``. By its text only if who asked that is gone: people do say things twice."""
+        asker, asked = entry
+        if asked.get("client") != "discord":
+            return False
+        if data.get("request_id") and str(data["request_id"]) in _request_ids(asked):
+            return True
+        # A picture without a word looks like any other.
+        return asker not in self._sockets and _question(asked) == _question(data) and bool(_question(data)[-1])
+
+    async def _note_reaction(self, entry: Entry) -> None:
+        await self._run_chat(entry)
+
+    async def _handle_chat(self, entry: Entry) -> None:
         self._waiting.append(entry)
-        if self._thinking is not None and self._belong_together(self._thinking[0], self._waiting[0]):
+        if self._may_restart and self._thinking is not None and self._belong_together(self._thinking[0], self._waiting[0]):
             self._break_off()
         try:
             await self._busy.acquire()
@@ -867,78 +1010,98 @@ class CompanionService:
             raise
         try:
             if any(other is entry for other in self._waiting):  # else it went along with an earlier one, or its bot has gone
-                data, restarts = self._take(entry), 0
-                while not await self._run_chat(ws, data, may_restart=restarts < MAX_RESTARTS) and ws in self._sockets:
-                    data, restarts = self._with_more((ws, data)), restarts + 1
+                turn: Entry | None = (entry[0], self._take(entry))
+                restarts = 0
+                while turn is not None:
+                    turn = await self._run_chat(turn, may_restart=restarts < MAX_RESTARTS)
+                    if turn is not None:
+                        ws, data = turn
+                        # Only the bot asks again. What was sent from the PC is answered, whether or not its window is still open.
+                        turn = (ws, self._with_more(turn)) if ws in self._sockets or data.get("client") != "discord" else None
+                        restarts += 1
         finally:
             self._busy.release()
 
     def _break_off(self) -> None:
         """Stop the turn that the model thinks about, unless something has come of it already."""
         if self._thinking is not None and getattr(self.brain, "can_start_over", True):
+            self._broken_off = True
             self._thinking[1].cancel()
 
-    def _full(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> bool:
+    def _full(self, entry: Entry) -> bool:
         shares = bool(self._waiting) and self._belong_together(self._waiting[-1], entry)
         return len(self._waiting) >= (MAX_WAITING_PIECES if shares else MAX_WAITING_CHATS)
 
-    def _take(self, entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> dict[str, Any]:
+    def _take(self, entry: Entry) -> dict[str, Any]:
         """The message whose turn it is, together with those right behind it that belong to the same thought."""
         start = next(i for i, other in enumerate(self._waiting) if other is entry)
         del self._waiting[start]
         return self._with_more(entry, start)
 
-    def _with_more(self, entry: tuple[web.WebSocketResponse, dict[str, Any]], start: int = 0) -> dict[str, Any]:
+    def _with_more(self, entry: Entry, start: int = 0) -> dict[str, Any]:
         """The message of ``entry``, and those from ``start`` in the queue that belong to it."""
         ws, data = entry
         while start < len(self._waiting) and self._belong_together((ws, data), self._waiting[start]):
             _, more = self._waiting.pop(start)
+            texts = [str(one.get("text") or "") for one in (data, more)]
+            typed = [_typed(one) for one in (data, more)]
             data = {
                 **data, **more,  # the picture of whichever has one
-                "text": "\n".join(text for one in (data, more) if (text := str(one.get("text") or ""))),
-                "merged": [*data.get("merged", ()), *([str(data["request_id"])] if data.get("request_id") else ())],
+                "text": _lines(*texts),
+                "typed": None if typed == [None, None] else _lines(*(text if own is None else own for text, own in zip(texts, typed))),
+                "reply_to": data.get("reply_to"),  # only the first can have one
+                "merged": _request_ids(data),
             }
         return data
 
-    def _belong_together(
-        self, one: tuple[web.WebSocketResponse, dict[str, Any]], other: tuple[web.WebSocketResponse, dict[str, Any]]
-    ) -> bool:
-        def key(entry: tuple[web.WebSocketResponse, dict[str, Any]]) -> tuple[Any, ...]:
+    def _belong_together(self, one: Entry, other: Entry) -> bool:
+        def key(entry: Entry) -> tuple[Any, ...]:
             ws, data = entry
             source = self._input_source(data.get("client", "other"), data)
             return ws, source, data.get("chat_id"), data.get("channel_id"), (_discord_speaker(data) or {}).get("id")
 
-        plain = not any(data.get("reply_to") for _, data in (one, other))
+        plain = not other[1].get("reply_to")  # what follows a reply can belong to it, but another reply is about something else
         one_picture = not all(data.get("image_b64") for _, data in (one, other))
         return plain and one_picture and key(one) == key(other) and key(one)[1] in MERGED_SOURCES
 
-    async def _run_chat(self, ws: web.WebSocketResponse, data: dict[str, Any], *, may_restart: bool = False) -> bool:
-        """One turn. False if it was broken off, because more came that belongs to it, or the bot that asked has gone."""
+    def _is_lost(self, chat_id: Any) -> bool:
+        """Whether this is the id of a chat that is gone, and not a title from ``[discord]`` that only looks like an id."""
+        discord = self.config.discord
+        named = (discord.active_chat_id, discord.voice_chat_id, *discord.channels.values())
+        return isinstance(chat_id, str) and is_chat_id(chat_id) and chat_id not in named and not self.history.exists(chat_id)
+
+    async def _run_chat(self, entry: Entry, *, may_restart: bool = False) -> Entry | None:
+        """One turn. If it was broken off, because more came that belongs to it, or the bot that asked has gone, it is returned."""
+        ws, data = entry
         try:
             image = self._decode_image(data)
         except ValueError as exc:
             await self._send(ws, _error_event(str(exc), data))
-            return True
+            return None
         text = str(data.get("text") or "")
-        kind = data.get("client", "other")
-        input_source = self._input_source(kind, data)
+        input_source = self._input_source(data.get("client", "other"), data)
         chat_id = data.get("chat_id")
         reply_to = _reply_to(data)
         speaker = self._speaker(input_source, data)
         if data.get("channel_id"):
             print(f"companion service: {input_source} turn, chat {chat_id!r}, channel {data['channel_id']!r}",
                   file=sys.stderr)
+        if input_source in BOT_SOURCES and self._is_lost(chat_id):  # the brain would make a normal chat with this name
+            if input_source != "discord-reaction":
+                await self._send(ws, _error_event("unknown_chat", data))
+            return None
 
         async def announce() -> None:
             await self._announce_user_message(
                 input_source, text, data, has_image=image is not None, reply_to=reply_to, speaker=speaker
             )
 
-        if input_source != "discord":  # the text of those can still grow
+        if input_source not in TYPED_SOURCES:  # the text of those can still grow
             await announce()
         if input_source == "discord-reaction":  # feedback for her to learn from: a reply would be a second message
             await self.brain.note_reaction(text, str(chat_id) if chat_id else None, speaker)
-            return True
+            return None
+        typed = _typed(data) if input_source in DISCORD_SOURCES else None
 
         async def think() -> Any:
             if self.warming is not None:
@@ -946,31 +1109,34 @@ class CompanionService:
             return await self.brain.companion_turn(
                 text, chat_id=chat_id, image=image, input_source=input_source, reply_to=reply_to,
                 speaker=speaker, channel_id=_channel_id(data) if input_source in BOT_SOURCES else None,
+                **({} if typed is None else {"typed": typed}),
             )
 
         thinking = asyncio.create_task(think())
-        if may_restart and input_source == "discord":
-            self._thinking = ((ws, data), thinking)
+        self._thinking, self._broken_off = (entry, thinking), False
+        self._may_restart = may_restart and input_source in TYPED_SOURCES
         limit = asyncio.timeout(TURN_TIMEOUT_S)
+        result, failed = None, None
         try:
             async with limit:
                 result = await thinking
         except asyncio.CancelledError:
-            if self._thinking is None or asyncio.current_task().cancelling():  # type: ignore[union-attr]
+            if not self._broken_off or asyncio.current_task().cancelling():  # type: ignore[union-attr]
                 raise  # the service stops
-            return False
+            return self._thinking[0]
         except Exception as exc:  # noqa: BLE001
-            if input_source == "discord":
-                await announce()
-            code = "timeout" if limit.expired() else _short_error(exc)
-            print(f"companion service: a turn failed ({code if limit.expired() else f'{code} in {_place(exc)}'})", file=sys.stderr)
-            await self._send(ws, _error_event(code, data, exc))
-            return True
+            failed = exc
         finally:
+            ws, data = self._thinking[0]  # the bot may have asked again meanwhile
             self._thinking = None
             self._last_chat_at = self.clock()  # the quiet window starts when the reply lands
-        if input_source == "discord":
-            await announce()
+        if failed is not None:
+            if input_source in TYPED_SOURCES:
+                await announce()
+            code = "timeout" if limit.expired() else _short_error(failed)
+            print(f"companion service: a turn failed ({code if limit.expired() else f'{code} in {_place(failed)}'})", file=sys.stderr)
+            await self._send(ws, _error_event(code, data, failed))
+            return None
         event = self._event(result, input_source=input_source)
         request_id = data.get("request_id")
         event["request_id"] = str(request_id) if request_id else None
@@ -979,9 +1145,27 @@ class CompanionService:
         event["has_image"] = image is not None
         if data.get("merged"):
             event["merged"] = data["merged"]
+        answer = self._keep_answer((ws, data), event) if input_source in ("discord", "discord-voice") else None
+        if input_source in TYPED_SOURCES:
+            await announce()
         # Every client gets every turn; ``display`` tells each one whether to show it.
-        await self._broadcast(event)
-        return True
+        if answer is None:
+            await self._broadcast(event)
+            return None
+        if ws not in self._sockets:  # another bot does not know where this was asked
+            event["channel_id"] = _channel_id(data)
+        expected = set(answer.got_by)
+        answer.got_by -= expected - await self._broadcast(event)
+        return None
+
+    def _keep_answer(self, entry: Entry, event: dict[str, Any]) -> Answer:
+        """Remember it before it is sent, so that whoever asks or connects at this moment does not start a second turn."""
+        ws, data = entry
+        kept = {**event, "speak": False, "channel_id": _channel_id(data)}  # it is too late to say it in a call
+        slim = {name: value for name, value in data.items() if name not in ("image_b64", "image_mime")}
+        bots = {other for other, kind in self._kinds.items() if kind == "discord"}
+        self._answers.append(answer := Answer((ws, slim), kept, self.clock(), bots))
+        return answer
 
     @staticmethod
     def _input_source(kind: str, data: dict[str, Any]) -> str:
@@ -1194,10 +1378,12 @@ class CompanionService:
                 return None
             path = run_backup(dest, now, config=config, root=self.backup_root)
             size = log_backup(path, self.backup_root / config.paths.logs_dir / "backups.log", now)
-        except Exception:  # noqa: BLE001 - a failed backup must not stop the loop
+        except Exception as exc:  # noqa: BLE001 - a failed backup must not stop the loop
             self._backup_retry_at = now_s + BACKUP_RETRY_S
+            self._backup_error = f"{type(exc).__name__}: {exc}"[:200]
             print(f"companion service: backup failed\n{traceback.format_exc()}", file=sys.stderr)
             return None
+        self._backup_error = None  # that one is incomplete is in the backup itself
         print(f"companion service: backup made: {path} ({size} bytes)", file=sys.stderr)
         return path
 
@@ -1244,6 +1430,14 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
     from core.service_link import remove_service_file, service_file, write_service_file
 
     config = load_config(args.config)
+    if not args.fake:
+        from core.restore import RestoreError, finish_interrupted
+
+        try:
+            finish_interrupted(REPO_ROOT)  # before anything reads or writes the memory
+        except RestoreError as exc:
+            print(f"companion service: not started. {exc}", file=sys.stderr)
+            return 1
     memory_dir = Path(config.paths.memory_dir)
     loop = asyncio.get_running_loop()
     loop.set_exception_handler(ignore_lost_connections)

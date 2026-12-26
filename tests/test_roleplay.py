@@ -274,8 +274,7 @@ async def test_the_channel_id_is_logged(tmp_path: Path, capsys: pytest.CaptureFi
         url = f"{c.base}/ws?client=discord"
         async with c.http.ws_connect(url, headers=c.auth) as ws:
             await ws.send_json({"type": "chat", "text": "secret", "chat_id": "2026-12-22-2115", "channel_id": 77})
-            while (await ws.receive_json(timeout=5))["type"] != "reply":
-                pass
+            assert (await ws.receive_json(timeout=5))["error"] == "unknown_chat"  # there is none, but it was asked
     err = capsys.readouterr().err
     assert "discord turn, chat '2026-12-22-2115', channel 77" in err and "secret" not in err
 
