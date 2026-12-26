@@ -23,12 +23,6 @@
 .chat .chats .when { flex: none; color: var(--quiet); font-size: 12px; }
 .chat .chats .unread { flex: none; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-.chat .confirm { width: 420px; max-width: calc(100vw - 48px); margin: auto; padding: 20px 22px; background: var(--float); border: 1px solid var(--line-strong); border-radius: var(--radius-card); color: var(--text); }
-.chat .confirm::backdrop { background: rgba(0, 0, 0, 0.6); }
-.chat .confirm h2 { overflow-wrap: anywhere; }
-.chat .confirm p { margin-top: 10px; color: var(--soft); }
-.chat .confirm footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.chat .confirm .danger { border-color: var(--bad); color: var(--bad); }
 
 /* ------------------------------------------------------------ conversation */
 

@@ -349,13 +349,13 @@ function DeleteDialog({ chat, isActive, onDelete, onClose }: DeleteDialogProps) 
     }
   };
   return (
-    <dialog ref={dialog} className="confirm" aria-labelledby="delete-title" aria-describedby="delete-text" onClose={onClose}>
+    <dialog ref={dialog} className="dialog" aria-labelledby="delete-title" aria-describedby="delete-text" onClose={onClose}>
       <h2 id="delete-title">Delete “{chat.title}”?</h2>
       <div id="delete-text">
         <p>Its messages are deleted for good. What Neuro remembers from it stays, and so do the copies in your backups.</p>
         {isActive && <p>This is Neuro's main chat. The next message for it starts a new one with the same name.</p>}
       </div>
-      {problem && <p className="notice bad" role="alert">{problem}</p>}
+      {problem && <p className="notice bad" role="alert"><span>{problem}</span></p>}
       <footer>
         <button className="btn" autoFocus onClick={() => dialog.current?.close()}>Cancel</button>
         <button className="btn danger" aria-disabled={busy} onClick={() => void confirm()}>Delete</button>
