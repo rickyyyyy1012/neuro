@@ -49,14 +49,30 @@ describe("inline", () => {
     ["[laugh] ok [sigh]", '<span class="cue">[laugh]</span> ok <span class="cue">[sigh]</span>'],
   ])("%s", (text, html) => expect(line(text)).toBe(html));
 
-  it.each(["2*3*4", "2 * 3 * 4", "snake_case_name", "¯\\_(ツ)_/¯", "**open", "a ` b", "* * *", "[image]", "_", "****", "https://a.b/_c_/d_e_"])(
+  it.each(["2*3*4", "2 * 3 * 4", "snake_case_name", "¯\\_(ツ)_/¯", "**open", "a ` b", "* * *", "[image]", "_", "****"])(
     "leaves %s alone", (text) => expect(line(text)).toBe(text));
 
-  it("shows a link as text, with its address", () => {
-    expect(line("[docs](https://a.b/c_d_e)")).toBe('<span>docs <span class="address">(https://a.b/c_d_e)</span></span>');
-    expect(line("[x](javascript:alert(1))")).toBe("[x](javascript:alert(1))");
-    expect(page("[docs](https://a.b) https://c.d")).not.toContain("<a");
+  const link = (address: string, text = address) => `<a href="${address}" target="_blank" rel="noreferrer">${text}</a>`;
+
+  it("makes links of web addresses, and shows where one with a text goes", () => {
+    expect(line("[docs](https://a.b/c_d_e)")).toBe(`<span>${link("https://a.b/c_d_e", "docs")} <span class="address">(https://a.b/c_d_e)</span></span>`);
+    expect(line("[https://a.b](https://a.b)")).toBe(link("https://a.b"));
+    expect(line("see https://a.b/_c_/d_e_ or http://c.d")).toBe(`see ${link("https://a.b/_c_/d_e_")} or ${link("http://c.d")}`);
+    expect(line("**https://a.b/c**")).toBe(`<strong>${link("https://a.b/c")}</strong>`);
   });
+
+  it.each([
+    ["https://a.b/c.", "https://a.b/c", "."], ["(https://a.b)", "https://a.b", ")"], ["https://a.b/c_(d), so", "https://a.b/c_(d)", ", so"],
+    ["https://a.b/?x=1&y=2!?", "https://a.b/?x=1&amp;y=2", "!?"], ["“https://a.b”", "https://a.b", "”"],
+  ])("leaves the end of the sentence out of %s", (text, address, rest) => {
+    expect(line(text).replace(/^[(“]/, "")).toBe(link(address) + rest);
+  });
+
+  it.each(["[x](javascript:alert(1))", "javascript:alert(1)", "file:///C:/a", "[x](file:///C:/a)", "ms-settings:", "https://", "https:// a", "mailto:a@b.c", "www.a.b"])(
+    "makes no link of %s", (text) => {
+      expect(line(text)).toBe(text);
+      expect(page(text)).not.toContain("<a");
+    });
 });
 
 it("never lets HTML through", () => {
@@ -66,7 +82,7 @@ it("never lets HTML through", () => {
 });
 
 it.each([
-  "*a ", "**a ", "_a ", "`a", "`", "*", "**a*b_c`d ", "[a](", "[", "[laugh]", "```\n", "- a\n", " ", "- ", "\n", "https://", "(*", "*a* ", "`` ` ",
+  "*a ", "**a ", "_a ", "`a", "`", "*", "**a*b_c`d ", "[a](", "[", "[laugh]", "```\n", "- a\n", " ", "- ", "\n", "https://", "https://a.b ", "https://a.b)", "http://a.b/(", "(*", "*a* ", "`` ` ",
 ])("is quick with 20,000 characters of %j", (piece) => {
   const text = piece.repeat(Math.ceil(20_000 / piece.length));
   const start = performance.now();

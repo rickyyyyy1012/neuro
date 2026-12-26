@@ -76,13 +76,18 @@
 .chat .markdown { display: grid; gap: 10px; }
 .chat .markdown li { display: flex; gap: 8px; margin-left: calc(var(--level) * 20px); white-space: pre-wrap; }
 .chat .markdown li + li { margin-top: 4px; }
-.chat .markdown .mark { flex: none; min-width: 12px; color: var(--quiet); }
+.chat .markdown .mark { flex: none; min-width: 14px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .chat .markdown code { font: 13px/1.5 var(--mono); }
 .chat .markdown :not(pre) > code { padding: 1px 5px; background: var(--pressed); border-radius: 4px; }
 .chat .markdown .code { position: relative; min-width: 0; }
-.chat .markdown pre { padding: 12px 14px; overflow-x: auto; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: normal; }
+.chat .markdown pre { padding: 12px 14px; overflow-x: auto; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-card); overflow-wrap: normal; }
 .chat .markdown .code .copy { position: absolute; top: 6px; right: 6px; background: var(--float); }
 .chat .markdown .cue, .chat .markdown .address { color: var(--quiet); }
+.chat .markdown .address { font-size: 13px; }
+.chat .markdown a { color: var(--accent); text-decoration-line: underline; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); text-underline-offset: 3px; transition: text-decoration-color var(--fast); }
+.chat .markdown a:hover { text-decoration-color: currentColor; }
+.chat .markdown a:focus-visible { border-radius: 2px; }
+.chat .markdown li > span { min-width: 0; }
 
 /* ---------------------------------------------------------------- composer */
 

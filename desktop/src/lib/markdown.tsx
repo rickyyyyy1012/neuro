@@ -1,6 +1,8 @@
 /**
- * Neuro's replies as React elements: paragraphs, lists, code, bold and italics. No HTML, and links are only text, because
- * following one would replace the app. What is not closed stays as it was typed. Each marker is searched once, so odd input is not slow.
+ * Neuro's replies as React elements: paragraphs, lists, code, bold, italics and links. No HTML. A link is http or https and asks for
+ * a new window, which Rust turns into a tab of the browser (`on_new_window`): followed here, it would replace the app. Its address is
+ * always shown, because the text of a link can say anything. What is not closed stays as it was typed. Each marker is searched once,
+ * so odd input is not slow.
  */
 import { memo, type ReactNode, useEffect, useState } from "react";
 
@@ -98,14 +100,21 @@ export function inline(text: string, around: string[] = []): ReactNode[] {
     const inner = at + mark.length;
     const key = parts.length;
     if (match[2]) {
-      add(at, inner, match[1] === match[2] ? match[2] : <span key={key}>{match[1]} <span className="address">({match[2]})</span></span>);
+      const [, label, address] = match;
+      add(at, inner, label === address ? <Link key={key} to={address} />
+        : <span key={key}><Link to={address}>{label}</Link> <span className="address">({address})</span></span>);
+      continue;
+    }
+    if (mark[0] === "h") {
+      const address = withoutEnd(mark);
+      if (isAddress(address)) add(at, at + address.length, <Link key={key} to={address} />);
       continue;
     }
     if (mark[0] === "[") {
       add(at, inner, <span key={key} className="cue">{mark}</span>);
       continue;
     }
-    if (mark[0] === "h" || literal.has(mark) || !opens(text, mark, at)) continue;
+    if (literal.has(mark) || !opens(text, mark, at)) continue;
     const end = closing(text, mark, inner);
     if (end === -1) {
       literal.add(mark);
@@ -119,6 +128,32 @@ export function inline(text: string, around: string[] = []): ReactNode[] {
   }
   if (done < text.length) parts.push(text.slice(done));
   return parts;
+}
+
+/** The comma, full stop or bracket after a web address belongs to the sentence, unless the bracket was opened in the address. */
+function withoutEnd(address: string): string {
+  let end = address.length;
+  let open = 0; // more ")" than "("
+  for (const letter of address) open += letter === ")" ? 1 : letter === "(" ? -1 : 0;
+  for (; end > 0; end--) {
+    const last = address[end - 1];
+    if (last === ")" && open > 0) open--;
+    else if (!".,;:!?'\"”’…]>".includes(last)) break;
+  }
+  return address.slice(0, end);
+}
+
+function isAddress(text: string): boolean {
+  if (!/^https?:\/\/[^\s/]/.test(text) || text.length > 2000) return false;
+  try {
+    return ["http:", "https:"].includes(new URL(text).protocol);
+  } catch {
+    return false;
+  }
+}
+
+function Link({ to, children = to }: { to: string; children?: ReactNode }) {
+  return isAddress(to) ? <a href={to} target="_blank" rel="noreferrer">{children}</a> : children;
 }
 
 /** "`` ` ``" is a backtick: one space at each end belongs to the markers. */
