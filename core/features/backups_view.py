@@ -1,6 +1,7 @@
 """What is in the backups, and what restoring one would change, for the backups page of the desktop app. It only reads.
 
 - ``GET /backups`` -> ``{"backups": [...]}``, the newest first, then what earlier restores replaced (``"before_restore"``).
+  One that was made while a database was damaged has ``missing``, the names of those that it is without.
 - ``GET /backups/{name}`` -> ``{"files": [{"path", "size", "modified_at"}], "chats": [...], "facts": [...], "speakers": [...]}``.
   ``facts`` is null if the database of this backup is damaged.
 - ``GET /backups/{name}/chat/{chat_id}`` -> ``{"messages": [...]}``.
@@ -30,12 +31,14 @@ from typing import Any
 
 from aiohttp import web
 
-from core.backups import DATABASES
+from core.backups import DATABASES, missing_in
 from core.features._registry import FeatureContext, Route
 from core.features.brain_ui import COMMON_HEADERS, SQLITE_TIMEOUT_S, Fact, build_people, newest_first, read_memory, read_only_uri
 from core.features.memory_list import count_facts, fact_item
 from core.history import DEFAULT_TITLE
-from core.restore import ASIDE_PREFIX, KEPT_IF_MISSING, files_in_backup, files_in_use, list_restorable
+from core.restore import (
+    ASIDE_PREFIX, KEPT_IF_MISSING, files_in_backup, files_in_use, kept_if_missing, list_restorable,
+)
 
 TEXT_MAX_BYTES = 256 * 1024
 TEXT_SUFFIXES = {".md", ".json", ".jsonl", ".toml", ".txt"}
@@ -76,6 +79,7 @@ def describe_backup(source: Path) -> dict[str, Any]:
         "name": source.name, "kind": "before_restore" if source.name.startswith(ASIDE_PREFIX) else "backup",
         "made_at": made_at(source.name), "size": sum(file.stat().st_size for file in files.values()), "files": len(files),
         "chats": sum(name.startswith("history/") for name in files), "memories": memories,
+        **({"missing": list(missing)} if (missing := missing_in(source)) else {}),
     }
 
 
@@ -166,20 +170,21 @@ class State:
 
     contents: dict[str, bytes]  # of a database: its digest
     facts: list[Fact]
+    kept: tuple[str, ...] = KEPT_IF_MISSING  # what a restore leaves alone if it is not in ``contents``
 
 
-def read_state(files: Mapping[str, Path]) -> State:
+def read_state(files: Mapping[str, Path], kept: tuple[str, ...] = KEPT_IF_MISSING) -> State:
     contents = {name: database_digest(file) if name in DATABASES else file.read_bytes() for name, file in files.items()}
     database = files.get("vectors.db")
-    return State(contents, read_memory(database, vectors=False).facts if database else [])
+    return State(contents, read_memory(database, vectors=False).facts if database else [], kept)
 
 
-def _action(name: str, backup: Mapping[str, Any], now: Mapping[str, Any]) -> str:
-    if name not in now:
+def _action(name: str, backup: State, now: State) -> str:
+    if name not in now.contents:
         return "add"
-    if name not in backup:
-        return "keep" if name == KEPT_IF_MISSING else "remove"
-    return "same" if backup[name] == now[name] else "overwrite"
+    if name not in backup.contents:
+        return "keep" if name in backup.kept else "remove"
+    return "same" if backup.contents[name] == now.contents[name] else "overwrite"
 
 
 def _lines(chat: Chat) -> Counter[str]:
@@ -189,13 +194,13 @@ def _lines(chat: Chat) -> Counter[str]:
 def compare(backup: State, now: State) -> dict[str, Any]:
     """What a restore would do.
 
-    - ``files``: ``{"path", "action"}`` with ``add``, ``overwrite``, ``remove``, ``same``, or ``keep`` for the one that stays although
+    - ``files``: ``{"path", "action"}`` with ``add``, ``overwrite``, ``remove``, ``same``, or ``keep`` for one that stays although
       the backup has none.
     - ``chats``: the same, with ``lost`` and ``back``: how many messages would go, and come back.
     - ``memories``: ``lost`` and ``back`` are facts; ``changed`` is how many get an older importance, category or topics.
     """
     names = sorted(backup.contents.keys() | now.contents.keys())
-    files = [{"path": name, "action": _action(name, backup.contents, now.contents)} for name in names]
+    files = [{"path": name, "action": _action(name, backup, now)} for name in names]
     chats = []
     for item in files:
         name = item["path"]
@@ -208,7 +213,9 @@ def compare(backup: State, now: State) -> dict[str, Any]:
             "lost": (after - before).total(), "back": (before - after).total(),
         })
     # An id alone does not say that it is the same fact: after a restore the next ones get the same ids again.
-    old_facts, new_facts = ({(fact.id, fact.content, fact.speaker_id): fact for fact in side.facts} for side in (backup, now))
+    unchanged = "vectors.db" in backup.kept and "vectors.db" not in backup.contents
+    old_facts, new_facts = ({(fact.id, fact.content, fact.speaker_id): fact for fact in side.facts}
+                            for side in (now if unchanged else backup, now))
     details = lambda fact: (fact.importance, fact.category, fact.topics)  # noqa: E731
     return {
         "files": files,
@@ -308,7 +315,7 @@ class BackupsView:
         return read_file(file) if now else await asyncio.to_thread(read_file, file)
 
     async def changes(self, request: web.Request) -> dict[str, Any]:
-        backup = await asyncio.to_thread(lambda source: read_state(files_in_backup(source)), self._source(request))
+        backup = await asyncio.to_thread(lambda source: read_state(files_in_backup(source), kept_if_missing(source)), self._source(request))
         return compare(backup, read_state(files_in_use(self.ctx.config, self.root)))
 
 

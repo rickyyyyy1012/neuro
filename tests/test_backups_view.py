@@ -198,6 +198,17 @@ async def test_a_damaged_database_is_an_error_not_a_loss(root: Path) -> None:
         assert await get(session, f"/backups/{NAME}/changes") == {"error": "unreadable"}
 
 
+async def test_a_backup_without_the_database_loses_no_memories(root: Path) -> None:
+    folder = root / "backups" / DAY / NAME
+    (folder / "vectors.db").unlink()
+    (folder / "incomplete.json").write_text('["vectors.db"]', encoding="utf-8")
+    async with serving(root) as session:
+        assert (await get(session, "/backups"))["backups"][0]["missing"] == ["vectors.db"]
+        changes = await get(session, f"/backups/{NAME}/changes")
+        assert {"path": "vectors.db", "action": "keep"} in changes["files"]
+        assert changes["memories"] == {"lost": [], "back": [], "changed": 0}
+
+
 def test_registered_and_names() -> None:
     assert "backups_view" in FEATURES
     assert made_at("before-restore-odd") is None
