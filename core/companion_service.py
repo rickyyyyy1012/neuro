@@ -1424,12 +1424,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercised via subprocess test
-    from core.config import load_config
+    from core.config import _read_toml, load_config
     from core.idle import IdleController
     from core.quota import QuotaGuard
     from core.service_link import remove_service_file, service_file, write_service_file
+    from core.settings_schema import unread
 
     config = load_config(args.config)
+    if ignored := unread(_read_toml(args.config)):
+        print(f"companion service: nothing reads these settings: {', '.join(ignored)}", file=sys.stderr)
     if not args.fake:
         from core.restore import RestoreError, finish_interrupted
 
