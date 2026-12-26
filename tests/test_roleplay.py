@@ -141,7 +141,7 @@ async def test_a_roleplay_turn_is_kept_apart_from_everything_else(tmp_path: Path
 
 
 async def test_a_normal_turn_is_unchanged(tmp_path: Path) -> None:
-    model, memory = FakeModel({**RAW, "reply": "word " * 200}), SpyMemory()
+    model, memory = FakeModel({**RAW, "reply": "word " * 500}), SpyMemory()
     brain = _brain(tmp_path, model, memory)
     MoodState(energy=0.4, mischief=0.4, updated_at=NOW).save(tmp_path / "mood.json")
     chat = brain.history.create_chat("Companion")
@@ -149,10 +149,10 @@ async def test_a_normal_turn_is_unchanged(tmp_path: Path) -> None:
     result = await brain.companion_turn("hi", chat_id=chat)
     system = model.calls[0]["system"]
     assert "ROLEPLAY" not in system and "Your last message to this user was just now." in system
-    assert "They talked about work." in system and "[Limits] reply is at most 800 characters." in system
+    assert "They talked about work." in system and "[Limits] reply is at most 1800 characters." in system
     assert "likes espresso" in model.calls[0]["contents"][0]["parts"][0]["text"]
     assert memory.calls == ["retrieve", "summary", "add_fact"] and result.new_memory == RAW["new_memory"]
-    assert result.mood["energy"] == pytest.approx(0.6, abs=0.02) and len(result.reply) <= 800
+    assert result.mood["energy"] == pytest.approx(0.6, abs=0.02) and len(result.reply) <= 1800
 
 
 async def test_the_roleplay_cap_is_configurable(tmp_path: Path) -> None:

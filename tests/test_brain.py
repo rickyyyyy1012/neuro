@@ -231,7 +231,7 @@ async def test_history_cues_hidden_from_model_but_fresh_reply_keeps_them(tmp_pat
     chat_id = brain.companion_chat_id()
     brain.history.append(chat_id, "assistant", "[laugh] hello")
 
-    result = await brain.companion_turn("hi")
+    result = await brain.companion_turn("hi", input_source="discord-voice")
 
     assert [c["parts"][0]["text"] for c in model.calls[0]["contents"]] == ["hello", "hi"]
     assert result.reply == "[sigh] fine."
@@ -459,7 +459,7 @@ async def test_a_roleplay_has_no_notes_about_real_time(tmp_path: Path) -> None:
     ("[sigh] Fine.", "[sigh] Fine."), ("It says [image] there.", "It says [image] there."), ("[3 people later] ok", "[3 people later] ok"),
 ])
 async def test_a_note_that_the_model_copies_is_cut_off(tmp_path: Path, reply: str, said: str) -> None:
-    result = await _brain(tmp_path, _FakeModel({**GOOD, "reply": reply})).companion_turn("hi")
+    result = await _brain(tmp_path, _FakeModel({**GOOD, "reply": reply})).companion_turn("hi", input_source="discord-voice")
     assert result.reply == said
 
 
@@ -583,7 +583,7 @@ async def _reply_after(tmp_path: Path, past: list[str], reply: str) -> tuple[str
     for text in past:
         brain.history.append(chat_id, "user", "[laugh] user text never counts")
         brain.history.append(chat_id, "assistant", text)
-    result = await brain.companion_turn("hi")
+    result = await brain.companion_turn("hi", input_source="discord-voice")
     lines = (tmp_path / "history" / f"{chat_id}.jsonl").read_text(encoding="utf-8").splitlines()
     stored = [item["content"] for item in map(json.loads, lines) if item.get("role") == "assistant"]
     return result.reply, stored
@@ -642,7 +642,7 @@ async def test_missing_history_file_allows_reply(
 ) -> None:
     brain = _brain(tmp_path, _FakeModel({**GOOD, "reply": "[laugh] hi", "new_memory": None}))
     monkeypatch.setattr(brain.history, "exists", lambda chat_id: True)  # deleted right after the check
-    assert (await brain.companion_turn("yo", chat_id="2026-01-01-0000")).reply == "[laugh] hi"
+    assert (await brain.companion_turn("yo", chat_id="2026-01-01-0000", input_source="discord-voice")).reply == "[laugh] hi"
     assert "could not read chat history (FileNotFoundError)" in capsys.readouterr().err
 
 
@@ -651,7 +651,7 @@ async def test_corrupt_history_file_allows_reply(tmp_path: Path, capsys: pytest.
     chat_id = brain.companion_chat_id()
     path = tmp_path / "history" / f"{chat_id}.jsonl"
     path.write_bytes(b"\xff\xfe not utf-8\n")
-    assert (await brain.companion_turn("yo", chat_id=chat_id)).reply == "[laugh] hi"
+    assert (await brain.companion_turn("yo", chat_id=chat_id, input_source="discord-voice")).reply == "[laugh] hi"
     assert "skipped 1 damaged line" in capsys.readouterr().err
     assert b"[laugh] hi" in path.read_bytes()  # still appended, nothing overwritten
 

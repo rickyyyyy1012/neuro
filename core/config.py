@@ -84,7 +84,7 @@ class PathsSection:
 @dataclass(slots=True)
 class CompanionSection:
     enabled: bool = True
-    max_reply_chars: int = 800
+    max_reply_chars: int = 1800  # Discord takes 2000. What is said aloud has a lower limit (``core.brain.SPOKEN_MAX_CHARS``)
     max_output_tokens: int = 1024  # JSON reply budget (thinking tokens share it)
     orphan_timeout_s: float = 30.0  # shutdown_on_last_client: exit this long after the last one left
 
@@ -463,7 +463,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
         ),
         companion=CompanionSection(
             enabled=bool(companion_raw.get("enabled", True)),
-            max_reply_chars=int(companion_raw.get("max_reply_chars", 800)),
+            max_reply_chars=int(companion_raw.get("max_reply_chars", 1800)),
             max_output_tokens=int(companion_raw.get("max_output_tokens", 1024)),
             orphan_timeout_s=float(companion_raw.get("orphan_timeout_s", 30)),
         ),
