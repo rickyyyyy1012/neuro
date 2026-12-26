@@ -153,6 +153,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps
   paraphrased personal facts out of `notes_to_self.md`; the code catches names, ids and word-for-word copies.
+- A new fact does not wait for the night (`sort_new_facts`): at the next scheduler step a smaller call, source `sorting`, gives it topics, links and
+  merges, with the words already in use so that the groups stay few. It never writes notes or `last_run`. The nightly pass is due for facts
+  that were only sorted, too: `consolidated_at` later than `last_run`. A failed sorting waits 5 minutes, then ever longer, apart from the nightly one.
 - `core/features/reflection.py` runs just before it (3:00, from 10 exchanges on, one request, `MEDIUM` thinking): patterns in what the owner
   said become facts that start with "Impression:", with links to the facts behind them, and reactions become lessons in the prompt
   (`reflections/lessons.md`, at most 12, may be edited). `reflections/<day>.md` has the evidence and is only there to be read.

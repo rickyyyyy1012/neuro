@@ -48,6 +48,7 @@ class Backoff:
     """The failures since the last success."""
 
     longest: timedelta = LONGEST
+    retry_after: timedelta = RETRY_AFTER
     failed_at: datetime | None = None
     retry_at: datetime | None = None
     failures: int = 0  # without those for want of a connection
@@ -56,10 +57,10 @@ class Backoff:
     def failed(self, exc: BaseException, now: datetime) -> None:
         if is_offline(exc):
             self.offline += 1
-            pause = SOON if self.offline <= OFFLINE_TRIES else RETRY_AFTER
+            pause = SOON if self.offline <= OFFLINE_TRIES else self.retry_after
         else:
             self.failures += 1
-            pause = min(self.longest, RETRY_AFTER * 2 ** min(self.failures - 1, 5))
+            pause = min(self.longest, self.retry_after * 2 ** min(self.failures - 1, 5))
         self.failed_at, self.retry_at = now, now + pause
 
     def succeeded(self) -> None:

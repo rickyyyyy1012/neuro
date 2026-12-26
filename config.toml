@@ -126,6 +126,7 @@ bloom_default = false # whether the glow is on when the page opens
 enabled = true
 hour_local = 3
 min_new_facts = 10
+sort_new_facts = true # topics and links for a new fact within a minute, one small request each time
 
 [voice_notes] # audio files in a Discord channel, transcribed on this PC
 enabled = true

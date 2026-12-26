@@ -384,7 +384,7 @@ This is what leaves your PC:
 |---|---|---|
 | Google (Gemini) | your message and picture, the last 30 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, and when she speaks up by herself |
 | Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
-| Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, her notes on each conversation, the diary, the daily brief, the nightly tidying and reflection, `/doc ask` and `/search` |
+| Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, her notes on each conversation, the diary, the daily brief, sorting new memories, the nightly tidying and reflection, `/doc ask` and `/search` |
 | Fish Audio | the text that she speaks | in calls and with `/say` |
 | LangSearch | the words she searches for | web search |
 | Discord | everything you write to her, on the PC too unless `mirror_terminal = false`, files you give her, her answers, and the sound of the call | while the bot runs |

@@ -59,6 +59,7 @@ class World:
         self.dir = tmp_path
         self.config = AppConfig()
         self.config.discord.owner_name = "Sam"
+        self.config.consolidation.sort_new_facts = False  # has tests of its own, at the end
         self.config.paths.requests_log = str(tmp_path / "logs" / "requests.jsonl")
         self.memory = MemoryStore(self.config, embedder=lambda _text: [1.0, 0.0], embedding_dim=2, base_dir=tmp_path)
         self.learned = self.memory.learned
@@ -525,3 +526,91 @@ def test_the_real_schema() -> None:
     assert tuple(schema.properties) == KINDS == tuple(schema.required)
     assert schema.properties["merges"].items.required == ["keep", "drop"]
     assert schema.properties["topics"].items.required == ["id", "topics"]
+    assert tuple(consolidation.build_schema(consolidation.SORTING_KINDS).properties) == consolidation.SORTING_KINDS
+
+
+# ------------------------------------------------------- sorting right away
+
+
+@pytest.fixture
+def quick(world: World) -> World:
+    world.config.consolidation.sort_new_facts = True
+    return world
+
+
+def _sources(world: World) -> list[str]:
+    return [kw["source"] for _system, _text, kw in world.model.calls]
+
+
+async def test_a_new_fact_is_sorted_at_once_without_notes(quick: World) -> None:
+    tea, coffee = quick.facts("Likes tea", "Likes coffee")
+    quick.learned.write_notes(["Old note."])
+    quick.learned.write_relationship("owner", "Old friends.")
+    entry = await quick.run(EVENING, topics=[{"id": tea, "topics": ["drinks"], "category": "food"}],
+                            relations=[{"src": tea, "dst": coffee, "relation": "like"}], notes_to_self=["New."],
+                            relationship_notes=[{"speaker_id": "owner", "note": "New."}])
+    assert entry["kind"] == "sorting" and entry["applied"] == {"topics": 1, "relations": 1}
+    assert quick.get(tea, "category") == "food" and quick.relations() == [(str(tea), str(coffee), "like")]
+    assert quick.learned.notes() == "- Old note." and quick.learned.relationship("owner") == "Old friends."
+    assert "Old" not in quick.model.calls[0][1] and not (quick.memory.memory_dir / "consolidation.json").exists()
+    await quick.feature.tick(EVENING + HOUR)  # nothing new
+    assert _sources(quick) == ["sorting"]
+
+
+async def test_the_night_still_comes_for_facts_that_were_sorted(quick: World) -> None:
+    quick.facts("a")
+    await quick.feature.tick(NIGHT)
+    fact, = quick.facts("b")
+    await quick.feature.tick(NIGHT + HOUR)
+    await quick.restart().tick(NIGHT + 2 * HOUR)
+    assert _sources(quick) == ["consolidation", "sorting"]
+    entry = await quick.run(NIGHT + 24 * HOUR, relationship_notes=[{"speaker_id": "owner", "note": "Good friends."}])
+    assert _sources(quick)[2:] == ["consolidation"] and f"- id {fact} |" in quick.model.calls[-1][1]
+    assert entry["ok"] and quick.learned.relationship("owner") == "Good friends."
+    await quick.restart().tick(NIGHT + 48 * HOUR)
+    assert len(quick.model.calls) == 3
+
+
+def test_what_was_sorted_since_the_last_pass_is_sent_before_older_facts(world: World) -> None:
+    old, fresh = world.facts("old", "fresh")
+    world.set(old, importance=5.0, consolidated_at="2026-12-20T00:00:00+00:00")
+    world.set(fresh, consolidated_at="2026-12-22T00:00:00+00:00")
+    found = read_facts(world.memory.connection, since="2026-12-21T00:00:00+00:00", max_known=1)
+    assert [fact.id for fact in found] == [fresh]
+
+
+async def test_it_gets_the_words_in_use_of_that_speaker_only(quick: World) -> None:
+    mine, theirs = quick.facts("Likes tea")[0], quick.facts("Plays chess", speaker="42")[0]
+    quick.set(mine, topics='["drinks", "%s"]' % consolidation.PINNED, category="food", consolidated_at="x")
+    quick.set(theirs, topics='["games"]', category="hobby", consolidated_at="x")
+    quick.facts("Likes coffee")
+    await quick.feature.tick(EVENING)
+    text = quick.model.calls[0][1]
+    owner = text.split("Speaker owner\n")[1].split("\nSpeaker ")[0]
+    assert 'Categories in use: ["food"]\nTopics in use: ["drinks"]\n' in owner and "games" not in owner and "hobby" not in owner
+
+
+async def test_a_failed_sorting_waits_but_not_the_night(quick: World) -> None:
+    quick.facts("a")
+    quick.model.error = GeminiError("no")
+    late = NIGHT - timedelta(minutes=10)
+    await quick.feature.tick(late)
+    await quick.feature.tick(late + timedelta(minutes=4))
+    assert _sources(quick) == ["sorting"] and quick.log()[-1]["ok"] is False
+    quick.model.error = None
+    await quick.feature.tick(late + timedelta(minutes=4, seconds=30))
+    assert len(quick.model.calls) == 1
+    await quick.feature.tick(NIGHT)
+    assert _sources(quick) == ["sorting", "consolidation"]
+
+
+async def test_no_sorting_without_quota_or_when_it_is_off(quick: World) -> None:
+    quick.facts("a")
+    quick.quota.allowed = False
+    await quick.feature.tick(EVENING)
+    quick.quota.allowed = True
+    quick.config.consolidation.sort_new_facts = False
+    await quick.feature.tick(EVENING)
+    quick.config.consolidation.sort_new_facts, quick.config.consolidation.enabled = True, False
+    await quick.feature.tick(EVENING)
+    assert quick.model.calls == []

@@ -262,6 +262,7 @@ class ConsolidationSection:
     enabled: bool = True
     hour_local: int = 3  # once a day, after this hour
     min_new_facts: int = 10  # or as soon as there are this many new facts
+    sort_new_facts: bool = True  # topics and links for a new fact within a minute, one small request each time
 
 
 @dataclass(slots=True)
@@ -562,6 +563,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             enabled=bool(consolidation_raw.get("enabled", True)),
             hour_local=int(consolidation_raw.get("hour_local", 3)),
             min_new_facts=int(consolidation_raw.get("min_new_facts", 10)),
+            sort_new_facts=bool(consolidation_raw.get("sort_new_facts", True)),
         ),
         reflection=ReflectionSection(
             enabled=bool(reflection_raw.get("enabled", True)),

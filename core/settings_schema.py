@@ -305,6 +305,9 @@ DETAILS: dict[str, Details] = {
     "consolidation.hour_local": Details(label="Hour", min=0, max=23, restart=LIVE, help="Not before this hour, 0 to 23."),
     "consolidation.min_new_facts": Details(
         label="Or after", min=1, max=1000, restart=LIVE, help="This many new facts, without waiting for the night."),
+    "consolidation.sort_new_facts": Details(
+        label="Sort right away", restart=LIVE,
+        help="A new memory gets its topics and links within about a minute. One Gemini request each time; memories that come together share one."),
     "reflection.enabled": Details(
         label="Think about the day", restart=LIVE,
         help="Once a night Neuro looks for patterns in what you said, and for what worked and what did not. One Gemini request."),
