@@ -261,7 +261,7 @@ async def test_nothing_to_say(world: World) -> None:
 
 
 async def test_yesterday_is_the_local_day_without_roleplays_and_briefs(world: World) -> None:
-    midnight = NOW.replace(hour=0)
+    midnight = NOW.replace(hour=4)  # when the diary's day ends
     chat = world.say("two days ago", midnight - timedelta(days=1, seconds=1))
     world.say("first", midnight - timedelta(days=1), chat=chat)
     world.say(f"{TITLE} · Monday, 2026-12-21\n\nold news", role="assistant", chat=chat)

@@ -163,7 +163,7 @@ class DailyBrief:
         return problem
 
     async def _yesterday(self, now: datetime) -> str:
-        yesterday = now - timedelta(days=1)
+        yesterday = (now - timedelta(days=1)).replace(hour=12)  # a time that belongs to that day for the diary too
         messages = [m for m in messages_of(self.ctx.history, yesterday) if f"] Neuro: {TITLE}" not in m.line]
         if not messages or (self.ctx.quota is not None and not self.ctx.quota.can_proactive(now)):
             return ""

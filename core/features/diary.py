@@ -1,4 +1,5 @@
-"""Neuro's diary: one short entry per local day, written by the model from that day's chats.
+"""Neuro's diary: one short entry per local day, written by the model from that day's chats. A day ends at ``DAY_ENDS``, not at midnight:
+what is said at half past twelve still belongs to the evening.
 
 ``<memory_dir>/diary/YYYY-MM-DD.md``::
 
@@ -20,7 +21,7 @@ What goes wrong is a 200 with ``{"error": "<code>"}``: ``disabled``, ``nothing_t
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,7 @@ from aiohttp import web
 from core.features._registry import FeatureContext, Route
 from core.history import parse_ts
 
+DAY_ENDS = timedelta(hours=4)  # after midnight
 TRANSCRIPT_MAX_CHARS = 30_000  # about 7,500 tokens; the whole prompt must stay below 15,000
 ENTRY_MAX_CHARS = 1800  # one Discord message is 2000, and it gets a heading
 MAX_OUTPUT_TOKENS = 4096  # thinking counts too
@@ -55,6 +57,11 @@ class Message(NamedTuple):
     at: datetime
     chat_id: str
     line: str
+
+
+def day_of(moment: datetime) -> date:
+    """The day that a local time belongs to."""
+    return (moment - DAY_ENDS).date()
 
 
 def valid_day(raw: str) -> bool:
@@ -96,14 +103,14 @@ def newest_that_fit(messages: list[Message], limit: int = TRANSCRIPT_MAX_CHARS) 
 
 
 def messages_of(history: Any, moment: datetime) -> list[Message]:
-    """Everything said on the local day of ``moment`` outside roleplays, oldest first.
+    """Everything said on the day of ``moment`` (``day_of``) outside roleplays, oldest first.
 
     Read inline, not in a thread: see ``CompanionService.history_list``.
     """
-    day = moment.date()
+    day = day_of(moment)
     found: list[Message] = []
     for chat in history.list_chats():
-        if chat.updated_at.astimezone(moment.tzinfo).date() < day:
+        if day_of(chat.updated_at.astimezone(moment.tzinfo)) < day:
             break  # most recently updated first: the rest is older still
         if history.roleplay_scenario(chat.id) is not None:
             continue
@@ -113,7 +120,7 @@ def messages_of(history: Any, moment: datetime) -> list[Message]:
             if at is None or not text:
                 continue
             at = at.astimezone(moment.tzinfo)
-            if at.date() == day:
+            if day_of(at) == day:
                 who = "Neuro" if entry["role"] == "assistant" else "User"
                 found.append(Message(at, chat.id, f"{at:%H:%M} [{chat.title}] {who}: {text}"))
     found.sort(key=lambda message: message.at)  # stable: equal times keep the order of their chat
@@ -166,7 +173,8 @@ class Diary:
 
     async def _write_today(self) -> dict[str, Any]:
         now = self.ctx.clock()
-        day = now.date().isoformat()
+        today = day_of(now)
+        day = today.isoformat()
         existing = self._read(day)
         if existing is not None:
             return {"day": day, "text": existing}
@@ -174,7 +182,7 @@ class Diary:
         if not messages:
             return {"error": "nothing_today"}
         transcript = "\n".join(message.line for message in messages)
-        contents = [{"role": "user", "parts": [{"text": f"Today is {now:%A}, {day}. Transcript:\n\n{transcript}"}]}]
+        contents = [{"role": "user", "parts": [{"text": f"Today is {today:%A}, {day}. Transcript:\n\n{transcript}"}]}]
         try:
             answer = await self.ctx.model.generate_text(
                 DIARY_PROMPT, contents, source="diary", max_output_tokens=MAX_OUTPUT_TOKENS
