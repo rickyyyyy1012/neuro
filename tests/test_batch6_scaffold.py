@@ -86,7 +86,8 @@ async def test_a_listener_can_take_a_message_and_a_broken_one_does_not_cost_the_
     bot.bridge.on_message = bridge  # type: ignore[method-assign]
     bot.add_listener(listener, "on_message")
     for number, text in enumerate(("mine", "broken", "other")):
-        await bot.on_message(SimpleNamespace(id=number, text=text))  # type: ignore[arg-type]
+        await bot.on_message(SimpleNamespace(
+            id=number, text=text, channel=SimpleNamespace(id=CHANNEL_ID), author=SimpleNamespace(id=5)))  # type: ignore[arg-type]
     assert bridged == ["broken", "other"]
     with pytest.raises(ValueError):
         bot.add_listener(listener, "on_ready")
@@ -101,7 +102,7 @@ async def test_the_bridge_takes_more_text_and_other_attachments_from_a_feature()
 
     bot.bridge._send_turn = send_turn  # type: ignore[method-assign]
     message = SimpleNamespace(
-        author=SimpleNamespace(id=5, bot=False, display_name="Alice"), webhook_id=None, reference=None,
+        id=1, created_at=datetime.now(timezone.utc), author=SimpleNamespace(id=5, bot=False, display_name="Alice"), webhook_id=None, reference=None,
         channel=SimpleNamespace(id=CHANNEL_ID), clean_content="listen", is_system=lambda: False,
         attachments=[SimpleNamespace(filename="a.ogg", content_type="audio/ogg", size=1)],
         stickers=[], poll=None, message_snapshots=[],

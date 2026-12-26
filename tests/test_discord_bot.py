@@ -89,7 +89,7 @@ class FakeChannel:
     def typing(self) -> FakeTyping:
         return FakeTyping(self)
 
-    async def send(self, text: str, *, nonce: str | None = None) -> Any:
+    async def send(self, text: str, *, nonce: str | None = None, suppress_embeds: bool = False) -> Any:
         self.nonces.append(nonce)
         if self.fail_after is not None and len(self.sent) >= self.fail_after:
             raise self.error
@@ -152,11 +152,11 @@ class FakeService:
 
     async def send_chat(self, text: str, *, chat_id: str, image: Any = None, request_id: str | None = None,
                         reply_to: Any = None, speaker: Any = None, source: str = "discord",
-                        channel_id: int | None = None) -> Any:
+                        channel_id: int | None = None, **typed: str) -> Any:
         if not self.up:
             return None
         self.sent.append({"text": text, "chat_id": chat_id, "image": image, "request_id": request_id,
-                          "reply_to": reply_to, "speaker": speaker, "source": source, "channel_id": channel_id})
+                          "reply_to": reply_to, "speaker": speaker, "source": source, "channel_id": channel_id, **typed})
         return request_id
 
     async def get_json(self, path: str) -> Any:

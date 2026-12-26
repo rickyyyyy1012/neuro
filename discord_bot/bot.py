@@ -24,6 +24,7 @@ from core.process_control import BOT_LOCK_NAME, claim_single_instance, pid_file,
 from discord_bot.client import NeuroBot
 from discord_bot.config import BotConfigError, load_discord_config, resolve_token
 from discord_bot.features._registry import setup_features
+from discord_bot.handled import HANDLED_NAME, Handled
 from discord_bot.rp import REGISTRY_PATH, ThreadRegistry
 from discord_bot.service_client import ServiceClient
 
@@ -68,7 +69,8 @@ async def run(config_path: str = str(DEFAULT_CONFIG_PATH)) -> int:
     if not config.owner_user_id:
         log.warning("owner_user_id is not set under [discord]: everyone is a guest, and screenshots are off")
     app_config = load_config(config_path)
-    bot = NeuroBot(config, ServiceClient(app_config), ThreadRegistry(REGISTRY_PATH))
+    bot = NeuroBot(config, ServiceClient(app_config), ThreadRegistry(REGISTRY_PATH),
+                  Handled(Path(app_config.paths.memory_dir) / HANDLED_NAME))
     setup_features(bot, lambda: app_config)
     try:
         async with bot:

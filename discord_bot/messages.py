@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import logging
 from pathlib import PurePath
 import re
@@ -31,23 +32,47 @@ THREAD_TYPES = (
 NO_THREAD = "I couldn't create a thread here. Check my Create Public Threads permission."
 NETWORK_ERRORS = (OSError, asyncio.TimeoutError, aiohttp.ClientError, discord.DiscordServerError)  # may work a moment later
 SEND_RETRIES_S = (1.0, 2.0, 5.0, 10.0, *[20.0] * 9)  # pauses; an outage of over 3 minutes costs the message
+FENCE = "```"  # begins and ends a code block
+SEND_TIMEOUT_S = 30.0  # discord.py has none of its own: on a half-dead connection one message would hold up all others for minutes
 SERVICE_DOWN = "The companion service isn't reachable right now. Try again in a moment."
 
 
+def _open_fence(piece: str) -> int | None:
+    """Where the code block begins that is still open at the end of ``piece``."""
+    marks = [mark.start() for mark in re.finditer(FENCE, piece)]
+    return marks[-1] if len(marks) % 2 else None
+
+
 def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
-    """Cut text into sendable pieces, at a newline or space where there is one."""
+    """Cut text into sendable pieces, at a newline or space where there is one.
+
+    A code block stays whole if it fits into one message. A longer one is closed at the cut and opened again after it.
+    """
     pieces: list[str] = []
     text = text.strip()
     while len(text) > limit:
-        cut = max(text.rfind("\n", 0, limit), text.rfind(" ", 0, limit))
-        if cut < limit // 2:
-            cut = limit
-        pieces.append(text[:cut].rstrip())
-        text = text[cut:].lstrip()
+        room = limit - len(FENCE) - 1 if FENCE in text else limit  # to close a block
+        cut = max(text.rfind("\n", 0, room), text.rfind(" ", 0, room))
+        if cut < room // 2:
+            cut = room
+        start = _open_fence(text[:cut])
+        if start:  # not at the very beginning: there is something to post before the block
+            end = text.find(FENCE, start + len(FENCE))
+            if start >= room // 2 or 0 <= end <= start + limit - len(FENCE):
+                cut, start = start, None
+        if start is None:
+            pieces.append(text[:cut].rstrip())
+            text = text[cut:].lstrip()
+            continue
+        if (line_end := text.rfind("\n", 0, room)) >= room // 2:  # code is cut between its lines
+            cut = line_end
+        opening = re.match(r"`{3}[\w+#.-]{0,20}(?=\n)", text[start:])
+        pieces.append(f"{text[:cut].rstrip()}\n{FENCE}")
+        text = f"{opening[0] if opening else FENCE}\n{text[cut:].removeprefix(chr(10))}"  # its indentation stays
     return [*pieces, text] if text else pieces
 
 
-async def _post(target: Any, piece: str) -> Any:
+async def _post(target: Any, piece: str, **options: Any) -> Any:
     """Post one message, and again while the network or Discord is away: the answer exists only here.
 
     Discord drops a second message with the same ``nonce`` within a few minutes, so one that did arrive is not there twice.
@@ -55,21 +80,24 @@ async def _post(target: Any, piece: str) -> Any:
     nonce = uuid.uuid4().hex[:25]  # Discord's limit
     for pause in SEND_RETRIES_S:
         try:
-            return await target.send(piece, nonce=nonce)
+            async with asyncio.timeout(SEND_TIMEOUT_S):
+                return await target.send(piece, nonce=nonce, **options)
         except NETWORK_ERRORS as exc:
             log.warning("could not post a message (%s), trying again in %g s", type(exc).__name__, pause)
             await asyncio.sleep(pause)
-    return await target.send(piece, nonce=nonce)
+    async with asyncio.timeout(SEND_TIMEOUT_S):
+        return await target.send(piece, nonce=nonce, **options)
 
 
-async def send(target: Any, text: str, posted: list[Any] | None = None) -> bool:
+async def send(target: Any, text: str, posted: list[Any] | None = None, *, no_previews: bool = False) -> bool:
     """Post to a channel or thread. A Discord failure that does not go away is logged and returns False.
 
-    The messages that were posted are added to ``posted``.
+    The messages that were posted are added to ``posted``. With ``no_previews`` Discord does not open the links in the text.
     """
+    options = {"suppress_embeds": True} if no_previews else {}
     try:
         for piece in split_message(text):
-            message = await _post(target, piece)
+            message = await _post(target, piece, **options)
             if posted is not None:
                 posted.append(message)
     except discord.HTTPException as exc:  # includes Forbidden (403) and server errors (5xx)
@@ -118,8 +146,14 @@ async def download(url: str) -> tuple[bytes, str]:
             return await response.read(), response.content_type
 
 
+def _decoded(data: bytes) -> str:
+    """UTF-8, or the UTF-16 that some Windows programs write. That one starts with a mark of its own."""
+    utf_16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    return data.decode("utf-16" if utf_16 else "utf-8-sig", errors="replace")
+
+
 async def _text_of(attachment: Any) -> str:
-    text = (await attachment.read()).decode("utf-8-sig", errors="replace").strip()
+    text = _decoded(await attachment.read()).strip()
     left_out = len(text) - TEXT_FILE_CHARS
     return text[:TEXT_FILE_CHARS] + (f"\n[{left_out} more characters left out]" if left_out > 0 else "")
 
