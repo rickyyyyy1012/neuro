@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  age, type ChatAction, type ChatState, dayLabel, entriesOf, findChat, initialState, isBeingRead, plainReaction, problemText, reduce, shownChats, textHash,
+  age, blocksOf, type ChatAction, type ChatState, dayLabel, entriesOf, findChat, initialState, isBeingRead, plainReaction, problemText, reduce, shownChats, textHash,
   unansweredOf,
 } from "./chat";
 import type { ChatInfo, HistoryMessage, ReplyEvent, UserMessageEvent } from "./types";
@@ -334,6 +334,80 @@ describe("history and events", () => {
     const state = start(reply());
     expect(state.reloads).toBe(1);
     expect(entriesOf(run(state, loaded([message("user", "hi"), message("assistant", "hello", NOW, "Keeper")])))).toMatchObject([{ text: "hi" }, { as: "Keeper" }]);
+  });
+});
+
+describe("the key of a message", () => {
+  const keys = (state: ChatState) => entriesOf(state).map(({ key }) => key);
+  const turn = [message("user", "hi", NOW + 10), message("assistant", "hello", NOW + 20)];
+  const answered = start(send("1", "hi"), reply({ request_id: "1", chat_id: A }));
+
+  it("stays from sending to every reload", () => {
+    const before = keys(answered);
+    expect(before[0]).toBe("1");
+    const again = run(answered, loaded(turn, NOW + 500), loaded(turn, NOW + 900));
+    expect(keys(again)).toEqual(before);
+    const more = run(again, loaded([...turn, message("user", "more", NOW + 5000)], NOW + 6000));
+    expect(keys(more).slice(0, 2)).toEqual(before);
+  });
+
+  it("stays when another chat was open meanwhile, also if a message was stored between", () => {
+    const old = run(start(loaded([message("user", "a", NOW - 9000)])), send("1", "hi"), reply({ request_id: "1", chat_id: A }));
+    const back = run(old, { type: "open", chatId: B }, { type: "open", chatId: A });
+    expect(keys(back)).toEqual(keys(old));
+    const messages = [message("user", "a", NOW - 9000), message("user", "missed", NOW + 5), ...turn];
+    const after = keys(run(back, loaded(messages, NOW + 500)));
+    expect([after[0], ...after.slice(2)]).toEqual(keys(old));
+    expect(new Set(after).size).toBe(4);
+  });
+
+  it("is that of the message sent if only the history has the answer", () => {
+    const state = start(send("1", "hi"), { type: "disconnected" }, loaded(turn, NOW + 500));
+    expect(keys(state)[0]).toBe("1");
+  });
+
+  it("is never there twice", () => {
+    const state = start(loaded([message("user", "a"), message("user", "b"), message("user", "c")]));
+    const cut = run(state, loaded([message("user", "b"), message("user", "x"), message("user", "y")]));
+    expect(new Set(keys(cut)).size).toBe(3);
+  });
+
+  it("goes with one view for a new chat, before and after it has an id", () => {
+    const fresh = start({ type: "open", chatId: null });
+    expect(run(fresh, send("1", "hi", null), { type: "created", chatId: "new", title: "New chat", at: NOW }).view).toBe(fresh.view);
+    expect(run(fresh, { type: "open", chatId: A }).view).not.toBe(fresh.view);
+  });
+});
+
+describe("the transcript", () => {
+  const DAY = 24 * 3_600_000;
+  const show = (state: ChatState, first = 0) => blocksOf(entriesOf(state).slice(first), unansweredOf(state), NOW);
+  const old = [message("user", "a", NOW - DAY), message("assistant", "b", NOW - DAY + 1000), message("user", "c", NOW - 5000)];
+
+  it("has the days between the messages, and one list for all", () => {
+    const state = start(loaded(old), send("1", "hi"));
+    expect(show(state).map((block) => (block.kind === "day" ? block.label : block.kind === "message" && block.sent ? "sent" : block.kind)))
+      .toEqual(["Yesterday", "message", "message", "Today", "message", "sent"]);
+  });
+
+  it("keeps the key of a block when its message is answered, or older ones are shown", () => {
+    const sent = start(loaded(old), send("1", "hi"));
+    const before = show(sent).map(({ key }) => key);
+    expect(show(run(sent, reply({ request_id: "1", chat_id: A }))).map(({ key }) => key).slice(0, before.length)).toEqual(before);
+    const day = show(sent, 1)[0].key;
+    expect(day).toBe(before[0]);
+  });
+
+  it("sets messages of another chat apart, and gives a day that comes back a key of its own", () => {
+    const state = start(
+      loaded(old), fromDiscord({ chat_id: "Trip" }), reply({ input_source: "discord", request_id: "d1", chat_id: "Trip" }),
+      { ...send("1"), at: NOW - DAY } as ChatAction);
+    const blocks = show(state);
+    expect(blocks.at(-2)).toMatchObject({ kind: "other", chat: { title: "Trip" }, entries: [{ text: "hi" }, { text: "hello" }] });
+    expect(blocks.at(-1)).toMatchObject({ kind: "message", sent: { requestId: "1" } });
+    const back = [message("user", "a", NOW), message("user", "b", NOW - DAY), message("user", "c", NOW)];
+    const keys = show(start(loaded(back))).map(({ key }) => key);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });
 

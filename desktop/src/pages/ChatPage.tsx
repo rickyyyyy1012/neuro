@@ -1,10 +1,10 @@
 import {
-  Fragment, type KeyboardEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
+  type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from "react";
 
 import { ApiError } from "../lib/api";
 import {
-  age, type ChatRef, dayLabel, entriesOf, type Entry, initialState, isBeingRead, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
+  age, blocksOf, entriesOf, type Entry, initialState, isBeingRead, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
   unansweredOf,
 } from "../lib/chat";
 import { parseTime } from "../lib/format";
@@ -221,7 +221,7 @@ export default function ChatPage({ active }: { active: boolean }) {
           </p>
         )}
         <Transcript
-          key={key} entries={entries} unanswered={unanswered} connected={connected} isNew={openId === null}
+          key={state.view} entries={entries} unanswered={unanswered} connected={connected} isNew={openId === null}
           loading={history === null && !loadProblem ? (offline ?? "Loading…") : null} onRetry={retry} onDiscard={discard} onOpen={open}
         />
         <Composer
@@ -402,6 +402,7 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
     if (isNew) toEnd(); // what the user sends is always seen
   }, [first, unanswered, toEnd]);
 
+  const shown = useMemo(() => (first ? entries.slice(first) : entries), [entries, first]);
   const empty = !entries.length && !unanswered.length;
   return (
     <div className="transcript">
@@ -419,10 +420,7 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
             </button>
           )}
           {empty && <p className="empty">{loading ?? (isNew ? "Say something to start a new chat." : "Nothing was said here yet.")}</p>}
-          <Entries entries={first ? entries.slice(first) : entries} onOpen={onOpen} />
-          {unanswered.map((message) => (
-            <Unanswered key={message.requestId} message={message} connected={connected} beingRead={isBeingRead(message, unanswered)} onRetry={onRetry} onDiscard={onDiscard} />
-          ))}
+          <Entries entries={shown} {...{ unanswered, connected, onRetry, onDiscard, onOpen }} />
           {unanswered.some((message) => message.state === "waiting") && (
             <p className="thinking">thinking<span aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></p>
           )}
@@ -500,42 +498,41 @@ function useStickyEnd(count: number, first: number, atEnd: React.RefObject<boole
   return { box, content, behind, toEnd, keepPlace };
 }
 
+interface EntriesProps extends Pick<TranscriptProps, "entries" | "unanswered" | "connected" | "onRetry" | "onDiscard" | "onOpen"> {}
+
 /** The messages, with the days between them. Those of other chats are set apart, under the name of their chat. */
-const Entries = memo(function Entries({ entries, onOpen }: { entries: Entry[]; onOpen: (chatId: string) => void }) {
+const Entries = memo(function Entries({ entries, unanswered, connected, onRetry, onDiscard, onOpen }: EntriesProps) {
   const now = useNow();
-  const groups: { chat?: ChatRef; day: string | null; entries: Entry[] }[] = [];
-  let day = "";
-  for (const entry of entries) {
-    const its = entry.at === null ? day : dayLabel(entry.at, now);
-    const group = groups.at(-1);
-    const sameChat = group && group.chat?.id === entry.chat?.id && group.chat?.title === entry.chat?.title;
-    if (sameChat && its === day) group.entries.push(entry);
-    else groups.push({ chat: entry.chat, day: its === day ? null : its, entries: [entry] });
-    day = its;
-  }
-  return groups.map(({ chat, day: newDay, entries: messages }) => (
-    <Fragment key={messages[0].key}>
-      {newDay && <p className="day">{newDay}</p>}
-      {chat ? (
-        <section className="other" aria-label={`Another chat: ${chat.title}`}>
+  const blocks = useMemo(() => blocksOf(entries, unanswered, now), [entries, unanswered, now]);
+  return blocks.map((block) => {
+    if (block.kind === "day") return <p key={block.key} className="day">{block.label}</p>;
+    if (block.kind === "other") {
+      const { chat } = block;
+      return (
+        <section key={block.key} className="other" aria-label={`Another chat: ${chat.title}`}>
           <p className="where">
             In another chat:{" "}
             {chat.id ? <button type="button" title="Open this chat" onClick={() => onOpen(chat.id!)}>{chat.title}</button> : chat.title}
           </p>
-          {messages.map((entry) => <Message key={entry.key} entry={entry} />)}
+          {block.entries.map((entry) => <Message key={entry.key} entry={entry} />)}
         </section>
-      ) : (
-        messages.map((entry) => <Message key={entry.key} entry={entry} />)
-      )}
-    </Fragment>
-  ));
+      );
+    }
+    const { key, entry, sent } = block;
+    return (
+      <Message key={key} entry={entry} state={sent?.state}>
+        {sent && <Unanswered message={sent} connected={connected} beingRead={isBeingRead(sent, unanswered)} {...{ onRetry, onDiscard }} />}
+      </Message>
+    );
+  });
 });
 
-const Message = memo(function Message({ entry }: { entry: Entry }) {
+/** `children`: what stands under it in place of the time, as long as it has no answer. */
+const Message = memo(function Message({ entry, state = "", children }: { entry: Entry; state?: Outgoing["state"] | ""; children?: ReactNode }) {
   const { role, text, at, via, speaker, quote, image } = entry;
   const label = [entry.as, via, speaker, image && "Image"].filter(Boolean).join(" · ");
   return (
-    <article className={role === "user" ? "message user" : "message neuro"}>
+    <article className={`message ${role === "user" ? "user" : "neuro"} ${state}`}>
       <span className="visually-hidden">{role === "user" ? "You:" : "Neuro:"}</span>
       {label && <p className="label">{label}</p>}
       {(text || quote) && (
@@ -544,9 +541,13 @@ const Message = memo(function Message({ entry }: { entry: Entry }) {
           {role === "user" ? text && <p>{plainReaction(text)}</p> : <Markdown text={text} />}
         </div>
       )}
-      <footer>
-        {at !== null && <time dateTime={new Date(at).toISOString()}>{timeLabel(at)}</time>}
-        {role === "assistant" && <CopyButton text={text} label="Copy message" />}
+      <footer role={children ? "status" : undefined}>
+        {children || (
+          <>
+            {at !== null && <time dateTime={new Date(at).toISOString()}>{timeLabel(at)}</time>}
+            {role === "assistant" && <CopyButton text={text} label="Copy message" />}
+          </>
+        )}
       </footer>
     </article>
   );
@@ -561,28 +562,21 @@ interface UnansweredProps {
 }
 
 function Unanswered({ message, connected, beingRead, onRetry, onDiscard }: UnansweredProps) {
+  if (message.state === "waiting") return null;
+  if (message.state === "lost") return <span>The connection was lost. Neuro may have answered: this is checked once it is back.</span>;
   return (
-    <article className={`message user ${message.state}`}>
-      <span className="visually-hidden">You:</span>
-      <div className="body"><p>{message.text}</p></div>
-      <footer role="status">
-        {message.state === "lost" && <span>The connection was lost. Neuro may have answered: this is checked once it is back.</span>}
-        {message.state === "failed" && (
-          <>
-            <span className="reason">{message.problem}</span>
-            <button
-              className="btn" disabled={!connected || beingRead} onClick={() => onRetry(message)}
-              title={beingRead ? "Neuro reads it with your next message" : undefined}
-            >
-              Retry
-            </button>
-            {message.kept ? (
-              <button className="btn plain" title="Only hides it: Neuro still reads it with your next message" onClick={() => onDiscard(message)}>Hide</button>
-            ) : <button className="btn plain" onClick={() => onDiscard(message)}>Discard</button>}
-          </>
-        )}
-      </footer>
-    </article>
+    <>
+      <span className="reason">{message.problem}</span>
+      <button
+        className="btn" disabled={!connected || beingRead} onClick={() => onRetry(message)}
+        title={beingRead ? "Neuro reads it with your next message" : undefined}
+      >
+        Retry
+      </button>
+      {message.kept ? (
+        <button className="btn plain" title="Only hides it: Neuro still reads it with your next message" onClick={() => onDiscard(message)}>Hide</button>
+      ) : <button className="btn plain" onClick={() => onDiscard(message)}>Discard</button>}
+    </>
   );
 }
 
