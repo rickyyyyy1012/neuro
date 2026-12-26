@@ -53,7 +53,7 @@ def test_when_a_reminder_comes(text: str, due: str) -> None:
 
 
 @pytest.mark.parametrize("text", [
-    "", "10", "soon", "now", "m", "ten m", "-5m", "25:00", "10:75", "13pm", "2026-02-30", "every day at 9", "tomorrow after lunch",
+    "", "10", "soon", "now", "m", "umpteen m", "-5m", "25:00", "10:75", "13pm", "2026-02-30", "every day at 9", "tomorrow after lunch",
     "2h to call mom", "friday the 13th", "5m 5m", "9" * 400 + "s",
 ])
 def test_what_is_not_a_time(text: str) -> None:

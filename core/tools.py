@@ -42,7 +42,7 @@ from core.mood import MoodState
 from core.quota import daily_limit
 from core.telemetry import requests_today
 from core.text_search import keywords, search_chats
-from core.when import Repeat, parse_due, parse_period, parse_repeat
+from core.when import Repeat, parse_due, parse_period, parse_repeat, parse_span
 
 LOG_NAME = "tool_calls.jsonl"
 TIMEOUT_S = 20.0
@@ -68,7 +68,8 @@ NOT_AGAIN = "Do not call this again in this turn: "
 
 REMINDERS_SHOWN = 15
 REMINDER_PREVIEW_CHARS = 80
-SAME_REMINDER = timedelta(minutes=15)  # the same text, due this close to one that is pending: not a new wish
+SAME_REMINDER = timedelta(minutes=15)  # the same text, due this close to one that is pending: that one again, or a move of it
+SAME_TIME = timedelta(minutes=1)
 PAGE_TITLE_CHARS = 80
 PAGE_URL_CHARS = 200
 PAGE_TEXT_CHARS = 700
@@ -84,6 +85,7 @@ SEARCH_ERRORS = {
     "langsearch_timeout": "The web search took too long.",
 }
 
+_ABOUT_REMINDERS = re.compile(r"'s\b|\b(?:my|the|that|one|reminders?|for)\b")  # around the time in "tomorrow's reminder"
 _DICE = re.compile(r"([0-9]{0,3})d([0-9]{1,4})([+-][0-9]{1,4})?")
 
 
@@ -218,7 +220,7 @@ def _string(description: str = "") -> dict[str, Any]:
 TOOLS = {
     "remember": Tool(
         "Save a lasting fact about the user you talk to.",
-        {"content": _string("One short sentence"),
+        {"content": _string("One short sentence. A change as how it is now: \"works as X at Y since May\", not \"started a new job\""),
          "replaces": _string("The saved fact that is wrong or out of date now, if this corrects one")}, ("content",), changes=True),
     "list_memories": Tool(
         "Facts you saved about this user.", {"query": _string("Topic; empty for the most important")}),
@@ -294,7 +296,7 @@ def _for_log(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _for_prompt(name: str, args: dict[str, Any]) -> str:
-    """A call in words that may be repeated to the one who caused it. In a channel, so no text of a private reminder."""
+    """A change in words that may be repeated to the one who caused it. In a channel, so no text of a private reminder."""
     shown = {key: "(private)" if key == "text" and args.get("private") else value for key, value in args.items() if value}
     if name == "cancel_reminder":
         shown = {}  # it may name a private one
@@ -307,6 +309,7 @@ class _Turn:
     read_the_web: bool = False
     saved: set[int] = field(default_factory=set)  # the facts that ``remember`` has added
     changed: dict[str, dict[str, Any]] = field(default_factory=dict)  # name and arguments -> the result
+    moves: dict[tuple[datetime, str], Reminder] = field(default_factory=dict)  # a pending reminder -> what was asked for in its place
 
 
 class ToolBox:
@@ -362,7 +365,9 @@ class ToolBox:
         return turn is not None and turn.read_the_web
 
     def already_done(self, caller: Caller) -> str:
-        """For the prompt: the last calls for this person in this chat, "" if there are none.
+        """For the prompt: the last changes for this person in this chat, "" if there are none.
+
+        Only changes: to look something up again is no mistake, and the words of a search can come from a web page.
 
         The chat history shows what was asked, but not that a tool did it. Without this the model does it again with
         the next message, whatever that says.
@@ -398,15 +403,18 @@ class ToolBox:
             raise ToolError("owner_only", "Only the owner may use this.")
         checked = _checked(tool, args)
         if not tool.changes:
-            result = await self._handlers[name](caller, turn, **checked)
-            self._note_done(name, checked, caller)
-            return result
+            return await self._handlers[name](caller, turn, **checked)
         if turn.read_the_web:
             raise ToolError("not_after_web_search", "Nothing was changed: this turn read web pages. The user can ask again.")
         # Without what is false or empty: the model may leave that out the second time.
         key = _json([name, sorted((arg, value) for arg, value in checked.items() if value)])
         if key not in turn.changed:
-            turn.changed[key] = await self._handlers[name](caller, turn, **checked)
+            result = await self._handlers[name](caller, turn, **checked)
+            if "already_set" in result:
+                return result  # nothing was changed, and after a cancel in this turn the answer is another one
+            if name == "cancel_reminder":  # what was set before it may be the one that is gone now
+                turn.changed = {call: done for call, done in turn.changed.items() if json.loads(call)[0] != "set_reminder"}
+            turn.changed[key] = result
             self._note_done(name, checked, caller)
         return turn.changed[key]
 
@@ -512,18 +520,25 @@ class ToolBox:
         return user_id
 
     async def _set_reminder(
-        self, caller: Caller, _turn: _Turn, when: str, text: str, repeat: str = "", private: bool = False
+        self, caller: Caller, turn: _Turn, when: str, text: str, repeat: str = "", private: bool = False
     ) -> dict[str, Any]:
         user_id, limits = self._discord_user(caller), self.ctx.config.reminders
         if private and not limits.dm_option:
             raise ToolError("private_off", "No reminder was set: private ones are switched off.")
         try:
             due, rhythm = schedule(when, self.ctx.clock(), repeat)
-            for pending in pending_for(self._memory_dir, user_id):
-                # The chat history does not show tool calls, so in a later turn the model may do an old request again.
-                if _same_text(pending.text, text) and (
-                        pending.repeat == rhythm if rhythm else abs(pending.due - due) <= SAME_REMINDER):
-                    return {"already_set": True, **_times(pending.due, pending.repeat)}
+            # The chat history does not show tool calls, so in a later turn the model may do an old request again.
+            near = [r for r in pending_for(self._memory_dir, user_id) if _same_text(r.text, text) and (
+                r.repeat == rhythm if rhythm else abs(r.due - due) <= SAME_REMINDER)]
+            if near:
+                private = private or any(r.private for r in near)  # left out by mistake, it would end up in a channel
+                same = next((r for r in near if r.repeat == rhythm and r.private == private and abs(r.due - due) < SAME_TIME), None)
+                if same:
+                    return {"already_set": True, **_times(same.due, same.repeat)}
+                new = Reminder(0, user_id, caller.channel_id or MAIN_CHANNEL, due, text, private, repeat=rhythm)
+                turn.moves.update({(r.due, r.text): new for r in near})  # the cancel that should have come first may follow
+                return {"already_set": True, **_times(near[0].due, near[0].repeat),
+                        "note": f"Nothing new was set for {_local(due)}. If they want to move it there, cancel this one now, then set it."}
             hand_over(
                 self._memory_dir, user_id, caller.channel_id or MAIN_CHANNEL, due, text,
                 private=private, max_per_user=limits.max_per_user, repeat=rhythm,
@@ -545,7 +560,7 @@ class ToolBox:
         ]
         return {"reminders": shown, "total": len(found)}
 
-    async def _cancel_reminder(self, caller: Caller, _turn: _Turn, query: str) -> dict[str, Any]:
+    async def _cancel_reminder(self, caller: Caller, turn: _Turn, query: str) -> dict[str, Any]:
         def shown(reminder: Reminder) -> dict[str, str]:
             return {**_times(reminder.due, reminder.repeat),
                     "text": "(private)" if reminder.private else one_line(reminder.text, REMINDER_PREVIEW_CHARS)}
@@ -554,16 +569,35 @@ class ToolBox:
         if not pending:
             raise ToolError("not_found", "This user has no pending reminders.")
         query = " ".join(query.split())
-        due = parse_due(query, self.ctx.clock())
-        matches = [r for r in pending if due and abs(r.due - due) < timedelta(minutes=1)] or [
+        when = _ABOUT_REMINDERS.sub(" ", query.lower().replace("\u2019", "'"))
+        if span := parse_span(when, self.ctx.clock()):  # "tomorrow" is the whole day here, not nine o'clock
+            matches = [r for r in pending if span[0] <= r.due < span[1]]
+        else:
+            due = parse_due(when, self.ctx.clock())
+            matches = [r for r in pending if due and abs(r.due - due) < SAME_TIME]
+        matches = matches or [
             pending[i] for i in named([f"{r.text} {_local(r.due)} {r.repeat or ''}" for r in pending], query, "reminder")]
         if len(matches) != 1:
             raise ToolError(
                 "unclear" if matches else "not_found", "Nothing was cancelled yet. Call again with the exact text or time of each "
                 "one that they clearly mean. If you cannot tell, ask them.",
                 reminders=[shown(r) for r in (matches or pending)[:CANDIDATES_SHOWN]])
-        cancel(self._memory_dir, matches[0])
-        return {"cancelled": shown(matches[0])}
+        old = matches[0]
+        cancel(self._memory_dir, old)
+        result: dict[str, Any] = {"cancelled": shown(old)}
+        # It was to be moved, but the calls came in the wrong order: without this nothing would be left.
+        if new := turn.moves.pop((old.due, old.text), None):
+            turn.moves = {key: other for key, other in turn.moves.items() if other is not new}
+            try:
+                hand_over(
+                    self._memory_dir, new.user_id, new.channel_id, new.due, new.text,
+                    private=new.private, max_per_user=self.ctx.config.reminders.max_per_user, repeat=new.repeat,
+                )
+            except (OSError, ReminderError):
+                raise ToolError(
+                    "not_moved", f"The old one is cancelled, but the new one for {_local(new.due)} was not set. Set it again.") from None
+            result["set_instead"] = shown(new)
+        return result
 
     # -------------------------------------------------------------- search
 

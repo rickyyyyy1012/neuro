@@ -52,8 +52,10 @@ def words(text: str) -> list[str]:
 @lru_cache(maxsize=20_000)
 def stem(word: str) -> str:
     """A word without its ending: "studies", "studied" and "studying" are the same. Rough, and only right for English."""
-    if len(word) <= 3 or not word.isalpha():
+    if len(word) < 3 or not word.isalpha():
         return word
+    if len(word) == 3:
+        return word[:-1] + "i" if word.endswith("y") else word  # as "keys" and "paying" end up
     if word.endswith(("ies", "ied")):
         word = word[:-3] + "y"
     elif word.endswith(("sses", "xes", "ches", "shes", "zes")):
