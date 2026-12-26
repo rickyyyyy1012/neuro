@@ -1,0 +1,111 @@
+/** The command palette (Ctrl+K): a few letters and Enter open a page, or find a memory. */
+import { type CSSProperties, type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { Icon } from "./icons";
+import { findMemories, findPages, MIN_LETTERS, type Row, step } from "./palette";
+import { useService } from "./service";
+import type { Fact } from "./types";
+import "../styles/palette.css";
+
+const GROUPS = { page: "Pages", memory: "Memories" } as const;
+
+/** Drawn like those in icons.tsx. */
+export function SearchIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg className="icon" viewBox="0 0 16 16" width={size} height={size} aria-hidden="true"
+      fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round">
+      <circle cx="7" cy="7" r="4.5" /><path d="M10.4 10.4L14 14" />
+    </svg>
+  );
+}
+
+interface PaletteProps<Page extends string> {
+  pages: Record<Page, string>;
+  onOpen: (page: NoInfer<Page>) => void; // `pages` alone says which there are
+  onClose: () => void;
+}
+
+export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>({ pages, onOpen, onClose }: PaletteProps<Page>) {
+  const { api } = useService();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const [query, setQuery] = useState("");
+  const [at, setAt] = useState(0);
+  const [facts, setFacts] = useState<Fact[] | null>(null); // null: not here yet
+
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  useEffect(() => {
+    if (!api) return;
+    let current = true;
+    api.facts("all", false).then((all) => current && setFacts(all.facts), () => current && setFacts([])); // the pages still work
+    return () => {
+      current = false;
+    };
+  }, [api]);
+
+  const rows = useMemo(() => [...findPages(pages, query), ...findMemories(facts ?? [], query)], [pages, facts, query]);
+  const chosen = Math.min(at, rows.length - 1); // -1: there is none
+  const idOf = (row: Row) => `${listId}-${row.id}`;
+
+  // The light behind the chosen row slides to it. Before the next picture, or it would be a step behind.
+  useLayoutEffect(() => {
+    const row = list.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row) return;
+    list.current!.style.setProperty("--at", `${row.offsetTop}px`);
+    if (chosen === 0) list.current!.scrollTop = 0; // with the title above it
+    else row.scrollIntoView({ block: "nearest" });
+  }, [chosen, rows]);
+
+  const open = (row: Row | undefined) => {
+    if (!row) return;
+    dialog.current?.close(); // first: behind an open dialog the page could not take the focus
+    onOpen(row.page as Page);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return; // these keys belong to the input method
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") setAt(step(chosen, event.key === "ArrowDown" ? 1 : -1, rows.length));
+    else if (event.key === "Enter") open(rows[chosen]);
+    else return;
+    event.preventDefault();
+  };
+
+  const letters = query.trim().length;
+  const nothing = letters < MIN_LETTERS ? "One more letter finds memories too."
+    : api && !facts ? "Looking through the memories…" : `Nothing found for “${query.trim()}”.`;
+  return (
+    <dialog ref={dialog} className="palette" aria-label="Search" closedby="any" onClose={onClose}>
+      <div className="ask">
+        <SearchIcon size={18} />
+        <input type="text" role="combobox" aria-label="Go to a page, or find a memory" aria-autocomplete="list" aria-expanded={rows.length > 0}
+          aria-controls={rows.length ? listId : undefined} aria-activedescendant={rows[chosen] && idOf(rows[chosen])}
+          placeholder="Go to a page, or find a memory" autoComplete="off" spellCheck={false}
+          value={query} onChange={(event) => { setQuery(event.target.value); setAt(0); }} onKeyDown={onKeyDown} />
+        <kbd aria-hidden="true">Esc</kbd>
+      </div>
+      {rows.length > 0 ? (
+        // The input keeps the focus, also when a row is pressed.
+        <div ref={list} id={listId} className="found" role="listbox" aria-label="Pages and memories" tabIndex={-1}
+          onMouseDown={(event) => event.preventDefault()}>
+          {(["page", "memory"] as const).map((kind) => rows.some((row) => row.kind === kind) && (
+            <div key={kind} role="group" aria-label={GROUPS[kind]}>
+              <p className="title" aria-hidden="true">{GROUPS[kind]}</p>
+              {rows.map((row, i) => row.kind === kind && (
+                <div key={row.id} id={idOf(row)} className="row rise" role="option" aria-selected={i === chosen} title={kind === "memory" ? row.text : undefined}
+                  style={{ "--i": i } as CSSProperties} onClick={() => open(row)}
+                  // Only a pointer that really moves chooses: the list also scrolls away under a still one.
+                  onPointerMove={({ movementX, movementY }) => (movementX || movementY) && setAt(i)}>
+                  <Icon name={row.page as Page} />
+                  <span className="text">{row.text}</span>
+                  <kbd aria-hidden="true">Enter</kbd>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : <p className="nothing" role="status">{nothing}</p>}
+    </dialog>
+  );
+}

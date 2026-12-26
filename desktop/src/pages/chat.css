@@ -21,6 +21,8 @@
 .chat .chats .open::before { content: ""; position: absolute; top: 8px; bottom: 8px; left: 0; width: 3px; border-radius: 3px; background: var(--light); box-shadow: 0 0 10px color-mix(in srgb, var(--light) 70%, transparent); opacity: 0; scale: 1 0; transition: opacity var(--base), scale 380ms var(--spring); }
 .chat .chats .open[aria-current]::before { opacity: 1; scale: 1; }
 .chat .chats li { position: relative; }
+.chat .chats .group { padding: 14px 10px 4px; color: var(--quiet); font: 12px/1.5 var(--title); cursor: default; user-select: none; }
+.chat .chats .group:first-child { padding-top: 0; }
 .chat .chats li:hover .open { background: var(--hover); color: var(--text); }
 .chat .chats .delete { position: absolute; top: 50%; right: 5px; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; transform: translateY(-50%); background: none; border: 0; border-radius: var(--radius); color: var(--soft); opacity: 0; cursor: pointer; transition: opacity var(--fast), background-color var(--fast), color var(--fast); }
 .chat .chats li:hover .delete, .chat .chats .delete:focus-visible { opacity: 1; }
@@ -58,6 +60,10 @@
 .chat .scroll div.empty > h2 { --i: 3; font-size: 24px; }
 .chat .scroll div.empty > p { --i: 5; }
 @keyframes chat-lights { from { opacity: 0; transform: scale(0.5); } }
+/* `rise` has the transform, so on hover they move with `translate`. */
+.chat .ideas { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 620px; margin-top: 20px; }
+.chat .ideas .btn { background: color-mix(in srgb, var(--light) 7%, var(--raised)); border-color: color-mix(in srgb, var(--light) 26%, transparent); border-radius: 999px; color: var(--soft); font-size: 13px; transition: background-color var(--base), border-color var(--base), color var(--base), box-shadow var(--base), translate 320ms var(--spring), scale 320ms var(--spring); }
+.chat .ideas .btn:hover:not(:disabled) { translate: 0 -2px; background: color-mix(in srgb, var(--light) 16%, var(--raised)); border-color: color-mix(in srgb, var(--light) 65%, transparent); color: var(--text); box-shadow: var(--glow); }
 
 .chat .message { position: relative; isolation: isolate; display: flex; flex-direction: column; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
 .chat .message p { white-space: pre-wrap; }

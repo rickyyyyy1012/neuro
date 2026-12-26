@@ -1,15 +1,14 @@
 .shell { --mood: var(--accent); transition: --mood 1.2s; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); height: 100%; }
 .side { display: flex; flex-direction: column; gap: 20px; padding: 24px 12px 18px; background: linear-gradient(180deg, var(--tint), var(--raised) 220px); border-right: 1px solid var(--line); }
 .side .brand { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; font: 300 23px/1 var(--title); letter-spacing: 0.03em; text-shadow: 0 0 18px color-mix(in srgb, var(--mood) 55%, transparent); }
-/* Her face, as on the icon. She blinks now and then, and looks up when the pointer comes. */
+/* Her face, as on the icon. She blinks now and then (lib/motion.ts), and looks up when the pointer comes. */
 .side .brand svg { flex: none; overflow: visible; filter: drop-shadow(0 0 7px color-mix(in srgb, var(--mood) 55%, transparent)); transition: scale 420ms var(--spring); }
 .side .brand:hover svg { scale: 1.14; }
 .side .brand .ring { transform-origin: center; transition: rotate 900ms var(--out); }
 .side .brand:hover .ring { rotate: 180deg; }
 .side .brand .eyes { transition: translate 260ms var(--out); }
 .side .brand:hover .eyes { translate: 0 -2px; }
-.side .brand ellipse { transform-box: fill-box; transform-origin: center; animation: blinks 7s infinite; }
-@keyframes blinks { 0%, 94%, 100% { transform: none; } 96.5% { transform: scaleY(0.08); } }
+.side .brand ellipse { transform-box: fill-box; transform-origin: center; }
 
 /* One mark for the open page, which slides from the old place to the new one. All rows are as high as `--row`. */
 .side nav { --row: 36px; position: relative; display: grid; gap: 2px; }
@@ -34,6 +33,18 @@
 .side nav .dot { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--accent); }
 .side nav .dot.bad { background: var(--bad); }
 
+/* Opens the palette. Like a page's row, but not in `nav`: the mark there counts the rows. */
+.side .find {
+  display: flex; align-items: center; gap: 12px; height: 36px; margin-top: -8px; padding: 0 7px 0 10px; background: var(--hover); border: 1px solid var(--line);
+  border-radius: var(--radius); color: var(--soft); font-family: var(--title); text-align: left; cursor: pointer;
+  transition: color var(--fast), border-color var(--base), box-shadow var(--base), scale 320ms var(--spring);
+}
+.side .find:hover { border-color: color-mix(in srgb, var(--mood) 45%, transparent); box-shadow: var(--glow); color: var(--text); }
+.side .find:active { scale: 0.96; }
+.side .find .icon { flex: none; color: var(--quiet); transition: color var(--fast), scale 380ms var(--spring); }
+.side .find:hover .icon { scale: 1.16; color: var(--mood); }
+.side .find kbd { margin-left: auto; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--quiet); font: 12px/18px var(--title); white-space: nowrap; }
+
 .side .link { display: flex; align-items: center; gap: 10px; min-height: 24px; margin-top: auto; padding: 0 14px; font-size: 13px; color: var(--quiet); }
 .side .link::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--quiet); transition: background-color 200ms; }
 .side .link[data-state="up"]::before { background: var(--good); box-shadow: 0 0 9px color-mix(in srgb, var(--good) 70%, transparent); }
@@ -45,10 +56,11 @@
 @media (max-width: 960px) {
   .side { padding-right: 10px; padding-left: 10px; }
   .side .brand { padding: 0; justify-content: center; }
-  .side nav button { justify-content: center; padding: 0; }
+  .side :is(nav button, .find) { justify-content: center; padding: 0; }
+  .side .find kbd { display: none; }
   .side nav .dot { position: absolute; top: 6px; right: 6px; }
   .side .link { padding: 0; justify-content: center; }
-  .side :is(.brand, nav button, .link) > .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .side :is(.brand, nav button, .find, .link) > .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 /* Light from two corners, in the colour of her mood. The brain page has none, and lies over it. */

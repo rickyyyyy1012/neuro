@@ -73,6 +73,9 @@ ACTIONS = ("pin", "boost", "forget", "restore")
 LABEL_CHARS = 40
 DETAIL_CHARS = 120
 DIARY_SHOWN = 30  # entries, the newest; whole ones, and the page asks for them every 5 seconds
+MOOD_HOURS = 24
+MOOD_POINTS = 96
+MOOD_LINES = 3000  # the end of the file that is read: more than a day has, even with one line a minute
 NEW_FACT_EVENTS = 20
 RETRIEVAL_EVENTS = 20
 RETRIEVAL_HOURS = 24
@@ -494,6 +497,14 @@ def _stamp(path: Path) -> _Stamp | None:
     return stat.st_mtime_ns, stat.st_size
 
 
+def thinned(points: Sequence[Any], limit: int) -> list[Any]:
+    """At most ``limit`` of them, evenly, always with the first and the last."""
+    if len(points) <= limit:
+        return list(points)
+    step = (len(points) - 1) / (limit - 1)
+    return [points[round(n * step)] for n in range(limit)]
+
+
 class BrainUI:
     def __init__(self, ctx: FeatureContext) -> None:
         self.ctx = ctx
@@ -504,6 +515,7 @@ class BrainUI:
         self._chats: dict[str, tuple[_Stamp, Counter[date]]] = {}  # chat id -> user messages per local day
         self._requests: tuple[tuple[_Stamp | None, date], int] | None = None
         self._diary: dict[str, tuple[_Stamp, str]] = {}  # day -> its entry
+        self._mood: tuple[_Stamp | None, list[tuple[datetime, dict[str, Any]]]] = (None, [])  # when, and the point
 
     async def tick(self, now: datetime) -> None:
         mood.record_mood(self.memory_dir, now)
@@ -603,6 +615,7 @@ class BrainUI:
             "edges": edges,
             "groups": groups,
             "mood": {"energy": round(feeling.energy, 4), "mischief": round(feeling.mischief, 4)},
+            "mood_history": self._mood_history(now),
             "recent_events": build_events(memory.facts, {node["id"] for node in nodes}, passes, written, now),
             "notes_to_self": self.learned.notes(),
             "relationships": [
@@ -634,6 +647,21 @@ class BrainUI:
                 known = (stamp, _FRONT_MATTER.sub("", text, count=1).strip())
             seen[path.stem] = known
         self._diary = seen
+
+    def _mood_history(self, now: datetime) -> list[dict[str, Any]]:
+        """How the mood moved in the last day, oldest first."""
+        stamp = _stamp(self.memory_dir / mood.MOOD_HISTORY_NAME)
+        if stamp != self._mood[0]:
+            try:
+                points = mood.read_mood_history(self.memory_dir, limit=MOOD_LINES)
+            except (OverflowError, RecursionError):  # damage that it does not expect must not cost the whole page
+                points = []
+            # Only real shares: a NaN is not JSON, and the page could read nothing of the answer.
+            sound = [point for point in points if 0 <= point["energy"] <= 1 and 0 <= point["mischief"] <= 1]
+            moments = [(datetime.fromisoformat(point["ts"]), point) for point in sound]
+            self._mood = stamp, sorted(moments, key=lambda moment: moment[0])  # the clock may have been set back
+        since = now - timedelta(hours=MOOD_HOURS)
+        return thinned([point for at, point in self._mood[1] if since <= at <= now], MOOD_POINTS)
 
     # --------------------------------------------------------------- stats
 

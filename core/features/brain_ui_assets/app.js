@@ -2,7 +2,7 @@
 // are only ever set as text.
 import { Cloud } from "./cloud.js";
 import {
-  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, memoryTimes, newestMemory, newSince, plural, related,
+  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, memoryTimes, moodLines, newestMemory, newSince, plural, related,
   replayMs, replayValue, statLine, timeRange, topLayer, undoFor, updateLine,
 } from "./logic.mjs";
 
@@ -245,6 +245,7 @@ function show(data) {
     const share = Math.round(data.mood[name] * 100);
     draw(name, share, () => [bar(share / 100, `${share} percent`), element("span", `${share}%`)]);
   }
+  drawMood(data);
   if (cloud) {
     cloud.setData(data.nodes, data.edges, state.colors, changes.added);
     cloud.recall(changes.retrieved);
@@ -260,6 +261,29 @@ function show(data) {
   drawDrawer();
   $("empty").hidden = state.tab !== "mind" || data.nodes.length > 0;
   placeCloud();
+}
+
+// ------------------------------------------------------------------ the mood
+
+function shape(tag, attributes) { // a part of the chart. The page's own svg knows the namespace
+  const made = document.createElementNS($("mood-lines").namespaceURI, tag);
+  for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+  return made;
+}
+
+function drawMood(data) { // the colours are in app.css, next to those of the bars
+  const lines = moodLines(data.mood_history, $("mood-lines").viewBox.baseVal);
+  $("mood").hidden = !lines;
+  if (!lines) return;
+  const now = Object.keys(lines).map((name) => `${name} ${Math.round(data.mood[name] * 100)} percent`).join(", ");
+  $("mood-lines").setAttribute("aria-label", `Mood in the last 24 hours. Now: ${now}.`);
+  draw("mood-lines", lines, () => {
+    const each = Object.entries(lines);
+    return [
+      ...each.map(([name, line]) => shape("polyline", { class: name, points: line.map((point) => point.join(",")).join(" ") })),
+      ...each.map(([name, line]) => shape("circle", { class: name, cx: line.at(-1)[0], cy: line.at(-1)[1], r: 3 })), // over both lines
+    ];
+  });
 }
 
 // ------------------------------------------------------------------ search

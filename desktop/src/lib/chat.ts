@@ -258,6 +258,42 @@ export function shownChats({ chats, openId, outgoing }: Pick<ChatState, "chats" 
   });
 }
 
+/** Chats of about the same age, in the order they came in. */
+export interface ChatGroup {
+  label: string;
+  chats: ChatInfo[];
+}
+
+/**
+ * By the local calendar, as people count: what was said last night is from yesterday, however few hours ago. Groups without a chat are
+ * left out. Seven days back, so that everything `age` counts in days stands above "Earlier".
+ */
+export function groupsOf(chats: ChatInfo[], now: number): ChatGroup[] {
+  const today = new Date(now);
+  const startOf = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
+  const groups = [
+    { label: "Today", from: startOf(0) }, { label: "Yesterday", from: startOf(1) }, { label: "Last 7 days", from: startOf(7) },
+    { label: "Earlier", from: -Infinity },
+  ].map((group) => ({ ...group, chats: [] as ChatInfo[] }));
+  for (const chat of chats) {
+    const at = parseTime(chat.updated_at) ?? -Infinity;
+    groups.find(({ from }) => at >= from)!.chats.push(chat);
+  }
+  return groups.filter((group) => group.chats.length);
+}
+
+// ------------------------------------------------------------ suggestions
+
+/** Ways to begin a new chat. They only go into the message box, where the user can still change them. */
+export const SUGGESTIONS = ["What did we talk about last time?", "Tell me something you remember about me", "Roast my day", "Help me plan tonight"];
+
+/** The draft after a click on one. It takes the place of another one, but never of what the user has typed. */
+export function withSuggestion(draft: string, text: string): string {
+  const lines = draft.trimEnd().split("\n");
+  const last = lines.at(-1)!;
+  return [...(last && !SUGGESTIONS.includes(last) ? lines : lines.slice(0, -1)), text].join("\n");
+}
+
 // ----------------------------------------------------------------- labels
 
 /** cyrb53: short, and good enough to tell the messages of a few minutes apart. */

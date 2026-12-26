@@ -44,18 +44,24 @@
 @keyframes status-gleam { from { opacity: 1; translate: -100% 0; } to { opacity: 0; translate: 100% 0; } }
 .status .big .track { height: 8px; }
 .status .big .figure b { font: 600 24px/1.2 var(--title); color: var(--text); }
+.status .today { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 6px 18px; align-items: center; }
+.status .today .arc { grid-row: span 2; }
+.status .today p { font-variant-numeric: tabular-nums; color: var(--quiet); }
 .status .wide ul { display: grid; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 
 .status .dials { display: flex; justify-content: space-evenly; gap: 12px; margin: auto 0; }
 .status .dial { display: grid; justify-items: center; width: 104px; }
-.status .dial svg { width: 100%; overflow: visible; } /* the glow goes past its edge */
-.status .dial path { fill: none; stroke-width: 6; stroke-linecap: round; }
-.status .dial .rest { stroke: color-mix(in srgb, var(--mood, var(--accent)) 18%, transparent); }
-.status .dial stop { stop-color: color-mix(in srgb, var(--mood, var(--accent)) 70%, var(--ground)); }
-.status .dial stop:last-child { stop-color: color-mix(in srgb, var(--mood, var(--accent)) 80%, white); }
-.status .dial .fill { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--mood, var(--accent)) 50%, transparent)); transition: stroke-dasharray var(--slow) var(--out), opacity var(--fast); animation: status-sweep 1000ms 120ms var(--out) backwards; }
+
+/* The dials of the mood, and the ring of today's requests. */
+.status .arc { --arc: var(--mood, var(--accent)); width: 100%; overflow: visible; } /* the glow goes past its edge */
+.status .arc[data-short] { --arc: var(--bad); }
+.status .arc path { fill: none; stroke-width: 6; stroke-linecap: round; }
+.status .arc .rest { stroke: color-mix(in srgb, var(--arc) 18%, transparent); }
+.status .arc stop { stop-color: color-mix(in srgb, var(--arc) 70%, var(--ground)); }
+.status .arc stop:last-child { stop-color: color-mix(in srgb, var(--arc) 80%, white); }
+.status .arc .fill { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--arc) 50%, transparent)); transition: stroke-dasharray var(--slow) var(--out), opacity var(--fast); animation: status-sweep 1000ms 120ms var(--out) backwards; }
 @keyframes status-sweep { from { stroke-dasharray: 0 200; } }
-.status .dial text { fill: var(--text); font: 600 15px var(--title); text-anchor: middle; }
+.status .arc text { fill: var(--text); font: 600 15px var(--title); text-anchor: middle; }
 
 /* Values from before the service went away have no live colours. The notice above them says so in words. */
 .status [data-old] .card { background-image: none; }
@@ -64,8 +70,8 @@
 .status [data-old] .value, .status [data-old] .big .figure b { color: var(--soft); }
 .status [data-old] .meter { --fill: var(--quiet); }
 .status [data-old] .meter em { color: var(--quiet); }
-.status [data-old] .dial .fill { stroke: var(--quiet); filter: none; }
-.status [data-old] .dial .rest { stroke: var(--line); }
+.status [data-old] .arc .fill { stroke: var(--quiet); filter: none; }
+.status [data-old] .arc .rest { stroke: var(--line); }
 
 /* -------------------------------------------------------------------- log */
 

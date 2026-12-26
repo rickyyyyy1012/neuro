@@ -40,7 +40,7 @@ STATS = {
 }
 KEYS = {
     "version", "generated_at", "settings", "stats", "people", "nodes", "edges", "groups", "mood", "recent_events", "notes_to_self", "relationships",
-    "curiosity", "consolidation_history", "diary_entries",
+    "curiosity", "consolidation_history", "diary_entries", "mood_history",
 }
 BASE = "id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, role TEXT NOT NULL, kind TEXT, content TEXT NOT NULL"
 SPEAKER = ", speaker_id TEXT NOT NULL DEFAULT 'owner'"
@@ -155,7 +155,8 @@ def test_databases_from_before_the_learning(tmp_path: Path, columns: str) -> Non
 def test_a_missing_database_is_an_empty_answer_and_stays_missing(tmp_path: Path) -> None:
     data = feature(tmp_path).snapshot()
     assert set(data) == KEYS and set(data["stats"]) == STATS
-    for key in ("people", "nodes", "edges", "groups", "recent_events", "relationships", "curiosity", "consolidation_history", "diary_entries"):
+    for key in ("people", "nodes", "edges", "groups", "recent_events", "relationships", "curiosity", "consolidation_history", "diary_entries",
+                "mood_history"):
         assert data[key] == []
     assert data["notes_to_self"] == "" and data["mood"] == {"energy": 0.5, "mischief": 0.5}
     assert data["stats"].pop("requests_limit") == 500 and data["stats"].pop("consolidation_last") is None
@@ -362,6 +363,55 @@ def test_what_was_learned(tmp_path: Path) -> None:
         {"speaker_id": "42", "name": "42", "note": "Shy."}, {"speaker_id": "owner", "name": "Sam", "note": "Good friends."},
     ]
     assert data["curiosity"] == [{"speaker_id": "owner", "name": "Sam", "questions": ["Why tea?"]}]
+
+
+# ---------------------------------------------------------------- the mood
+
+
+def mood_line(hours: float, energy: Any = 0.5, mischief: Any = 0.4) -> str:
+    return json.dumps({"ts": (NOW - timedelta(hours=hours)).isoformat(), "energy": energy, "mischief": mischief})
+
+
+def mood_file(tmp_path: Path, *lines: str) -> Path:
+    path = tmp_path / "memory" / "mood_history.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_the_mood_of_the_last_day_without_the_damaged_lines(tmp_path: Path) -> None:
+    damaged = ["", "not json", "[]", "null", '{"ts": "nonsense", "energy": 0.5, "mischief": 0.5}', '{"ts": "2026-12-22T2', mood_line(3, None),
+               mood_line(3, "high"), mood_line(3, float("nan")), mood_line(3, mischief=float("inf")), mood_line(3, 7), mood_line(3, -1)]
+    mood_file(tmp_path, mood_line(25), mood_line(24), *damaged, mood_line(1, 0.9), mood_line(2, 0.8), mood_line(-1))  # -1: from a wrong clock
+    assert feature(tmp_path).snapshot()["mood_history"] == [
+        {"ts": (NOW - timedelta(hours=hours)).isoformat(), "energy": energy, "mischief": 0.4} for hours, energy in ((24, 0.5), (2, 0.8), (1, 0.9))
+    ]
+    for line in ("[" * 100_000, mood_line(3, 10**400)):
+        mood_file(tmp_path, mood_line(1), line)
+        assert len(feature(tmp_path).snapshot()["mood_history"]) < 2  # and no exception
+
+
+def test_the_mood_history_is_thinned_and_read_again_only_when_it_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+    monkeypatch.setattr(brain_ui.mood, "read_mood_history", lambda *args, **kw: reads.append(1) or read_mood_history(*args, **kw))
+    ui = feature(tmp_path)
+    assert ui.snapshot()["mood_history"] == [] and reads == []
+    path = mood_file(tmp_path, *(mood_line(minutes / 60) for minutes in range(1400, 0, -1)))
+    points = ui.snapshot()["mood_history"]
+    assert len(points) == 96 and [points[n]["ts"] for n in (0, -1)] == [(NOW - timedelta(minutes=n)).isoformat() for n in (1400, 1)]
+    assert ui.snapshot()["mood_history"] == points and len(reads) == 1
+    with path.open("a", encoding="utf-8") as f:
+        f.write(mood_line(0, 0.7) + "\n")
+    assert ui.snapshot()["mood_history"][-1] == {"ts": NOW.isoformat(), "energy": 0.7, "mischief": 0.4} and len(reads) == 2
+
+
+def test_thinning_is_even() -> None:
+    for n in (0, 1, 96):
+        assert brain_ui.thinned(range(n), 96) == list(range(n))
+    for n in (97, 143, 1440):
+        kept = brain_ui.thinned(range(n), 96)
+        gaps = {after - before for before, after in zip(kept, kept[1:])}
+        assert (len(kept), kept[0], kept[-1]) == (96, 0, n - 1) and min(gaps) > 0 and max(gaps) - min(gaps) <= 1
 
 
 # ---------------------------------------------------------------- service

@@ -1,11 +1,11 @@
 import {
-  type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
+  type CSSProperties, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from "react";
 
 import { ApiError } from "../lib/api";
 import {
-  age, blocksOf, entriesOf, type Entry, initialState, isBeingRead, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
-  unansweredOf,
+  age, blocksOf, entriesOf, type Entry, groupsOf, initialState, isBeingRead, type Outgoing, plainReaction, reduce, shownChats, SUGGESTIONS,
+  timeLabel, unansweredOf, withSuggestion,
 } from "../lib/chat";
 import { parseTime } from "../lib/format";
 import { Icon } from "../lib/icons";
@@ -199,6 +199,14 @@ export default function ChatPage({ active }: { active: boolean }) {
 
   const key = openId ?? NEW;
   const draft = drafts[key] ?? "";
+  /** It is a draft like any other then, and only the user sends it. */
+  const suggest = useCallback(
+    (text: string) => {
+      setDrafts((old) => ({ ...old, [key]: withSuggestion(old[key] ?? "", text) }));
+      composer.current?.focus();
+    },
+    [key],
+  );
   const down = info?.state === "down";
   const offline = connected ? null : down ? "Neuro's service is not running. You can send again once it is back." : "Connecting to Neuro…";
   const title = openId === null ? "New chat" : (chats?.find((chat) => chat.chat_id === openId)?.title ?? "");
@@ -225,7 +233,7 @@ export default function ChatPage({ active }: { active: boolean }) {
         )}
         <Transcript
           key={state.view} entries={entries} unanswered={unanswered} connected={connected} isNew={openId === null}
-          loading={history === null && !loadProblem} offline={offline} onRetry={retry} onDiscard={discard} onOpen={open}
+          loading={history === null && !loadProblem} offline={offline} onRetry={retry} onDiscard={discard} onOpen={open} onSuggest={suggest}
         />
         <Composer
           ref={composer} text={draft} offline={offline} ready={openId !== undefined}
@@ -261,10 +269,14 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
   const [query, setQuery] = useState("");
   const now = useNow();
   const shown = useMemo(() => shownChats({ chats, openId, outgoing }, query), [chats, openId, outgoing, query]);
-  const reachable = shown.some((chat) => chat.chat_id === openId) ? openId : shown[0]?.chat_id; // with Tab; the arrow keys reach the rest
+  const groups = useMemo(() => groupsOf(shown, now), [shown, now]);
+  const headed = query === "" && groups.length > 1;
+  const reachable = shown.some((chat) => chat.chat_id === openId) ? openId : groups[0]?.chats[0].chat_id; // with Tab; the arrow keys reach the rest
 
   const list = useRef<HTMLUListElement>(null);
-  useReorder(list, shown.map((chat) => chat.chat_id).join(" "), query !== "");
+  // With the headings: one that comes or goes moves the rows below it too.
+  const order = groups.flatMap(({ label, chats }) => [headed && label, ...chats.map((chat) => chat.chat_id)]).join(" ");
+  useReorder(list, order, query !== "");
 
   const onArrow = (event: KeyboardEvent<HTMLUListElement>) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -277,6 +289,31 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
 
   let note: string | null = null;
   if (chats && !shown.length) note = query ? "No chat has this title." : "No chats yet.";
+
+  const row = (chat: ChatInfo) => {
+    const { chat_id: id, title, updated_at } = chat;
+    return (
+      <li key={id} data-id={id}>
+        <button
+          className="open" aria-current={id === openId ? "true" : undefined} tabIndex={id === reachable ? 0 : -1} title={title}
+          onClick={() => onOpen(id)}
+          onKeyDown={(event) => event.key === "Delete" && onDelete?.(chat)}
+        >
+          <span className="title">{title}</span>
+          {unread.includes(id) && <span className="unread"><span className="visually-hidden">Something new</span></span>}
+          <span className="when">{age(parseTime(updated_at) ?? now, now)}</span>
+        </button>
+        {onDelete && (
+          <button
+            className="delete" aria-label={`Delete chat: ${title}`} title="Delete" tabIndex={id === reachable ? 0 : -1}
+            onClick={() => onDelete(chat)}
+          >
+            <Icon name="delete" size={14} />
+          </button>
+        )}
+      </li>
+    );
+  };
 
   return (
     <aside className="chats">
@@ -297,30 +334,8 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
       {!chats && loading && !problem && <Loading />}
       {note && <p className="empty">{note}</p>}
       <ul ref={list} aria-label="Chats" onKeyDown={onArrow}>
-        {shown.map((chat) => {
-          const { chat_id: id, title, updated_at } = chat;
-          return (
-            <li key={id} data-id={id}>
-              <button
-                className="open" aria-current={id === openId ? "true" : undefined} tabIndex={id === reachable ? 0 : -1} title={title}
-                onClick={() => onOpen(id)}
-                onKeyDown={(event) => event.key === "Delete" && onDelete?.(chat)}
-              >
-                <span className="title">{title}</span>
-                {unread.includes(id) && <span className="unread"><span className="visually-hidden">Something new</span></span>}
-                <span className="when">{age(parseTime(updated_at) ?? now, now)}</span>
-              </button>
-              {onDelete && (
-                <button
-                  className="delete" aria-label={`Delete chat: ${title}`} title="Delete" tabIndex={id === reachable ? 0 : -1}
-                  onClick={() => onDelete(chat)}
-                >
-                  <Icon name="delete" size={14} />
-                </button>
-              )}
-            </li>
-          );
-        })}
+        {/* One list, not one for each group: a chat that changes its group stays the same element. */}
+        {groups.flatMap(({ label, chats }) => [headed && <li key={`group ${label}`} className="group">{label}</li>, ...chats.map(row)])}
       </ul>
     </aside>
   );
@@ -390,10 +405,12 @@ interface TranscriptProps {
   onRetry: (message: Outgoing) => void;
   onDiscard: (message: Outgoing) => void;
   onOpen: (chatId: string) => void;
+  /** Puts a text into the message box. */
+  onSuggest: (text: string) => void;
 }
 
 const Transcript = memo(function Transcript(props: TranscriptProps) {
-  const { entries, unanswered, connected, isNew, loading, offline, onRetry, onDiscard, onOpen } = props;
+  const { entries, unanswered, connected, isNew, loading, offline, onRetry, onDiscard, onOpen, onSuggest } = props;
   const [limit, setLimit] = useState(SHOWN);
   const atEnd = useRef(true);
   const shownFrom = useRef(0);
@@ -429,6 +446,13 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
             <div className="empty">
               <h2 className="rise">{isNew ? "Say something" : "Nothing here yet"}</h2>
               <p className="rise">{isNew ? "The chat begins with your first message." : "Nothing was said in this chat so far."}</p>
+              {isNew && (
+                <div className="ideas" role="group" aria-label="Suggestions">
+                  {SUGGESTIONS.map((text, place) => (
+                    <button key={text} className="btn rise" style={{ "--i": 6 + place * 2 } as CSSProperties} onClick={() => onSuggest(text)}>{text}</button>
+                  ))}
+                </div>
+              )}
             </div>
           ))}
           <Entries entries={shown} {...{ unanswered, connected, onRetry, onDiscard, onOpen }} />

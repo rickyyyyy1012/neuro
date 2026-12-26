@@ -1,9 +1,11 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Boundary } from "./lib/boundary";
 import { Icon } from "./lib/icons";
 import { moodColor } from "./lib/mood";
+import { blinkNowAndThen } from "./lib/motion";
 import { onNavigate } from "./lib/native";
+import Palette, { SearchIcon } from "./lib/paletteDialog";
 import { useService } from "./lib/service";
 import { changesOf, store } from "./lib/settings";
 import BackupsPage from "./pages/BackupsPage";
@@ -29,8 +31,10 @@ function ServiceLine() {
 
 /** Her face, as on the icon (`scripts/make_icon.py`): a black ball with two eyes, in a ring of the brain page's colours. */
 function Brand() {
+  const face = useRef<HTMLDivElement>(null);
+  useEffect(() => blinkNowAndThen(face.current!.querySelectorAll("ellipse")), []);
   return (
-    <div className="brand">
+    <div className="brand" ref={face}>
       <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
         <defs>
           <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
@@ -79,6 +83,7 @@ function Outdated() {
 
 export default function App() {
   const [page, setPage] = useState<Page>("chat");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const { info, outdated, mood } = useService();
   const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
   useEffect(() => {
@@ -90,6 +95,15 @@ export default function App() {
     };
   }, []);
   useEffect(() => onNavigate((to) => to in PAGES && setPage(to as Page)), []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.shiftKey || event.altKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      if (!document.querySelector("dialog[open]")) setPaletteOpen(true); // a question that is open comes first
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <div className="shell" style={mood ? { "--mood": moodColor(mood) } as React.CSSProperties : undefined}>
@@ -105,6 +119,11 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <button className="find" title="Search (Ctrl+K)" aria-haspopup="dialog" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
+          <SearchIcon />
+          <span className="name">Search</span>
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </button>
         <ServiceLine />
       </aside>
       <main>
@@ -112,7 +131,8 @@ export default function App() {
           <>
             {/* The chat stays: it keeps the draft, and goes on receiving. */}
             <div hidden={page !== "chat"}><Boundary><ChatPage active={page === "chat"} /></Boundary></div>
-            {page === "brain" && <div className="still"><Boundary><BrainPage /></Boundary></div>}
+            {/* The brain page is a window that lies over ours, so it would hide the palette. */}
+            {page === "brain" && !paletteOpen && <div className="still"><Boundary><BrainPage /></Boundary></div>}
             {page === "memory" && <div><Boundary><MemoryPage /></Boundary></div>}
             {page === "backups" && <div><Boundary><BackupsPage /></Boundary></div>}
             {page === "settings" && <div><Boundary><SettingsPage /></Boundary></div>}
@@ -120,6 +140,7 @@ export default function App() {
           </>
         )}
       </main>
+      {paletteOpen && <Palette<Page> pages={PAGES} onOpen={setPage} onClose={() => setPaletteOpen(false)} />}
     </div>
   );
 }

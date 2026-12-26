@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  age, blocksOf, type ChatAction, type ChatState, dayLabel, entriesOf, findChat, initialState, isBeingRead, plainReaction, problemText, reduce, shownChats, textHash,
-  unansweredOf,
+  age, blocksOf, type ChatAction, type ChatState, dayLabel, entriesOf, findChat, groupsOf, initialState, isBeingRead, plainReaction, problemText, reduce, shownChats,
+  SUGGESTIONS, textHash, unansweredOf, withSuggestion,
 } from "./chat";
 import type { ChatInfo, HistoryMessage, ReplyEvent, UserMessageEvent } from "./types";
 
@@ -110,6 +110,57 @@ describe("which chat is open", () => {
 
   it("ignores the messages of a chat that is not open any more", () => {
     expect(start({ type: "open", chatId: B }, loaded([message("user", "a")])).history).toBeNull();
+  });
+});
+
+describe("the list by age", () => {
+  const local = (...time: [number, number, number, number, number]) => new Date(...time).toISOString();
+  const said = (chat_id: string, updated_at: string): ChatInfo => ({ ...chat(chat_id, chat_id), updated_at });
+  const show = (now: string, ...chats: ChatInfo[]) =>
+    groupsOf(chats, Date.parse(now)).map(({ label, chats }) => `${label}: ${chats.map(({ chat_id }) => chat_id).join(" ")}`);
+
+  it("goes by calendar days, not by hours", () => {
+    expect(show(
+      local(2026, 11, 23, 1, 0),
+      said("a", local(2026, 11, 23, 0, 0)), said("b", local(2026, 11, 22, 23, 59)), said("c", local(2026, 11, 22, 0, 0)),
+      said("d", local(2026, 11, 21, 23, 59)), said("e", local(2026, 11, 16, 0, 0)), said("f", local(2026, 11, 15, 23, 59)),
+    )).toEqual(["Today: a", "Yesterday: b c", "Last 7 days: d e", "Earlier: f"]);
+  });
+
+  it("knows yesterday across a new year, and when the clocks change", () => {
+    expect(show(local(2027, 0, 1, 9, 0), said("a", local(2026, 11, 31, 0, 5)))).toEqual(["Yesterday: a"]);
+    expect(show(local(2026, 9, 26, 0, 30), said("a", local(2026, 9, 25, 0, 10)))).toEqual(["Yesterday: a"]); // 25 hours in Europe
+    expect(show(local(2026, 2, 30, 0, 30), said("a", local(2026, 2, 28, 23, 50)))).toEqual(["Last 7 days: a"]); // 23 hours
+  });
+
+  it("keeps the order inside a group, and leaves out the empty ones", () => {
+    expect(show(
+      local(2026, 11, 23, 12, 0),
+      said("a", local(2026, 11, 23, 8, 0)), said("old", local(2025, 0, 1, 8, 0)), said("b", local(2026, 11, 23, 11, 0)), said("c", local(2026, 11, 23, 9, 0)),
+    )).toEqual(["Today: a b c", "Earlier: old"]);
+    expect(show(local(2026, 11, 23, 12, 0))).toEqual([]);
+  });
+
+  it("has a place for a date that nobody can read, and for one ahead of the clock", () => {
+    expect(show(local(2026, 11, 23, 12, 0), said("a", ""), said("b", "soon"), said("c", local(2026, 11, 24, 8, 0)))).toEqual(["Today: c", "Earlier: a b"]);
+  });
+});
+
+describe("a suggestion", () => {
+  const [first, second] = SUGGESTIONS;
+
+  it("fills an empty message box, and takes the place of another one", () => {
+    expect(withSuggestion("", first)).toBe(first);
+    expect(withSuggestion(" \n", first)).toBe(first);
+    expect(withSuggestion(first, second)).toBe(second);
+    expect(withSuggestion(second, second)).toBe(second);
+  });
+
+  it("never takes the place of what the user typed", () => {
+    const both = withSuggestion("hey\nyou ", first);
+    expect(both).toBe(`hey\nyou\n${first}`);
+    expect(withSuggestion(both, second)).toBe(`hey\nyou\n${second}`);
+    expect(withSuggestion(`${first} Really.`, second)).toBe(`${first} Really.\n${second}`);
   });
 });
 

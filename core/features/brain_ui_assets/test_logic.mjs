@@ -135,6 +135,17 @@ test("a timeline with one memory, equal dates or no dates hides nothing", () => 
   assert.equal(logic.timeRange([node("a")]), null);
 });
 
+test("the lines of the mood are a day wide and end at the newest point", () => {
+  const box = { width: 208, height: 48 }; // 200 by 40 without the edge
+  const at = (hour, energy, mischief) => ({ ts: new Date(Date.UTC(2026, 11, 22, hour)).toISOString(), energy, mischief });
+  assert.deepEqual(logic.moodLines([at(0, 0, 1), at(12, 0.5, 0.25), at(24, 1, 0)], box), {
+    energy: [[4, 44], [104, 24], [204, 4]], mischief: [[4, 4], [104, 34], [204, 44]],
+  });
+  const short = logic.moodLines([at(18, 0.5, 0.5), at(24, 0.5, 0.5)], box);
+  assert.deepEqual(short.energy, [[154, 24], [204, 24]]); // the same scale with less to show
+  for (const few of [undefined, null, [], [at(1, 0.5, 0.5)]]) assert.equal(logic.moodLines(few, box), null);
+});
+
 test("the strongest reason to be dim wins", () => {
   const why = { later: false, others: false, unmatched: false };
   assert.equal(logic.shadeOf(why), 1);

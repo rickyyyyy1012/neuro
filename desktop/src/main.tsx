@@ -5,6 +5,7 @@ import "./styles/base.css"; // before the pages, so that a page's own rules win
 import "./styles/shell.css";
 import App from "./App";
 import { ServiceProvider } from "./lib/service";
+import { Splash } from "./lib/splash";
 import { ToastProvider } from "./lib/toast";
 
 createRoot(document.getElementById("root")!).render(
@@ -12,6 +13,7 @@ createRoot(document.getElementById("root")!).render(
     <ToastProvider>
       <ServiceProvider>
         <App />
+        <Splash />
       </ServiceProvider>
     </ToastProvider>
   </StrictMode>,

@@ -44,6 +44,25 @@ export function arrive(element: Element, { key, at, role }: { key: string; at: n
   play(element, [{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 0 }], 1600, { easing: "ease-out", pseudoElement: "::before" });
 }
 
+// ------------------------------------------------------------------ her eyes
+
+/**
+ * She blinks now and then. Each time it is one short movement: an animation without an end would draw the window anew in every frame,
+ * all day long. Returns what stops it.
+ */
+export function blinkNowAndThen(eyes: Iterable<Element>): () => void {
+  const both = [...eyes];
+  let timer = 0;
+  const wait = () => {
+    timer = window.setTimeout(() => {
+      if (!document.hidden) for (const eye of both) play(eye, [{ transform: "none" }, { transform: "scaleY(0.08)" }, { transform: "none" }], 200);
+      wait();
+    }, 4000 + 5000 * Math.random());
+  };
+  wait();
+  return () => window.clearTimeout(timer);
+}
+
 // ------------------------------------------------------------------- rows
 
 export const fadeIn = (element: Element) => void play(element, [{ opacity: 0 }, { opacity: 1 }], 180);

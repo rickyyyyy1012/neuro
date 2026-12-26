@@ -9,6 +9,7 @@ import { Loading } from "../lib/loading";
 import { fadeIn, fadeOut } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
+import { commonTopics, countTopics, hueOf, withTopic } from "../lib/topics";
 import type { Fact, FactAction, FactList, Talk } from "../lib/types";
 import MemoryTalks, { useEntering } from "./MemoryTalks";
 import "./memory.css";
@@ -42,9 +43,12 @@ export default function MemoryPage() {
   const [held, setHeld] = useState<ReadonlyMap<string, number>>(new Map()); // importance before a change, to sort by
   const [query, setQuery] = useState("");
   const [speaker, setSpeaker] = useState("all");
+  const [topic, setTopic] = useState(""); // the key of the one to show, or "" for all
+  const [still, setStill] = useState(false); // a topic was chosen: the rows that come with it do not rise
   const [sort, setSort] = useState<FactSort>(lastSort);
   const [notes, setNotes] = useState<Talk[]>([]); // on conversations, to say that a search finds something there too
   const searched = useDeferredValue(query);
+  const picked = useDeferredValue(topic); // the chip answers at once, a long list a little later
   const rows = useRef<HTMLUListElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const requests = useRef(0); // the answers to all but the last one are outdated
@@ -137,10 +141,14 @@ export default function MemoryPage() {
   const remembered = useMemo(() => (list?.facts ?? []).filter((fact) => !undoable.has(fact.node_id)), [list, undoable]);
   const speakers = useMemo(() => bySpeaker(remembered, [...undoable.values()], list?.speakers ?? []), [remembered, undoable, list]);
   const chosen = speakers.some(({ id }) => id === speaker) ? speaker : "all"; // the last fact of a guest may be gone
+  const topics = useMemo(() => countTopics(remembered, [...undoable.values()]), [remembered, undoable]);
+  const offered = (key: string) => topics.length > 1 && topics.some((one) => one.key === key);
+  if (list && topic && !offered(topic)) setTopic(""); // gone after a refresh. It must not come back by itself with a later memory
+  const about = offered(picked) ? picked : "";
   const shown = useMemo(() => {
     const wanted = [...remembered, ...undoable.values()].filter((fact) => chosen === "all" || fact.speaker_id === chosen);
-    return sortFacts(searchFacts(wanted, searched), sort, held);
-  }, [remembered, undoable, chosen, searched, sort, held]);
+    return sortFacts(searchFacts(withTopic(wanted, about), searched), sort, held);
+  }, [remembered, undoable, chosen, about, searched, sort, held]);
 
   const searching = !!searched.trim();
   useEffect(() => {
@@ -175,7 +183,12 @@ export default function MemoryPage() {
   const clear = () => {
     setQuery("");
     setSpeaker("all");
+    setTopic("");
     search.current?.focus();
+  };
+  const choose = (key: string) => {
+    setTopic(key === topic ? "" : key);
+    setStill(true);
   };
   const tools = (
     <div className="tools">
@@ -211,9 +224,18 @@ export default function MemoryPage() {
       {header}
       {tools}
 
+      {topics.length > 1 && (
+        <div className="topics" role="group" aria-label="Topics">
+          <button aria-pressed={!topic} onClick={() => choose("")}>All</button>
+          {commonTopics(topics, topic).map(({ key, name, facts }) => (
+            <button key={key} aria-pressed={key === topic} title={`${name}: ${memories(facts)}`} style={{ "--hue": hueOf(key) } as CSSProperties}
+              onClick={() => choose(key)}><span>{name}</span> <small>{number(facts)}</small></button>
+          ))}
+        </div>
+      )}
       {list && (
         <p className="count" role="status">
-          {searching || chosen !== "all" ? `${number(hits)} of ${memories(total)}` : memories(total)}
+          {searching || about || chosen !== "all" ? `${number(hits)} of ${memories(total)}` : memories(total)}
           {talkHits > 0 && also(count(talkHits, "conversation"), () => setTalks(true))}
           {!list.actions_enabled && " · Changes are off: “Remember things” or “Allow changes” is switched off in Settings."}
         </p>
@@ -227,7 +249,7 @@ export default function MemoryPage() {
 
       <div className="scroll">
         {shown.length > 0 ? (
-          <ul ref={rows} className={entering} aria-label={forgotten ? "Forgotten memories" : "Memories"}>
+          <ul ref={rows} className={still ? "" : entering} aria-label={forgotten ? "Forgotten memories" : "Memories"}>
             {shown.map((fact) => (
               <Row key={fact.node_id} fact={fact} now={Math.floor(now / 60_000) * 60_000}
                 guest={fact.speaker_id === OWNER ? null : speakers.find(({ id }) => id === fact.speaker_id)?.name ?? "Guest"}
@@ -338,9 +360,6 @@ const Row = memo(function Row({ fact, now, guest, state, actions, idle, onAct, o
     </li>
   );
 });
-
-/** The same colour for a topic wherever it is. */
-const hueOf = (label: string) => [...label].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 360, 7);
 
 /** Can take the focus: it comes in the place of the button that was used. */
 function Pinned() {

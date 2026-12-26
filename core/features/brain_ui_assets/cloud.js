@@ -19,6 +19,16 @@ const ARRIVE_STEP_MS = 40;
 const ARRIVE_ALL_MS = 2500; // with many memories the steps are shorter
 const PULSE_MS = 1200;
 const BIRTH_MS = 1600;
+const SHOT_MS = 900; // a shooting star
+const SHOT_EVERY_MS = [12000, 25000]; // from one to the next: any time between these
+const SHOT_TAIL = 0.3; // of its way
+const SHOT_DEPTH = 12; // from the camera, far behind the memories
+const SHOT_COLOR = [0.8, 0.9, 1];
+const COMETS = 5; // new memories that can fly in at once
+const COMET_MS = 800;
+const COMET_STEP_MS = 90; // they start one after the other
+const COMET_TAIL = 0.28; // its tail ends where it was this share of the flight ago
+const COMET_LEAD_MS = 80; // the dot begins to grow just before the comet lands
 const HOVER_PX = 14;
 const CLICK_PX = 5;
 const MAX_LABELS = 40;
@@ -149,6 +159,68 @@ function makeSky() {
   return sky;
 }
 
+// The shooting star and the comets. Each is a light with a tail, on a flat band that always faces the camera. The band is worked
+// out in pixels, because a line in WebGL is one pixel wide and cannot get thinner towards its end.
+function makeStreaks() {
+  const corners = 4 * (1 + COMETS);
+  const geometry = geometryOf(corners, { position: 3, aTail: 3, aColor: 3, aCorner: 2, aSize: 1, aAlpha: 1 });
+  const index = [];
+  for (let first = 0; first < corners; first += 4) {
+    for (let i = 0; i < 4; i += 1) geometry.attributes.aCorner.setXY(first + i, i >> 1, i % 2 ? 1 : -1);
+    index.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+  }
+  geometry.setIndex(index);
+  const material = new THREE.ShaderMaterial({
+    uniforms: { uView: { value: new THREE.Vector2(1, 1) } }, // the window, in pixels
+    vertexShader: `
+      attribute vec3 aTail, aColor;
+      attribute vec2 aCorner; // x: 0 at the end of the tail, 1 at the light; y: the side
+      attribute float aSize, aAlpha;
+      uniform vec2 uView;
+      varying vec3 vColor;
+      varying vec2 vPlace;
+      varying float vReach, vSize, vAlpha;
+      void main() {
+        vec4 front = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 rear = projectionMatrix * modelViewMatrix * vec4(aTail, 1.0);
+        vec2 head = 0.5 * uView * front.xy / max(front.w, 0.01);
+        vec2 way = head - 0.5 * uView * rear.xy / max(rear.w, 0.01);
+        float reach = length(way);
+        way = reach > 0.01 ? way / reach : vec2(1.0, 0.0);
+        float room = 5.0 * aSize; // for the glow
+        vec2 place = vec2(mix(-room - reach, room, aCorner.x), room * aCorner.y); // from the light: along its way, and across
+        vec2 spot = head + way * place.x + vec2(-way.y, way.x) * place.y;
+        bool behind = min(front.w, rear.w) < 0.02; // the camera: all four corners go to one place outside, so nothing is drawn
+        gl_Position = behind ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(2.0 * spot / uView, 0.0, 1.0);
+        vColor = aColor;
+        vPlace = place;
+        vReach = reach;
+        vSize = aSize;
+        vAlpha = aAlpha;
+      }`,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying vec2 vPlace;
+      varying float vReach, vSize, vAlpha;
+      void main() {
+        float near = clamp(1.0 + vPlace.x / max(vReach, 1.0), 0.0, 1.0); // 1 at the light, 0 at the end of the tail
+        float wide = vSize * (0.15 + 0.6 * near) + 0.75;
+        float tail = (1.0 - smoothstep(0.0, wide, abs(vPlace.y))) * near * near * (1.0 - smoothstep(0.0, vSize, vPlace.x));
+        float away = length(vPlace) / vSize;
+        float light = min(1.0, exp(-1.2 * away * away) + 0.3 * exp(-0.3 * away * away));
+        gl_FragColor = vec4(mix(vColor, vec3(1.0), 0.7 * light), max(0.8 * tail, light) * vAlpha);
+      }`,
+    transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const streaks = new THREE.Mesh(geometry, material);
+  streaks.frustumCulled = false;
+  streaks.renderOrder = -5; // over the sky, behind the lines and the dots
+  streaks.visible = false;
+  return streaks;
+}
+
+const smooth = (share) => share * share * (3 - 2 * share);
+
 export class Cloud {
   // Throws if there is no WebGL. `labels` is an element over the canvas; the callbacks get a node id or null.
   constructor(canvas, labels, { onHover, onSelect }) {
@@ -185,6 +257,13 @@ export class Cloud {
 
     this.sky = makeSky();
     this.scene.add(this.sky);
+    this.streaks = makeStreaks();
+    this.scene.add(this.streaks);
+    this.shot = { start: -Infinity, from: new THREE.Vector3(), to: new THREE.Vector3() };
+    this.nextShot = -Infinity; // the first frame picks a time
+    this.comets = Array.from({ length: COMETS }, () => ({ id: null, start: 0, from: new THREE.Vector3() })); // id null: it is free
+    this.front = new THREE.Vector3(); // both are filled again for each streak
+    this.rear = new THREE.Vector3();
     this.stars = new Map(); // node id -> what is drawn for it
     this.starList = []; // the same ones, sorted by depth in each frame
     this.edges = []; // [{a, b, own, sentAt, sentFrom}]: its two stars, its alpha, and the light on it
@@ -234,17 +313,21 @@ export class Cloud {
     const now = performance.now();
     const fresh = new Set(added);
     const arrival = this.arrived ? new Map() : this.arrivals(nodes, now);
+    const canFly = this.arrived && !this.still.matches; // not while all of them arrive
     this.arrived = true;
     const stars = new Map();
     nodes.forEach((node, index) => {
       const known = this.stars.get(node.id);
       const place = inScene(node);
+      const isNew = !known && fresh.has(node.id);
+      const lands = isNew && canFly ? this.sendComet(node.id, now) : null;
+      const arrives = lands === null ? arrival.get(node.id) ?? -Infinity : lands - COMET_LEAD_MS;
       stars.set(node.id, {
         id: node.id, node, index, weight: node.importance, time: createdMs(node) ?? -Infinity,
         goal: known?.moved ? known.goal : place, at: known ? known.at : [...place], moved: known?.moved ?? false,
-        arrives: known ? known.arrives : arrival.get(node.id) ?? -Infinity, present: known ? known.present : 1,
+        arrives: known ? known.arrives : arrives, present: known ? known.present : 1,
         color: hexToRgb(groups.get(node.group)), size: discSize(node), glow: usedRecently(node) ? 1 : 0,
-        pulse: known ? known.pulse : -Infinity, born: known ? known.born : fresh.has(node.id) ? now : -Infinity,
+        pulse: known ? known.pulse : -Infinity, born: known ? known.born : isNew ? lands ?? now : -Infinity,
         shade: known ? known.shade : 1, grow: known ? known.grow : 1, x: 0, y: 0, depth: 0, pixels: 0, pulsing: 0,
         label: node.label, className: "", labelX: 0, labelY: 0, labelWidth: widthOf(node.label, `12.5px ${TEXT_FONT}`),
       });
@@ -285,6 +368,23 @@ export class Cloud {
     const step = Math.min(ARRIVE_STEP_MS, ARRIVE_ALL_MS / Math.max(1, nodes.length));
     const ordered = [...nodes].sort((a, b) => Math.hypot(...a.pos) - Math.hypot(...b.pos));
     return new Map(ordered.map((node, order) => [node.id, now + order * step]));
+  }
+
+  sendComet(id, now) { // to a new memory: the time when it lands, or null if there is none left
+    const isFree = (comet) => comet.id === null || now - comet.start > 2 * COMET_MS; // or no frame ended it: the page was hidden
+    const comet = this.comets.find(isFree);
+    if (!comet) return null;
+    const before = this.comets.filter((other) => !isFree(other)).length;
+    const turn = Math.PI * (0.1 + 0.8 * Math.random()); // from above, or from a side
+    comet.id = id;
+    comet.start = now + before * COMET_STEP_MS;
+    this.aim(comet.from, 1.1 * Math.cos(turn), 1.1 * Math.sin(turn), this.view.distance + 5);
+    return comet.start + COMET_MS;
+  }
+
+  aim(point, x, y, depth) { // sets it to a place in the picture (-1 to 1 both ways), that far in front of the camera
+    const half = depth * Math.tan((VIEW_ANGLE * Math.PI) / 360);
+    return point.set(x * half * this.camera.aspect, y * half, -depth).applyMatrix4(this.camera.matrixWorld);
   }
 
   flyTo(id) { // a memory that was searched for, seen from close by
@@ -378,6 +478,7 @@ export class Cloud {
     this.renderer.setSize(this.width, this.height, false);
     this.camera.aspect = this.width / this.height;
     this.uniforms.uRatio.value = ratio;
+    this.streaks.material.uniforms.uView.value.set(this.width, this.height);
     this.fit();
   }
 
@@ -522,6 +623,7 @@ export class Cloud {
     this.drawStars();
     this.drawEdges();
     this.drawLights(now);
+    this.drawStreaks(now);
     this.hover(this.held ? this.held.id : this.cursor && !this.pointers.size ? this.pick(this.cursor, HOVER_PX) : null);
     this.drawLabels();
     this.renderer.render(this.scene, this.camera);
@@ -592,7 +694,7 @@ export class Cloud {
       star.grow += (grow - star.grow) * swell;
 
       const pulsed = (now - star.pulse) / PULSE_MS;
-      const age = still ? 1 : Math.min(1, (now - star.born) / BIRTH_MS);
+      const age = still ? 1 : clamp((now - star.born) / BIRTH_MS, 0, 1); // 0 until its comet lands
       star.pulsing = pulsed >= 0 && pulsed < 1 && !still ? Math.sin(Math.PI * pulsed) : age < 1 ? Math.sin(Math.PI * age) : 0;
       const come = still ? 1 : clamp((now - star.arrives) / ARRIVE_MS, 0, 1);
       star.present = 1 - (1 - come) ** 3;
@@ -657,6 +759,68 @@ export class Cloud {
     }
     this.lights.geometry.setDrawRange(0, count);
     position.needsUpdate = aColor.needsUpdate = aSize.needsUpdate = aAlpha.needsUpdate = aGlow.needsUpdate = aPulse.needsUpdate = true;
+  }
+
+  shoot(now) { // a shooting star: down and to a side, somewhere in the upper half
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const x = -side * (0.1 + 0.7 * Math.random());
+    const y = 0.45 + 0.5 * Math.random();
+    this.shot.start = now;
+    this.aim(this.shot.from, x, y, SHOT_DEPTH);
+    this.aim(this.shot.to, x + side * (0.55 + 0.3 * Math.random()), y - 0.25 - 0.4 * Math.random(), SHOT_DEPTH);
+  }
+
+  drawStreaks(now) { // all of them are one Mesh, which is not drawn at all while there are none
+    const { shot, comets, front, rear } = this;
+    let count = 0;
+    if (this.isStill) {
+      shot.start = this.nextShot = -Infinity;
+      for (let i = 0; i < comets.length; i += 1) comets[i].id = null;
+    } else {
+      if (now >= this.nextShot) {
+        if (now - this.nextShot < 1000) this.shoot(now); // else it is the first frame, or the page was hidden: not all at once
+        this.nextShot = now + SHOT_EVERY_MS[0] + (SHOT_EVERY_MS[1] - SHOT_EVERY_MS[0]) * Math.random();
+      }
+      const gone = (now - shot.start) / SHOT_MS;
+      if (gone >= 0 && gone < 1) {
+        front.lerpVectors(shot.from, shot.to, gone);
+        rear.lerpVectors(shot.from, shot.to, Math.max(0, gone - SHOT_TAIL));
+        this.setStreak(count, SHOT_COLOR, 1.4, 0.85 * Math.min(1, 6 * gone, 3 * (1 - gone)));
+        count += 1;
+      }
+      for (let i = 0; i < comets.length; i += 1) {
+        const comet = comets[i];
+        if (comet.id === null) continue;
+        const star = this.stars.get(comet.id); // by its id: new data brings new stars
+        const flown = (now - comet.start) / COMET_MS;
+        if (!star || flown >= 1 + COMET_TAIL) comet.id = null;
+        if (comet.id === null || flown < 0) continue;
+        const way = smooth(Math.min(1, flown));
+        const place = this.scratch.set(star.at[0], star.at[1], star.at[2]).multiplyScalar(this.world.scale.x);
+        front.lerpVectors(comet.from, place, way);
+        rear.lerpVectors(comet.from, place, smooth(clamp(flown - COMET_TAIL, 0, 1))); // after it landed, the tail runs into the dot
+        const alpha = flown < 1 ? Math.min(1, 5 * flown) : 1 - (flown - 1) / COMET_TAIL;
+        this.setStreak(count, star.color, 1.8 + 1.4 * way, alpha * star.shade);
+        count += 1;
+      }
+    }
+    this.streaks.visible = count > 0;
+    if (!count) return;
+    this.streaks.geometry.setDrawRange(0, 6 * count);
+    const { position, aTail, aColor, aSize, aAlpha } = this.streaks.geometry.attributes;
+    position.needsUpdate = aTail.needsUpdate = aColor.needsUpdate = aSize.needsUpdate = aAlpha.needsUpdate = true;
+  }
+
+  setStreak(slot, color, size, alpha) { // from `rear` to `front`; all four corners get the same, the shader moves them apart
+    const { position, aTail, aColor, aSize, aAlpha } = this.streaks.geometry.attributes;
+    const { front, rear } = this;
+    for (let i = 4 * slot; i < 4 * slot + 4; i += 1) {
+      position.setXYZ(i, front.x, front.y, front.z);
+      aTail.setXYZ(i, rear.x, rear.y, rear.z);
+      aColor.setXYZ(i, color[0], color[1], color[2]);
+      aSize.setX(i, size);
+      aAlpha.setX(i, alpha);
+    }
   }
 
   tryLabel(item, x, y) { // unless it would cover another one or a dot, or the page would cut it off

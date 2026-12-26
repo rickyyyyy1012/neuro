@@ -80,7 +80,7 @@ ul { padding: 0; list-style: none; }
 .btn.small { flex: none; padding: 3px 12px; font-size: 13px; }
 .btn:disabled { cursor: default; opacity: 0.45; }
 .input { width: 100%; padding: 6px 10px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius); transition: border-color var(--fast), box-shadow var(--base); }
-.input:focus { border-color: var(--mood); outline: 0; box-shadow: 0 0 0 3px color-mix(in srgb, var(--mood) 22%, transparent); }
+.input:focus { border-color: var(--mood); outline-color: transparent; /* still there for the contrast themes of Windows */ box-shadow: 0 0 0 3px color-mix(in srgb, var(--mood) 22%, transparent); }
 .input:hover:not(:disabled, :focus) { border-color: var(--quiet); }
 .input::placeholder { color: var(--quiet); }
 .input:disabled { color: var(--quiet); }

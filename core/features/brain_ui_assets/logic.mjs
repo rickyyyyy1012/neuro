@@ -174,6 +174,20 @@ export function replayValue(times, share) { // 0..1 of the replay -> 0..100 on t
   return (100 * (now - times[0])) / (times[last] - times[0]);
 }
 
+// ------------------------------------------------------------------ the mood
+
+const MOOD_EDGE = 4; // room for the dot at the end of a line
+
+// The [x, y] points of a line for each dial. The width is a day and ends at the newest point. null = too few for a line,
+// or a service from before there was a history.
+export function moodLines(history, { width, height }) {
+  if (!history || history.length < 2) return null;
+  const newest = Date.parse(history[history.length - 1].ts);
+  const place = (share, length) => Math.round((MOOD_EDGE + clamp(share, 0, 1) * (length - 2 * MOOD_EDGE)) * 10) / 10;
+  const line = (dial) => history.map((point) => [place(1 - (newest - Date.parse(point.ts)) / DAY_MS, width), place(1 - point[dial], height)]);
+  return { energy: line("energy"), mischief: line("mischief") };
+}
+
 // ------------------------------------------------------------------ what stands out
 
 export const SHADE = { later: 0.06, others: 0.08, unmatched: 0.15 };

@@ -2,10 +2,11 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useL
 
 import { useCountUp } from "../lib/countup";
 import {
-  ago, clock, count, dateTime, droppedLines, duration, modelRows, number, parseTime, percent, quotaNote, share,
+  ago, clock, count, dateTime, droppedLines, duration, modelRows, number, parseTime, percent, quotaNote, share, timeOfDay,
 } from "../lib/format";
 import { Loading } from "../lib/loading";
 import { type LogName, logTail, type ServiceInfo } from "../lib/native";
+import { inWords, nextReset } from "../lib/quota";
 import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
@@ -64,7 +65,7 @@ export default function StatusPage() {
       <div className="tiles" data-old={old || undefined}>
         <ServiceTile {...{ info, status, answers, starting }} />
         <BotTile {...{ info, status, answers }} />
-        {status && <Tiles status={status} />}
+        {status && <Tiles status={status} old={old} />}
       </div>
       <Log />
     </div>
@@ -178,7 +179,7 @@ function Restart({ name, mine, running, busy, ready }: {
   );
 }
 
-function Tiles({ status }: { status: Status }) {
+function Tiles({ status, old }: { status: Status; old: boolean }) {
   const { memory, mood, active_chat: chat, backup } = status;
   const now = Date.now();
   const tidied = parseTime(status.consolidation_last);
@@ -192,7 +193,7 @@ function Tiles({ status }: { status: Status }) {
         </div>
       </Tile>
       <Tile title="Requests today" place={3} wide>
-        <Meter label="All models" value={status.requests_today} limit={status.requests_limit} big />
+        <Today used={status.requests_today} limit={status.requests_limit} old={old} />
         <ul>
           {modelRows(status).map(({ name, used, now: answering }) => (
             <li key={name}><Meter label={name} value={used} limit={status.model_limit} live={answering} /></li>
@@ -225,6 +226,20 @@ function Tiles({ status }: { status: Status }) {
   );
 }
 
+/** All models together, and when the count starts again. */
+function Today({ used, limit, old }: { used: number; limit: number; old: boolean }) {
+  const now = new Date();
+  const reset = nextReset(now);
+  return (
+    <div className="today">
+      <Arc line={CLOSED} box="0 0 80 80" filled={share(used, limit)} short={!!quotaNote(used, limit)} />
+      <Meter label="All models" value={used} limit={limit} big />
+      {/* The page is not drawn again while the service is away, so the time left would soon be wrong. */}
+      <p>Starts again {!old && `${inWords(reset.getTime() - now.getTime())}, `}at {timeOfDay(reset.getTime())}</p>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ meters
 
 /** A part of its own, so that only the number is drawn again while it counts up. */
@@ -247,23 +262,32 @@ function Meter({ label, value, limit, live, big }: { label: string; value: numbe
   );
 }
 
-const ARC = "M 17.4 62.6 A 32 32 0 1 1 62.6 62.6"; // three quarters of a circle, open at the bottom
+const OPEN = "M 17.4 62.6 A 32 32 0 1 1 62.6 62.6"; // three quarters of a circle, open at the bottom
+const CLOSED = "M 40 8 a 32 32 0 0 1 0 64 a 32 32 0 0 1 0 -64"; // all of it, from the top
+
+/** Only to look at: what it shows is said by the meter around it or next to it. */
+function Arc({ line, box, filled, short }: { line: string; box: string; filled: number; short?: boolean }) {
+  const gradient = useId();
+  return (
+    <svg className="arc" viewBox={box} data-short={short || undefined} aria-hidden="true">
+      <defs>
+        <linearGradient id={gradient} x1="0" y1="1" x2="1" y2="0"><stop offset="0" /><stop offset="1" /></linearGradient>
+      </defs>
+      <path className="rest" d={line} pathLength={100} />
+      {/* An attribute, so that the style sheet can take the colour away when the value is old. */}
+      <path className="fill" d={line} pathLength={100} stroke={`url(#${gradient})`} style={{ strokeDasharray: `${filled * 100} 200`, opacity: filled > 0 ? 1 : 0 }} />
+      {/* Whole numbers, or a full one would jump from 0 to 100%. */}
+      <text x="40" y="46"><Counted value={Math.round(filled * 100)} show={(done) => percent(done / 100)} /></text>
+    </svg>
+  );
+}
 
 function Dial({ label, value }: { label: string; value: number }) {
   const filled = share(value, 1);
-  const gradient = useId();
   return (
     <div className="dial" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(filled * 100)}
       aria-valuetext={percent(filled)}>
-      <svg viewBox="0 0 80 72" aria-hidden="true">
-        <defs>
-          <linearGradient id={gradient} x1="0" y1="1" x2="1" y2="0"><stop offset="0" /><stop offset="1" /></linearGradient>
-        </defs>
-        <path className="rest" d={ARC} pathLength={100} />
-        {/* An attribute, so that the style sheet can take the colour away when the value is old. */}
-        <path className="fill" d={ARC} pathLength={100} stroke={`url(#${gradient})`} style={{ strokeDasharray: `${filled * 100} 200`, opacity: filled > 0 ? 1 : 0 }} />
-        <text x="40" y="46"><Counted value={filled} show={percent} /></text>
-      </svg>
+      <Arc line={OPEN} box="0 0 80 72" filled={filled} />
       <span aria-hidden="true">{label}</span>
     </div>
   );
