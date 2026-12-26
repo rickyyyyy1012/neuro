@@ -32,6 +32,7 @@
   --base: 180ms;
   --slow: 280ms;
   --out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: linear(0, 0.36 12%, 0.86 28%, 1.05 42%, 1.025 56%, 0.996 74%, 1); /* a little too far, then back */
 
   --side: 208px;
   --gap: 32px; /* at the sides of a page */
@@ -54,19 +55,33 @@ ul { padding: 0; list-style: none; }
 ::selection { background: rgba(127, 212, 255, 0.3); }
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 
+/* Registered, so that it can glide from one colour to the next. */
+@property --mood { syntax: "<color>"; inherits: true; initial-value: #7fd4ff; }
+
+/* Her mood colours the light: `.shell` sets `--mood`. The first is for what glows, the second for a surface near it. */
+:root, .shell {
+  --glow: 0 0 22px color-mix(in srgb, var(--mood, var(--accent)) 30%, transparent);
+  --tint: color-mix(in srgb, var(--mood, var(--accent)) 9%, var(--raised));
+}
+
+/* Things that come one after the other: `--i` is the place in the row. */
+.rise { animation: rise 420ms var(--out) both; animation-delay: calc(min(var(--i, 0), 12) * 35ms); }
+@keyframes rise { from { opacity: 0; transform: translateY(12px) scale(0.985); } }
+
 /* ---------------------------------------------------------------- controls */
 
-.btn { padding: 6px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); font-family: var(--title); cursor: pointer; transition: background-color var(--fast), border-color var(--fast), color var(--fast), opacity var(--fast), scale var(--fast) var(--out); }
-.btn:active:not(:disabled, [aria-disabled="true"]) { scale: 0.97; }
+.btn { padding: 6px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); font-family: var(--title); cursor: pointer; transition: background-color var(--fast), border-color var(--fast), color var(--fast), opacity var(--fast), box-shadow var(--base), scale 320ms var(--spring); }
+.btn:active:not(:disabled, [aria-disabled="true"]) { scale: 0.95; transition-duration: 60ms; }
 .btn:hover:not(:disabled) { background: var(--pressed); border-color: var(--edge); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #0c0c0d; font-weight: 600; }
-.btn.primary:hover:not(:disabled) { background: var(--accent-light); border-color: var(--accent-light); }
+.btn.primary { background: linear-gradient(180deg, var(--accent-light), var(--accent)); border-color: var(--accent); color: #0c0c0d; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-light); border-color: var(--accent-light); box-shadow: var(--glow); }
 .btn.plain { background: none; border-color: transparent; color: var(--soft); }
 .btn.plain:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--text); }
 .btn.small { flex: none; padding: 3px 12px; font-size: 13px; }
 .btn:disabled { cursor: default; opacity: 0.45; }
-.input { width: 100%; padding: 6px 10px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius); transition: border-color var(--fast); }
-.input:hover:not(:disabled) { border-color: var(--quiet); }
+.input { width: 100%; padding: 6px 10px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius); transition: border-color var(--fast), box-shadow var(--base); }
+.input:focus { border-color: var(--mood); outline: 0; box-shadow: 0 0 0 3px color-mix(in srgb, var(--mood) 22%, transparent); }
+.input:hover:not(:disabled, :focus) { border-color: var(--quiet); }
 .input::placeholder { color: var(--quiet); }
 .input:disabled { color: var(--quiet); }
 select.input option { background: var(--float); }
@@ -82,7 +97,10 @@ select.input option { background: var(--float); }
 .page { height: 100%; padding: 24px var(--gap) 40px; overflow-y: auto; }
 .page > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 36px; margin-bottom: 20px; }
 .page > header .spacer { flex: 1; }
-.card { padding: 16px 18px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-card); }
+/* A soft light follows the pointer over a card: App.tsx keeps its place in `--x` and `--y`. */
+.card { padding: 16px 18px; background-color: var(--raised); background-image: radial-gradient(260px circle at var(--x, 50%) var(--y, 0), color-mix(in srgb, var(--mood) var(--shine), transparent), transparent); border: 1px solid var(--line); border-radius: var(--radius-card); transition: --shine var(--slow), border-color var(--slow), box-shadow var(--slow), translate var(--slow) var(--out); }
+.card:hover { --shine: 13%; border-color: color-mix(in srgb, var(--mood) 30%, transparent); }
+@property --shine { syntax: "<percentage>"; inherits: false; initial-value: 0%; }
 .quiet { color: var(--quiet); }
 
 /* Something the user should know, at its place on the page. */
@@ -96,9 +114,10 @@ select.input option { background: var(--float); }
 .empty > h2 { color: var(--text); }
 .empty > .btn { margin-top: 10px; color: var(--text); }
 
-/* Rows without words, which stand still. Only after a moment, or a quick answer would flash. */
+/* Rows without words, with a gleam that passes over them. Only after a moment, or a quick answer would flash. */
 .loading { display: grid; align-content: start; gap: 22px; width: 100%; max-width: 640px; padding: 14px 2px; animation: loading-shows var(--base) 200ms both; }
-.loading i { height: 10px; background: var(--pressed); border-radius: 5px; }
+.loading i { height: 10px; background: linear-gradient(100deg, var(--pressed) 40%, color-mix(in srgb, var(--mood) 26%, var(--pressed)) 50%, var(--pressed) 60%) 100% 0 / 300% 100%; border-radius: 5px; animation: gleam 1.5s ease-in-out infinite; }
+@keyframes gleam { to { background-position: 0 0; } }
 .loading i:nth-of-type(odd) { width: 72%; }
 .loading i:nth-of-type(even) { width: 48%; }
 @keyframes loading-shows { from { opacity: 0; } }
@@ -107,18 +126,18 @@ select.input option { background: var(--float); }
 
 /* Above the chat's message box, and never in the way of the mouse. */
 .toasts { position: fixed; z-index: 20; right: 24px; bottom: 96px; display: grid; justify-items: end; gap: 8px; max-width: min(420px, calc(100vw - 48px)); pointer-events: none; }
-.toast { display: flex; align-items: flex-start; gap: 8px; padding: 10px 16px; background: var(--float); border: 1px solid var(--line-strong); border-radius: var(--radius-card); box-shadow: var(--shadow-float); transition: opacity var(--base) var(--out), translate var(--base) var(--out); }
+.toast { display: flex; align-items: flex-start; gap: 8px; padding: 10px 16px; background: var(--float); border: 1px solid var(--line-strong); border-radius: var(--radius-card); box-shadow: var(--shadow-float), var(--glow); transition: opacity var(--base) var(--out), translate 460ms var(--spring), scale 460ms var(--spring); }
 .toast p { min-width: 0; overflow-wrap: anywhere; }
-.toast.bad { padding-right: 8px; border-color: var(--bad); pointer-events: auto; } /* it stays, so it has a button */
+.toast.bad { padding-right: 8px; border-color: var(--bad); box-shadow: var(--shadow-float); pointer-events: auto; } /* it stays, so it has a button */
 .toast button { display: grid; flex: none; place-items: center; width: 24px; height: 24px; margin: -1px 0; padding: 0; background: none; border: 0; border-radius: var(--radius); color: var(--quiet); cursor: pointer; }
 .toast button:hover { background: var(--hover); color: var(--text); }
-@starting-style { .toast { opacity: 0; translate: 0 8px; } }
+@starting-style { .toast { opacity: 0; translate: 0 20px; scale: 0.94; } }
 
 /* A question in front of everything else. It goes at once: what comes next may need the focus. */
-.dialog { width: 420px; max-width: calc(100vw - 48px); margin: auto; padding: 20px 22px; background: var(--float); border: 1px solid var(--line-strong); border-radius: var(--radius-bubble); box-shadow: var(--shadow-float); color: var(--text); transition: opacity var(--base) var(--out), scale var(--base) var(--out); }
-.dialog::backdrop { background: rgba(0, 0, 0, 0.6); transition: background-color var(--base); }
+.dialog { width: 420px; max-width: calc(100vw - 48px); margin: auto; padding: 20px 22px; background: var(--float); border: 1px solid var(--line-strong); border-radius: var(--radius-bubble); box-shadow: var(--shadow-float); color: var(--text); transition: opacity var(--base) var(--out), scale 420ms var(--spring); }
+.dialog::backdrop { background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(5px); transition: background-color var(--base); }
 @starting-style {
-  .dialog[open] { opacity: 0; scale: 0.98; }
+  .dialog[open] { opacity: 0; scale: 0.92; }
   .dialog[open]::backdrop { background: transparent; }
 }
 .dialog h2 { font-size: 18px; overflow-wrap: anywhere; }

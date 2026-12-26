@@ -27,13 +27,20 @@ function ServiceLine() {
   return <div className="link" data-state={state} title={info?.problem ?? text}><span className="name">{text}</span></div>;
 }
 
-/** Her mark: a ring that is not quite closed, with something in it. */
+/** Her face, as on the icon (`scripts/make_icon.py`): a black ball with two eyes, in a ring of the brain page's colours. */
 function Brand() {
   return (
     <div className="brand">
-      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-        <path d="M14.6 4.2A7.5 7.5 0 1 0 17.5 10" />
-        <circle cx="10" cy="10" r="2" fill="currentColor" stroke="none" />
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+        <defs>
+          <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+            {["#338CED", "#9887EF", "#E24D8B", "#E76624"].map((color, i) => <stop key={color} offset={i / 3} stopColor={color} />)}
+          </linearGradient>
+          <radialGradient id="ball" cx="0.36" cy="0.28" r="0.7"><stop offset="0" stopColor="#34363f" /><stop offset="1" stopColor="#0c0c0f" /></radialGradient>
+        </defs>
+        <circle cx="16" cy="16" r="14" fill="url(#ball)" />
+        <circle className="ring" cx="16" cy="16" r="14" fill="none" stroke="url(#ring)" strokeWidth="2.6" />
+        <g className="eyes" fill="#fff"><ellipse cx="11.3" cy="16" rx="2.4" ry="4.8" /><ellipse cx="20.7" cy="16" rx="2.4" ry="4.8" /></g>
       </svg>
       <span className="name">Neuro</span>
     </div>
@@ -44,6 +51,15 @@ function Brand() {
 function onContextMenu(event: MouseEvent) {
   const inText = event.target instanceof Element && event.target.closest("input, textarea");
   if (!inText && getSelection()?.isCollapsed !== false) event.preventDefault();
+}
+
+/** Where the pointer is on a card, for the light that follows it (`.card` in base.css). */
+function onPointerMove(event: PointerEvent) {
+  const card = event.target instanceof Element ? event.target.closest<HTMLElement>(".card") : null;
+  if (!card) return;
+  const { left, top } = card.getBoundingClientRect();
+  card.style.setProperty("--x", `${Math.round(event.clientX - left)}px`);
+  card.style.setProperty("--y", `${Math.round(event.clientY - top)}px`);
 }
 
 const hasDraft = () => {
@@ -67,7 +83,11 @@ export default function App() {
   const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
   useEffect(() => {
     window.addEventListener("contextmenu", onContextMenu);
-    return () => window.removeEventListener("contextmenu", onContextMenu);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("pointermove", onPointerMove);
+    };
   }, []);
   useEffect(() => onNavigate((to) => to in PAGES && setPage(to as Page)), []);
 

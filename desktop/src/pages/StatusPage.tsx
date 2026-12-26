@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
+import { useCountUp } from "../lib/countup";
 import {
   ago, clock, count, dateTime, droppedLines, duration, modelRows, number, parseTime, percent, quotaNote, share,
 } from "../lib/format";
@@ -95,10 +96,11 @@ function usePolling(task: (signal: AbortSignal) => Promise<void>) {
 
 // ------------------------------------------------------------------- tiles
 
-function Tile({ title, wide, children }: { title: string; wide?: boolean; children: ReactNode }) {
+/** `place`: its turn when the tiles come in. They stay mounted, so a refresh does not bring them in again. */
+function Tile({ title, place, wide, children }: { title: string; place: number; wide?: boolean; children: ReactNode }) {
   const id = useId();
   return (
-    <section className={wide ? "card wide" : "card"} aria-labelledby={id}>
+    <section className={wide ? "card rise wide" : "card rise"} style={{ "--i": place } as CSSProperties} aria-labelledby={id}>
       <h2 id={id}>{title}</h2>
       {children}
     </section>
@@ -110,7 +112,7 @@ function ServiceTile({ info, status, answers, starting }: {
 }) {
   const since = parseTime(status?.service_started_at);
   return (
-    <Tile title="Service">
+    <Tile title="Service" place={0}>
       <State live={answers && !!status}>
         {starting ? "Starting…" : answers ? (status ? "Running" : "Connecting…") : info?.state === "up" ? "Not answering" : "Not running"}
       </State>
@@ -127,7 +129,7 @@ function ServiceTile({ info, status, answers, starting }: {
 function BotTile({ info, status, answers }: { info: ServiceInfo | null; status: Status | null; answers: boolean }) {
   const connected = answers && !!status?.bot_connected;
   return (
-    <Tile title="Discord bot">
+    <Tile title="Discord bot" place={1}>
       <State live={connected}>{connected ? "Connected" : "Not connected"}</State>
       {!connected && info?.bot_running && <p>{answers ? "It runs, but the service does not hear from it." : "It runs, and waits for the service."}</p>}
       {connected && (
@@ -183,13 +185,13 @@ function Tiles({ status }: { status: Status }) {
   const backedUp = parseTime(backup?.last_at);
   return (
     <>
-      <Tile title="Mood">
+      <Tile title="Mood" place={2}>
         <div className="dials">
           <Dial label="Energy" value={mood.energy} />
           <Dial label="Mischief" value={mood.mischief} />
         </div>
       </Tile>
-      <Tile title="Requests today" wide>
+      <Tile title="Requests today" place={3} wide>
         <Meter label="All models" value={status.requests_today} limit={status.requests_limit} big />
         <ul>
           {modelRows(status).map(({ name, used, now: answering }) => (
@@ -197,24 +199,24 @@ function Tiles({ status }: { status: Status }) {
           ))}
         </ul>
       </Tile>
-      <Tile title="Model">
+      <Tile title="Model" place={4}>
         <p className="value name">{status.model}</p>
         <p>Thinking level: {status.thinking_level.toLowerCase() || "default"}</p>
       </Tile>
-      <Tile title="Active chat">
+      <Tile title="Active chat" place={5}>
         <p className="value name">{chat.title}</p>
         <p>{chat.chat_id === null && "Not started yet · "}{count(status.chats_count, "chat")} in all</p>
       </Tile>
-      <Tile title="Memory">
-        <p className="value">{memory ? count(memory.facts_total, "memory", "memories") : "Off"}</p>
+      <Tile title="Memory" place={6}>
+        <p className="value">{memory ? <Counted value={memory.facts_total} show={(total) => count(total, "memory", "memories")} /> : "Off"}</p>
         <p>{memory ? `${number(memory.facts_owner)} about you, ${number(memory.facts_guest)} about guests` : "Switched off, or not readable now"}</p>
       </Tile>
-      <Tile title="Nightly tidy-up">
+      <Tile title="Nightly tidy-up" place={7}>
         <p className="value">{tidied === null ? "Not yet" : ago(tidied, now)}</p>
         {tidied !== null && <p>{dateTime(tidied)}</p>}
       </Tile>
       {backup && (
-        <Tile title="Last backup">
+        <Tile title="Last backup" place={8}>
           <p className="value">{backedUp === null ? "None yet" : ago(backedUp, now)}</p>
           {backup.error ? <p className="trouble">Something is wrong: {backup.error}</p> : backedUp !== null && <p>{dateTime(backedUp)}</p>}
         </Tile>
@@ -225,13 +227,18 @@ function Tiles({ status }: { status: Status }) {
 
 // ------------------------------------------------------------------ meters
 
+/** A part of its own, so that only the number is drawn again while it counts up. */
+function Counted({ value, show }: { value: number; show: (value: number) => string }) {
+  return show(useCountUp(value));
+}
+
 function Meter({ label, value, limit, live, big }: { label: string; value: number; limit: number; live?: boolean; big?: boolean }) {
   const note = quotaNote(value, limit);
   const text = `${number(value)} of ${number(limit)}`;
   return (
     <div className={big ? "meter big" : "meter"} data-live={live || undefined} data-short={!!note || undefined}>
       <span className="label">{label}{live && <em>answers now</em>}</span>
-      <span className="figure">{note && <em>{note}</em>}{big ? <><b>{number(value)}</b> of {number(limit)}</> : text}</span>
+      <span className="figure">{note && <em>{note}</em>}{big ? <><b><Counted value={value} show={number} /></b> of {number(limit)}</> : text}</span>
       <div className="track" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={Math.min(value, limit)}
         aria-valuetext={note ? `${text}, ${note}` : text}>
         <div style={{ "--share": share(value, limit) } as CSSProperties} />
@@ -244,13 +251,18 @@ const ARC = "M 17.4 62.6 A 32 32 0 1 1 62.6 62.6"; // three quarters of a circle
 
 function Dial({ label, value }: { label: string; value: number }) {
   const filled = share(value, 1);
+  const gradient = useId();
   return (
     <div className="dial" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(filled * 100)}
       aria-valuetext={percent(filled)}>
       <svg viewBox="0 0 80 72" aria-hidden="true">
-        <path d={ARC} pathLength={100} />
-        <path className="fill" d={ARC} pathLength={100} style={{ strokeDasharray: `${filled * 100} 200`, opacity: filled > 0 ? 1 : 0 }} />
-        <text x="40" y="46">{percent(filled)}</text>
+        <defs>
+          <linearGradient id={gradient} x1="0" y1="1" x2="1" y2="0"><stop offset="0" /><stop offset="1" /></linearGradient>
+        </defs>
+        <path className="rest" d={ARC} pathLength={100} />
+        {/* An attribute, so that the style sheet can take the colour away when the value is old. */}
+        <path className="fill" d={ARC} pathLength={100} stroke={`url(#${gradient})`} style={{ strokeDasharray: `${filled * 100} 200`, opacity: filled > 0 ? 1 : 0 }} />
+        <text x="40" y="46"><Counted value={filled} show={percent} /></text>
       </svg>
       <span aria-hidden="true">{label}</span>
     </div>
@@ -292,7 +304,7 @@ function Log() {
   }, [lines]);
 
   return (
-    <section className="log" aria-label="Logs">
+    <section className="log rise" style={{ "--i": 9 } as CSSProperties} aria-label="Logs">
       <div className="bar">
         <h2>Log</h2>
         <div className="choice" role="group" aria-label="Which log">

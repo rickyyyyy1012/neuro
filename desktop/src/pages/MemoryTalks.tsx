@@ -20,6 +20,19 @@ const UNREADABLE: Record<string, string> = {
 
 const conversations = (value: number) => count(value, "conversation");
 
+const ENTER_MS = 1000; // the last row has risen by then
+
+/** A class for a list that has just come: its rows rise once. Not again for a search, another order or a refresh. */
+export function useEntering(there: boolean): string {
+  const [entering, setEntering] = useState(true);
+  useEffect(() => {
+    if (!there) return;
+    const timer = window.setTimeout(() => setEntering(false), ENTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [there]);
+  return entering ? "entering" : "";
+}
+
 let lastList: TalkList | null = null; // to begin with, when the list is opened again
 
 /** Neuro's notes on past conversations. What is forgotten here can be taken back until the list is closed. `also`: what else was found. */
@@ -81,6 +94,7 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
   const total = (list?.episodes.length ?? 0) - gone.size;
   const hits = shown.filter(({ id }) => !gone.has(id)).length;
   const now = Date.now();
+  const entering = useEntering(!!list);
 
   return (
     <>
@@ -99,13 +113,13 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
       )}
       <div className="scroll">
         {shown.length > 0 ? (
-          <ul aria-label="Conversations">
+          <ul className={`timeline ${entering}`} aria-label="Conversations">
             {shown.map((talk) => {
               const start = parseTime(talk.start);
               const undo = gone.has(talk.id);
               const label = undo ? "Undo" : "Forget";
               return (
-                <li key={talk.id} data-state={undo ? "undo" : "active"}>
+                <li key={talk.id} data-state={undo ? "undo" : "active"} data-newest={talk.id === list?.episodes[0]?.id || undefined}>
                   <div className="content">{talk.points.map((point) => <p key={point}>{point}</p>)}</div>
                   <p className="facts">
                     {start !== null && <span>{dateTime(start)}</span>}

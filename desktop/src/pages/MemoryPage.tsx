@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { type Api, ApiError, readProblem } from "../lib/api";
@@ -10,7 +10,7 @@ import { fadeIn, fadeOut } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { Fact, FactAction, FactList, Talk } from "../lib/types";
-import MemoryTalks from "./MemoryTalks";
+import MemoryTalks, { useEntering } from "./MemoryTalks";
 import "./memory.css";
 
 const UNDO_MS = 12_000; // as on the brain page
@@ -160,6 +160,7 @@ export default function MemoryPage() {
   const total = remembered.length;
   const hits = shown.filter((fact) => !undoable.has(fact.node_id)).length;
   const now = Date.now();
+  const entering = useEntering(!!list);
 
   const header = (
     <header>
@@ -226,7 +227,7 @@ export default function MemoryPage() {
 
       <div className="scroll">
         {shown.length > 0 ? (
-          <ul ref={rows} aria-label={forgotten ? "Forgotten memories" : "Memories"}>
+          <ul ref={rows} className={entering} aria-label={forgotten ? "Forgotten memories" : "Memories"}>
             {shown.map((fact) => (
               <Row key={fact.node_id} fact={fact} now={Math.floor(now / 60_000) * 60_000}
                 guest={fact.speaker_id === OWNER ? null : speakers.find(({ id }) => id === fact.speaker_id)?.name ?? "Guest"}
@@ -304,19 +305,23 @@ const Row = memo(function Row({ fact, now, guest, state, actions, idle, onAct, o
   );
 
   return (
-    <li ref={row} data-id={id} data-state={state}>
+    <li ref={row} data-id={id} data-state={state} data-pinned={fact.pinned || undefined}>
       <p className="content">{fact.content}</p>
       {state === "undo" ? (
         <p className="facts">Forgotten.</p>
       ) : (
         <p className="facts">
-          <span>Importance {number(fact.importance)}</span>
+          <span className="worth">Importance {number(fact.importance)}<i aria-hidden="true" style={{ "--worth": Math.min(1, fact.importance / MAX_IMPORTANCE) } as CSSProperties} /></span>
           <span title={learned === null ? undefined : dateTime(learned)}>{learned === null ? "Learned at some time" : `Learned ${ago(learned, now)}`}</span>
           <span title={recalled === null ? undefined : dateTime(recalled)}>
             {fact.retrieve_count === 0 ? "Never recalled" : `Recalled ${count(fact.retrieve_count, "time")}`}
             {recalled !== null && `, last ${ago(recalled, now)}`}
           </span>
-          <span className="labels">{[guest, ...factLabels(fact)].filter(Boolean).join(" · ")}</span>
+          <span className="labels">
+            {[guest, ...factLabels(fact)].filter((label) => !!label).map((label) => (
+              <span key={label} className="chip" style={{ "--hue": hueOf(label!) } as CSSProperties}>{label} </span>
+            ))}
+          </span>
         </p>
       )}
       <div className="actions">
@@ -333,6 +338,9 @@ const Row = memo(function Row({ fact, now, guest, state, actions, idle, onAct, o
     </li>
   );
 });
+
+/** The same colour for a topic wherever it is. */
+const hueOf = (label: string) => [...label].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 360, 7);
 
 /** Can take the focus: it comes in the place of the button that was used. */
 function Pinned() {

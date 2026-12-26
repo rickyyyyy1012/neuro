@@ -259,6 +259,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   any command. What our page shows under it, toasts too, is hidden.
 - Messages are animated by `lib/motion.ts`, once per key, so a message must keep its key from sending to reload. No `transform` on what the brain page is in: its webview
   would stay in the wrong place. Under 960 px the sidebar has only icons.
+- **Its light** is `--mood` (`lib/mood.ts`), a registered property, so it glides when her mood changes. `--glow`, `--tint`, `--spring` and the class `rise` (one after the
+  other, by `--i`) are in `base.css`. Nothing moves for ever except what waits or is live, and her blink: an app in the tray must not cost anything.
 - A turn for an unknown `chat_id` goes to the active chat, so a new chat comes from `POST /history/new`, with its first message only.
 - `POST /history/delete` deletes a chat's file, but not during a turn (409 `busy`): the answer would be lost, and what waits would go to
   the active chat. Facts and backups are left alone.

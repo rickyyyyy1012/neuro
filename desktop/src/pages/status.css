@@ -5,7 +5,8 @@
 /* ------------------------------------------------------------------ tiles */
 
 .status .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: var(--wide); }
-.status .card { display: flex; flex-direction: column; font-size: 13px; color: var(--soft); }
+.status .card { display: flex; flex-direction: column; background-image: radial-gradient(260px circle at var(--x, 50%) var(--y, 0), color-mix(in srgb, var(--mood) var(--light, 0%), transparent), transparent), linear-gradient(155deg, var(--tint), var(--raised) 62%); font-size: 13px; color: var(--soft); transition: translate var(--base) var(--out), border-color var(--base), box-shadow var(--slow), --light var(--slow); }
+.status .card:hover { translate: 0 -2px; border-color: color-mix(in srgb, var(--mood, var(--accent)) 45%, var(--line)); box-shadow: var(--glow); }
 .status .wide { grid-row: span 2; grid-column: span 2; } /* two small ones stand next to it */
 .status .trouble { color: var(--bad); overflow-wrap: anywhere; }
 .status .card h2 { margin-bottom: 6px; font: 13px/1.4 var(--body); color: var(--quiet); }
@@ -15,7 +16,11 @@
 .status .value.name::first-letter { text-transform: none; }
 .status .state { display: flex; align-items: baseline; gap: 9px; }
 .status .state::before { content: ""; flex: none; width: 8px; height: 8px; border: 1.5px solid var(--quiet); border-radius: 50%; transform: translateY(-2px); }
-.status .state[data-live]::before { background: var(--good); border-color: var(--good); }
+.status .state[data-live]::before { background: var(--good); border-color: var(--good); animation: status-pulse 2.8s ease-in-out infinite; }
+@keyframes status-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 24%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--good) 8%, transparent); }
+}
 
 .status .restart { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: auto; padding-top: 12px; font-size: 13px; color: var(--quiet); }
 .status .restart .btn { padding: 4px 12px; font-size: 13px; color: var(--text); }
@@ -24,6 +29,7 @@
 /* ----------------------------------------------------------------- meters */
 
 .status .meter { --fill: var(--soft); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; }
+.status .meter.big { --fill: var(--mood, var(--accent)); }
 .status .meter[data-live] { --fill: var(--accent); }
 .status .meter[data-short] { --fill: var(--bad); }
 .status .meter .label { overflow-wrap: anywhere; }
@@ -32,24 +38,34 @@
 .status .tiles:not([data-old]) .meter[data-live] .label em { color: var(--accent); }
 .status .meter .figure em { color: var(--bad); }
 .status .track { grid-column: 1 / -1; height: 4px; overflow: hidden; background: color-mix(in srgb, var(--fill) 20%, transparent); border-radius: 4px; }
-.status .track div { width: calc(var(--share) * 100%); height: 100%; background: var(--fill); border-radius: 0 4px 4px 0; transition: width var(--slow) var(--out); }
+.status .track div { position: relative; width: calc(var(--share) * 100%); height: 100%; overflow: hidden; background: linear-gradient(90deg, color-mix(in srgb, var(--fill) 60%, transparent), var(--fill)); border-radius: 0 4px 4px 0; transition: width var(--slow) var(--out); animation: status-fill 900ms 160ms var(--out) backwards; }
+.status .track div::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.75), transparent); opacity: 0; animation: status-gleam 900ms 800ms ease-out; }
+@keyframes status-fill { from { translate: -100% 0; } }
+@keyframes status-gleam { from { opacity: 1; translate: -100% 0; } to { opacity: 0; translate: 100% 0; } }
 .status .big .track { height: 8px; }
-.status .big .figure b { font: 600 18px/1.35 var(--title); color: var(--text); }
+.status .big .figure b { font: 600 24px/1.2 var(--title); color: var(--text); }
 .status .wide ul { display: grid; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 
 .status .dials { display: flex; justify-content: space-evenly; gap: 12px; margin: auto 0; }
-.status .dial { display: grid; justify-items: center; width: 92px; }
-.status .dial svg { width: 100%; }
-.status .dial path { fill: none; stroke: color-mix(in srgb, var(--accent) 20%, transparent); stroke-width: 6; stroke-linecap: round; }
-.status .dial .fill { stroke: var(--accent); transition: stroke-dasharray var(--slow) var(--out), opacity var(--fast); }
+.status .dial { display: grid; justify-items: center; width: 104px; }
+.status .dial svg { width: 100%; overflow: visible; } /* the glow goes past its edge */
+.status .dial path { fill: none; stroke-width: 6; stroke-linecap: round; }
+.status .dial .rest { stroke: color-mix(in srgb, var(--mood, var(--accent)) 18%, transparent); }
+.status .dial stop { stop-color: color-mix(in srgb, var(--mood, var(--accent)) 70%, var(--ground)); }
+.status .dial stop:last-child { stop-color: color-mix(in srgb, var(--mood, var(--accent)) 80%, white); }
+.status .dial .fill { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--mood, var(--accent)) 50%, transparent)); transition: stroke-dasharray var(--slow) var(--out), opacity var(--fast); animation: status-sweep 1000ms 120ms var(--out) backwards; }
+@keyframes status-sweep { from { stroke-dasharray: 0 200; } }
 .status .dial text { fill: var(--text); font: 600 15px var(--title); text-anchor: middle; }
 
 /* Values from before the service went away have no live colours. The notice above them says so in words. */
+.status [data-old] .card { background-image: none; }
+.status [data-old] .card:hover { border-color: var(--line-strong); box-shadow: none; }
+.status [data-old] .track div::after { background: none; }
 .status [data-old] .value, .status [data-old] .big .figure b { color: var(--soft); }
 .status [data-old] .meter { --fill: var(--quiet); }
 .status [data-old] .meter em { color: var(--quiet); }
-.status [data-old] .dial .fill { stroke: var(--quiet); }
-.status [data-old] .dial path:first-child { stroke: var(--line); }
+.status [data-old] .dial .fill { stroke: var(--quiet); filter: none; }
+.status [data-old] .dial .rest { stroke: var(--line); }
 
 /* -------------------------------------------------------------------- log */
 

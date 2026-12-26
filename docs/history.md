@@ -65,6 +65,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   a moved reminder is not lost, and "I'll take a screenshot later" takes none. The desktop app got a new look with motion, a smaller minimum size and links that open.
   The day before, a "commit all" had put the real Discord ids on GitHub: the commit was replaced, and a hook refuses that now.
 - **Sorted at once** (2026-12-26): a new memory gets its topics and links on the brain page within about a minute instead of the next night.
+- **Light and motion** (2026-12-26): a new icon; the brain page says when it was updated and what is new since the last visit, and can replay how the memory grew;
+  the desktop app has light in the colour of her mood, springy motion, and her face as its mark.
 
 There were no phases 12b, 18 and 19 in the documents.
 

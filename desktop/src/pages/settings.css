@@ -1,30 +1,42 @@
 /* ".page.settings": base.css comes later, and would win over one class. */
-.page.settings { display: flex; flex-direction: column; padding-bottom: 0; overflow: hidden; }
+.page.settings { position: relative; display: flex; flex-direction: column; padding-bottom: 0; overflow: hidden; }
 .page.settings > header { flex: none; gap: 8px 12px; }
 .settings > header .input { width: 240px; margin-left: 12px; }
 .settings .link { padding: 2px 0; background: none; border: 0; color: var(--soft); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; cursor: pointer; }
 .settings .link:hover { color: var(--text); text-decoration-color: currentColor; }
 
-.settings .notice { flex: none; margin-bottom: 16px; }
+.settings .notice { flex: none; margin-bottom: 16px; animation: settings-in var(--slow) var(--out) backwards; }
+@keyframes settings-in { from { opacity: 0; transform: translateY(-6px); } }
+
+/* It floats above the sections, but stays in the header for the keyboard: Tab reaches it before them. */
+.settings .savebar { position: absolute; z-index: 5; right: 0; bottom: 20px; left: 0; display: flex; align-items: center; gap: 12px; width: fit-content; max-width: calc(100% - 24px); margin: 0 auto; padding: 8px 8px 8px 18px; background: color-mix(in srgb, var(--mood, var(--accent)) 8%, var(--float)); border: 1px solid color-mix(in srgb, var(--mood, var(--accent)) 40%, var(--line)); border-radius: var(--radius-bubble); box-shadow: var(--shadow-float), var(--glow); animation: settings-bar 460ms var(--spring) backwards; }
+@keyframes settings-bar { from { opacity: 0; transform: translateY(36px); } }
 
 /* The list of the sections, and all of them below each other. */
 .settings .body { display: grid; flex: 1; grid-template-columns: 172px minmax(0, 1fr); gap: 36px; min-height: 0; }
 .settings nav { padding: 2px 8px 24px 2px; overflow-y: auto; scrollbar-gutter: stable; }
-.settings nav button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 5px 10px; background: none; border: 0; border-radius: var(--radius); color: var(--quiet); text-align: left; cursor: pointer; }
+.settings nav button { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 5px 10px; background: none; border: 0; border-radius: var(--radius); color: var(--quiet); text-align: left; cursor: pointer; transition: background-color var(--base), color var(--fast); }
+.settings nav button::before { content: ""; position: absolute; top: 7px; bottom: 7px; left: 0; width: 3px; border-radius: 3px; background: var(--mood, var(--accent)); box-shadow: var(--glow); opacity: 0; transform: scaleY(0); transition: transform var(--slow) var(--spring), opacity var(--fast); }
+.settings nav button[aria-current]::before { opacity: 1; transform: none; }
 .settings nav .apart { margin-top: 12px; }
-.settings nav button:hover { color: var(--text); }
-.settings nav button[aria-current] { background: var(--pressed); color: var(--text); }
+.settings nav button:hover { background: var(--hover); color: var(--text); }
+.settings nav button[aria-current] { background: color-mix(in srgb, var(--mood, var(--accent)) 14%, var(--raised)); color: var(--text); }
 .settings nav button:focus-visible { outline-offset: -2px; }
-.settings .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.settings .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 
-.settings .sections { padding: 0 24px 40px 4px; overflow-y: auto; scrollbar-gutter: stable; }
-.settings section { max-width: 760px; padding-bottom: 36px; }
+.settings .sections { padding: 0 24px 92px 4px; overflow-y: auto; scroll-padding-bottom: 84px; scrollbar-gutter: stable; } /* room for the bar with Save */
+.settings section { max-width: 800px; padding-bottom: 28px; }
 .settings .whole section:last-child { min-height: 100%; } /* so that it can be scrolled to the top like the others */
-.settings h2 { padding: 4px 0 10px; border-bottom: 1px solid var(--line); }
+.settings h2 { padding: 4px 2px 10px; }
+.settings .panel { overflow: clip; background: linear-gradient(170deg, var(--tint), var(--raised) 180px); border: 1px solid var(--line); border-radius: var(--radius-bubble); transition: border-color var(--base); }
+.settings .panel:hover { border-color: var(--line-strong); }
 .settings h1:focus { outline: none; } /* takes the focus of buttons that went away */
 .settings h2:focus-visible { outline-offset: -2px; }
 
-.settings .field { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 4px 28px; padding: 14px 0 0; }
+.settings .field { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 4px 28px; padding: 14px 18px; transition: background-color var(--base), box-shadow var(--base); }
+.settings .field + .field { border-top: 1px solid var(--line); }
+.settings .field:is(:hover, :focus-within) { background: var(--hover); box-shadow: inset 2px 0 color-mix(in srgb, var(--mood, var(--accent)) 60%, transparent); }
+.settings .field:has(.was) { box-shadow: inset 2px 0 var(--accent); } /* not saved yet */
 .settings .field.wide { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .settings .label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .settings .help { font-size: 13px; color: var(--quiet); }
@@ -38,13 +50,13 @@
 .settings table { width: 100%; border-collapse: collapse; color: var(--soft); }
 .settings td { padding: 5px 16px 5px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 
-.settings .switch { appearance: none; position: relative; display: block; width: 42px; height: 24px; margin: 4px 0; background: var(--raised); border: 1px solid var(--quiet); border-radius: 12px; cursor: pointer; transition: background-color var(--fast), border-color var(--fast); }
+.settings .switch { appearance: none; position: relative; display: block; width: 42px; height: 24px; margin: 4px 0; background: var(--raised); border: 1px solid var(--quiet); border-radius: 12px; cursor: pointer; transition: background-color var(--base), border-color var(--base), box-shadow var(--slow); }
 .settings .switch:hover:not(:checked) { border-color: var(--soft); }
 .settings .switch:active::before { width: 19px; }
 .settings .switch:checked:active::before { transform: translateX(15px); }
-.settings .switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 8px; background: var(--soft); transition: transform var(--fast) var(--out), width var(--fast) var(--out), background-color var(--fast); }
-.settings .switch:checked { background: var(--soft); border-color: transparent; }
-.settings .switch:checked::before { background: var(--ground); transform: translateX(18px); }
+.settings .switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 8px; background: var(--soft); transition: transform 380ms var(--spring), width var(--fast) var(--out), background-color var(--base), box-shadow var(--base); }
+.settings .switch:checked { background: color-mix(in srgb, var(--mood, var(--accent)) 32%, var(--raised)); border-color: var(--mood, var(--accent)); box-shadow: var(--glow); }
+.settings .switch:checked::before { background: color-mix(in srgb, var(--mood, var(--accent)) 60%, white); box-shadow: 0 0 10px var(--mood, var(--accent)); transform: translateX(18px); }
 
 .settings .fixed + .btn, .settings .key { margin-top: 6px; }
 .settings .key { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; }

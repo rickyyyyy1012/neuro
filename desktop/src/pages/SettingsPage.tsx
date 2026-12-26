@@ -1,6 +1,6 @@
 /** Everything in config.toml that the service offers, and the keys. What a field is comes from the service (`GET /settings`). */
 import {
-  type KeyboardEvent, memo, type ReactNode, type SubmitEvent, useCallback, useEffect, useMemo, useRef, useState,
+  type CSSProperties, type KeyboardEvent, memo, type ReactNode, type SubmitEvent, useCallback, useEffect, useMemo, useRef, useState,
   useSyncExternalStore,
 } from "react";
 
@@ -202,7 +202,7 @@ export default function SettingsPage() {
           </p>
         )}
         {(count > 0 || onlyChanged) && (
-          <>
+          <div className="savebar">
             <button className="link" onClick={() => setOnlyChanged(!onlyChanged)}>
               {onlyChanged ? "Show all" : `${count} unsaved ${count === 1 ? "change" : "changes"}`}
             </button>
@@ -213,7 +213,7 @@ export default function SettingsPage() {
             >
               {saving ? "Saving…" : "Save"}
             </button>
-          </>
+          </div>
         )}
       </header>
 
@@ -267,7 +267,14 @@ function Sections({ groups, view }: { groups: Group[]; view: string }) {
   const room = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLElement>(null);
   const [current, setCurrent] = useState(groups[0].name);
+  const [opening, setOpening] = useState(true);
   const here = groups.some(({ name }) => name === current) ? current : groups[0].name;
+
+  // The sections come in when the page opens, not each time that a search brings one back.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setOpening(false), 1000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     room.current!.scrollTop = 0;
@@ -311,10 +318,13 @@ function Sections({ groups, view }: { groups: Group[]; view: string }) {
         ))}
       </nav>
       <div className={view ? "sections" : "sections whole"} ref={room} onScroll={follow}>
-        {groups.map(({ name, title, content }) => (
-          <section key={name} data-name={name} aria-labelledby={headingId(name)}>
+        {groups.map(({ name, title, content }, place) => (
+          <section
+            key={name} className={opening ? "rise" : undefined} style={{ "--i": place } as CSSProperties} data-name={name}
+            aria-labelledby={headingId(name)}
+          >
             <h2 id={headingId(name)} tabIndex={-1}>{title}</h2>
-            {content}
+            <div className="panel">{content}</div>
           </section>
         ))}
       </div>

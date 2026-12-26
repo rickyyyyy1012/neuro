@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 
 import { type Api, readProblem } from "../lib/api";
 import { ACTIONS, byDay, changesNothing, chatChange, fileSize, fileTree, restoreCommand, type TreeNode } from "../lib/backups";
@@ -79,8 +79,8 @@ export default function BackupsPage() {
         <div className="split">
           <nav className="picker" aria-label="Backups">
             <section>
-              {byDay(backups.filter(({ kind }) => kind === "backup"), Date.now()).map((day) => (
-                <Day key={day.title} {...day} chosen={backup.name} onChoose={setChosen} />
+              {byDay(backups.filter(({ kind }) => kind === "backup"), Date.now()).map((day, place) => (
+                <Day key={day.title} {...day} place={place} chosen={backup.name} onChoose={setChosen} />
               ))}
             </section>
             {replaced.length > 0 && (
@@ -103,9 +103,9 @@ interface Choosing {
 }
 
 /** One entry for a day, with all of its backups inside. */
-function Day({ title, backups, chosen, onChoose }: Choosing & { title: string; backups: BackupInfo[] }) {
+function Day({ title, backups, place, chosen, onChoose }: Choosing & { title: string; backups: BackupInfo[]; place: number }) {
   return (
-    <details open={backups.some(({ name }) => name === chosen)}>
+    <details className="rise" style={{ "--i": place } as CSSProperties} open={backups.some(({ name }) => name === chosen)}>
       <summary><span className="made">{title}</span> <span className="quiet">{count(backups.length, "backup")}</span></summary>
       {backups.map((backup) => {
         const time = parseTime(backup.made_at);

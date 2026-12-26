@@ -1,4 +1,4 @@
-/** Her mood as a colour: a little around the blue of the app, never far from it. Only for her mark and for the dots while she thinks. */
+/** Her mood as a colour: a little around the blue of the app, never far from it. It is the colour of the light in the app (`--mood`). */
 import type { Mood } from "./types";
 
 const between = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : 0.5);
