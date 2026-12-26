@@ -26,8 +26,9 @@ from discord_bot.bridge_history import HistoryViews
 from discord_bot.bridge_roleplay import RoleplayThreads
 from discord_bot.bridge_screen import SCREENSHOT_FAILED_NOTE, ScreenTurns, take_screenshot
 from discord_bot.config import DiscordConfig
+from discord_bot.handled import Handled
 from discord_bot.messages import (
-    NETWORK_ERRORS, SERVICE_DOWN, described, posted_for, read_attachments, send, terminal_prefix, voice_prefix,
+    NETWORK_ERRORS, SEND_TIMEOUT_S, SERVICE_DOWN, described, posted_for, read_attachments, send, terminal_prefix, voice_prefix,
 )
 from discord_bot.rp import ThreadRegistry
 from discord_bot.service_client import ServiceUnavailable
@@ -46,7 +47,7 @@ REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 # first, also for a message behind the five turns that can wait and the one that runs: this is only for a service that hangs.
 TYPING_TIMEOUT_S = 780.0
 SERVICE_LOST_S = 30.0  # how long a service that went away may take to come back before the user hears of it
-UNREAD_S = 15 * 60.0  # how long a message that got no answer waits for the next one of the same person
+UNREAD_S = 24 * 3600.0  # how long a message that got no answer waits for the service, or the next one of the same person
 LATE_AFTER = timedelta(minutes=10)  # a missed message that is older says so
 ERROR_TEXT = {
     "busy": "Still answering the last messages. Try again in a moment.",
@@ -56,12 +57,13 @@ ERROR_TEXT = {
     "GeminiBlockedError": "Gemini's filters stopped that one. Try putting it another way.",
     "GeminiError": "Gemini isn't answering right now. Try again in a moment.",
     "PromptBudgetExceeded": "That is too much text for me at once. Try a shorter message.",
+    "unknown_chat": "This roleplay is gone: its chat was deleted, or is not in the restored backup. Start a new one with /rp start.",
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
 UNHEARD = ("busy", "timeout")  # errors before or without the brain, which keeps what it could not answer by itself
-HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded")  # the brain does not keep these: the next message would fail too
+HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded", "unknown_chat")  # nobody keeps these: the next message would fail too
 NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
-KEPT = " I kept what you wrote: I'll read it together with your next message."
+KEPT = " I kept what you wrote: I'll read it once I can, or together with your next message."
 
 
 @dataclass(slots=True)
@@ -74,6 +76,9 @@ class Turn:
     extra: dict[str, Any]  # the other arguments of ``ServiceClient.send_chat``
     typed: bool = False  # a message in Discord, not a command, something said or a timer
     again: bool = False  # it was sent a second time
+    own: str | None = None  # the part of ``text`` in the user's own words; None: all of it
+    at: datetime | None = None  # when it was written, by Discord's clock
+    ids: tuple[int, ...] = ()  # the messages in Discord that it is made of
 
 
 def _is_after(raw: str, moment: datetime) -> bool:
@@ -82,21 +87,34 @@ def _is_after(raw: str, moment: datetime) -> bool:
     return at is not None and at >= moment - timedelta(minutes=1)
 
 
-def _ago(at: datetime, now: datetime) -> str:
+def _late_remark(at: datetime, now: datetime) -> list[str]:
+    """A line that says when something was written, unless that was just now."""
+    if now - at <= LATE_AFTER:
+        return []
     minutes = round((now - at).total_seconds() / 60)
-    return f"{minutes} minutes" if minutes < 90 else f"{round(minutes / 60)} hours"
+    ago = f"{minutes} minutes" if minutes < 90 else f"{round(minutes / 60)} hours"
+    return [f"[written {ago} ago, while you were offline]"]
+
+
+def _lines(parts: Iterable[str]) -> str:
+    return "\n".join(part for part in parts if part)
 
 
 class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
     """Routes between the mapped Discord channels and the companion service."""
 
-    def __init__(self, config: DiscordConfig, service: Any, registry: ThreadRegistry | None = None) -> None:
+    def __init__(self, config: DiscordConfig, service: Any, registry: ThreadRegistry | None = None,
+                 handled: Handled | None = None) -> None:
         self.config = config
         self.service = service
         self.roleplays = registry or ThreadRegistry()  # thread id -> roleplay chat
+        self.handled = handled or Handled()  # channel id -> the owner's last message that needs nothing any more
         self.channel: Any | None = None  # the main channel (chat_channel_id); set once the bot is ready
         self.channels: dict[int, Any] = {}  # the other mapped channels, by id
+        self.find_channel: Callable[[int], Awaitable[Any | None]] | None = None  # any channel or thread by id; NeuroBot sets it
         self.bot_user_id: int | None = None
+        self._caught_up: set[int] = set()  # channels in which every message was seen
+        self._handled_later: dict[int, int] = {}  # for ``handled``, once it is known what was missed before that message
         self._pending: OrderedDict[str, Any] = OrderedDict()  # request id of our own turn -> its channel
         self._turns: dict[str, Turn] = {}  # request id -> what was asked, while it has no answer
         self._unread: dict[tuple[int, str], tuple[Turn, float]] = {}  # (channel, speaker) -> typed, but not answered, and when
@@ -124,15 +142,19 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
 
     async def _send_turn(
         self, text: str, channel: Any, speaker: dict[str, Any], *, message: Any = None, chat_id: str | None = None,
-        request_id: str | None = None, **extra: Any,
+        request_id: str | None = None, own: str | None = None, ids: tuple[int, ...] = (), **extra: Any,
     ) -> bool:
-        """Send one chat turn, into the channel's chat unless ``chat_id`` is given. The answer comes back to ``channel`` through ``on_event``."""
+        """Send one chat turn, into the channel's chat unless ``chat_id`` is given. The answer comes back to ``channel`` through ``on_event``.
+
+        ``own`` is the part of ``text`` in the user's own words, if there is more in it, and ``ids`` are its messages in Discord.
+        """
         # Remembered before sending: the service can broadcast the turn before send_chat returns.
         request_id = request_id or uuid.uuid4().hex
         self._pending[request_id] = channel
         turn = Turn(text, channel, speaker, {"chat_id": chat_id or self.config.chat_for(channel.id), **extra},
-                    typed=message is not None and "source" not in extra)
+                    typed=message is not None and "source" not in extra, own=own, ids=ids)
         if turn.typed:
+            turn.at = message.created_at
             turn = self._joined(self._unread.pop((channel.id, speaker["id"]), None), turn)
         if extra.get("source") != "watch":  # its picture would be old
             self._turns[request_id] = turn
@@ -148,8 +170,9 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
 
     async def _ask(self, request_id: str, turn: Turn) -> bool:
         self._start_typing(request_id, turn.channel)
+        typed = {"typed": turn.own} if turn.own is not None and turn.own != turn.text else {}
         sent = await self.service.send_chat(
-            turn.text, request_id=request_id, speaker=turn.speaker, channel_id=turn.channel.id, **turn.extra
+            turn.text, request_id=request_id, speaker=turn.speaker, channel_id=turn.channel.id, **typed, **turn.extra
         )
         return sent is not None
 
@@ -175,12 +198,44 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
 
     @staticmethod
     def _joined(earlier: tuple[Turn, float] | None, turn: Turn) -> Turn:
-        """``turn`` with what the same person wrote before it, unless that is too old or the same again."""
+        """``turn`` with what the same person wrote and nobody has read, in the order they wrote it, unless that is too old or
+        the same again."""
         if earlier is None or time.monotonic() - earlier[1] > UNREAD_S:
             return turn
-        before = earlier[0]
-        text = turn.text if before.text == turn.text else "\n".join(filter(None, (before.text, turn.text)))
-        return replace(turn, text=text, extra={**turn.extra, "image": turn.extra.get("image") or before.extra.get("image")})
+        first, last = earlier[0], turn
+        if first.at is not None and last.at is not None and first.at > last.at:  # one that the bot missed is found later
+            first, last = last, first
+        ids, image = first.ids + last.ids, last.extra.get("image") or first.extra.get("image")
+        if first.text == last.text:
+            return replace(last, ids=ids, extra={**last.extra, "image": image})
+        own = [each.text if each.own is None else each.own for each in (first, last)]
+        return replace(last, text=_lines((first.text, last.text)), own=_lines(own), ids=ids, extra={**last.extra, "image": image})
+
+    def _dealt_with(self, channel: Any, ids: Iterable[int]) -> None:
+        """These messages of the owner need nothing any more. What is older and still waits keeps the mark behind it."""
+        if self.config.chat_for(channel.id) is None or not (newest := max(ids, default=0)):
+            return  # nothing is looked for in a roleplay thread
+        waiting = [*self._turns.values(), *(turn for turn, _ in self._unread.values())]
+        open_ids = [i for turn in waiting if turn.channel.id == channel.id and turn.speaker["is_owner"] for i in turn.ids]
+        newest = max(min(newest, min(open_ids, default=newest + 1) - 1), self._handled_later.pop(channel.id, 0))
+        if channel.id in self._caught_up:
+            self.handled.mark(channel.id, newest)
+        else:
+            self._handled_later[channel.id] = newest
+
+    def caught_up(self, channel: Any, newest: int) -> None:
+        """What was missed in this channel is found, up to the message ``newest``. What of it became a turn still waits."""
+        self._caught_up.add(channel.id)
+        self._dealt_with(channel, (newest,))
+
+    def may_have_missed(self) -> None:
+        """There may be messages again that Discord did not send."""
+        self._caught_up.clear()
+
+    def looked_at(self, message: Any) -> None:
+        """The bot is done with taking in this message. If it became a turn, that one still waits for its answer."""
+        if message.author.id == self.config.owner_user_id:
+            self._dealt_with(message.channel, (message.id,))
 
     def _start_typing(self, request_id: str, channel: Any) -> None:
         self._done_events[request_id] = done = asyncio.Event()
@@ -196,7 +251,9 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 except asyncio.TimeoutError:
                     log.warning("typing timed out for request_id=%s", request_id)
                     late = True
-                    self._turns.pop(request_id, None)  # the user is told to try again, so nobody asks this once more
+                    turn = self._turns.pop(request_id, None)  # the user is told to try again, so nobody asks this once more
+                    if turn is not None and turn.speaker["is_owner"]:
+                        self._dealt_with(channel, turn.ids)
         except (discord.DiscordException, *NETWORK_ERRORS) as exc:  # Forbidden: no Send Messages here
             log.debug("could not show typing (%s)", type(exc).__name__)
         finally:
@@ -244,6 +301,31 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             self._pending[request_id] = turn.channel
             await self._ask(request_id, turn)  # if it is gone again already, ``service_lost`` comes next
 
+    async def send_unread(self, now: datetime | None = None) -> None:
+        """The service is back, so what was typed meanwhile need not wait for the next message. Oldest first, and only once."""
+        now = now or datetime.now(timezone.utc)
+        waiting = [(key, turn) for key, (turn, _) in self._unread.items() if not turn.again]
+        for key, turn in sorted(waiting, key=lambda item: item[1].at or now):
+            since = turn.at or now
+            try:
+                has_it = bool(turn.text) and self._has(await self._entries(turn.extra["chat_id"]), turn.text, since, whole=True)
+            except ServiceUnavailable:
+                return  # gone again: all of them go on waiting
+            if (kept := self._unread.get(key)) is None or kept[0] is not turn:
+                continue  # it went along with another message meanwhile
+            del self._unread[key]
+            if has_it or time.monotonic() - kept[1] > UNREAD_S:  # only the connection was gone, and the service went on with it
+                if turn.speaker["is_owner"]:
+                    self._dealt_with(turn.channel, turn.ids)
+                continue
+            remark = _late_remark(since, now)
+            own = turn.text if turn.own is None else turn.own
+            turn = replace(turn, again=True, text=_lines((*remark, turn.text)), own=own)
+            request_id = uuid.uuid4().hex
+            self._pending[request_id], self._turns[request_id] = turn.channel, turn
+            if not await self._ask(request_id, turn):
+                self._keep_unread(replace(lost, again=False) for lost in self._forget([request_id]))
+
     def stop_waiting(self) -> None:
         if self._lost_task is not None:
             self._lost_task.cancel()
@@ -256,12 +338,14 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         return self.roleplays.get(message.channel.id) is not None or self.config.chat_for(message.channel.id) is not None
 
     async def on_message(
-        self, message: Any, *, said: str = "", attachments: list[Any] | None = None, before: Sequence[str] = ()
+        self, message: Any, *, said: str = "", attachments: list[Any] | None = None, before: Sequence[str] = (),
+        own_before: Sequence[str] = (), earlier: Sequence[Any] = (),
     ) -> None:
         """A message in Discord -> a chat turn.
 
         For features: ``said`` is added to what was typed, ``before`` goes in front of it, and ``attachments`` replaces those
-        of the message.
+        of the message. ``own_before`` is what the user wrote or said themselves of ``before``, which is made of the messages in
+        ``earlier``.
         """
         if message.author.id == self.bot_user_id or message.author.bot or message.webhook_id:
             return
@@ -282,44 +366,70 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             image = await take_screenshot()
             if image is None:
                 notes.append(SCREENSHOT_FAILED_NOTE)
-        text = "\n".join(part for part in (*before, typed, said, *described(message), *notes) if part)
+        text = _lines((*before, typed, said, *described(message), *notes))
+        own = _lines((*own_before, typed, said))
         if not text and image is None:
             return  # nothing that she can read
         reply_to = await self._reply_to(message)
         speaker = self._speaker(message.author)
         chat_id = roleplay["chat_id"] if roleplay is not None else None  # None = the channel's own chat
         if not await self._send_turn(text, message.channel, speaker, message=message, chat_id=chat_id, image=image,
-                                     reply_to=reply_to):
+                                     reply_to=reply_to, own=own, ids=tuple(each.id for each in (*earlier, message))):
             await send(message.channel, SERVICE_DOWN + KEPT)
 
     async def on_missed(
-        self, messages: list[Any], feature_takes: Callable[[Any], Awaitable[bool]] | None = None, now: datetime | None = None
+        self, messages: list[Any], feature_takes: Callable[[Any], Awaitable[bool]] | None = None, now: datetime | None = None,
+        *, read: Callable[[Any], Awaitable[tuple[str, list[Any]]]] | None = None,
     ) -> None:
         """What someone wrote in a channel while the bot was away, oldest first: one turn, unless it was answered after all.
 
-        A single message is offered to ``feature_takes`` first.
+        A single message is offered to ``feature_takes`` first. Of several, ``read`` tells what is said in the files of each, and
+        which of its files are left.
         """
-        messages = [message for message in messages if not message.is_system()]
-        if not messages or await self._was_answered(messages):
+        messages = await self._unanswered([message for message in messages if not message.is_system()])
+        if not messages:
             return
         *earlier, last = messages
         if not earlier and feature_takes is not None and await feature_takes(last):
             return
-        now, first_at = now or datetime.now(timezone.utc), messages[0].created_at
-        before = [f"[written {_ago(first_at, now)} ago, while you were offline]"] if now - first_at > LATE_AFTER else []
-        for message in earlier:
-            before += [message.clean_content.strip(), *described(message)]
+        before, own_before = _late_remark(messages[0].created_at, now or datetime.now(timezone.utc)), []
+        files: list[Any] = []
+        said = ""
         log.info("answering %d message(s) from while the bot was away", len(messages))
-        await self.on_message(last, before=before, attachments=[a for message in messages for a in message.attachments])
+        for message in messages:
+            said, left = await read(message) if read is not None and earlier else ("", message.attachments)
+            files += left
+            if message is not last:
+                own = [message.clean_content.strip(), said]
+                own_before += own
+                before += [*own, *described(message)]
+        await self.on_message(last, said=said, before=before, own_before=own_before, earlier=earlier, attachments=files)
 
-    async def _was_answered(self, messages: list[Any]) -> bool:
-        """Whether the chat has these already. Then only the answer is missing in the channel, for example because it was deleted."""
-        chat = await self._find_chat(self.config.chat_for(messages[0].channel.id) or "")
-        entries = await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None
-        last, since = messages[-1], messages[-1].created_at
+    async def _unanswered(self, messages: list[Any]) -> list[Any]:
+        """Those that come after the last one that the chat has already. Of that one only the answer is missing in the channel: it was
+        deleted, or the service has kept it for us and sends it by itself."""
+        if not messages:
+            return []
+        entries = await self._entries(self.config.chat_for(messages[-1].channel.id) or "")
+        if self._has(entries, messages[-1].clean_content.strip(), messages[-1].created_at):
+            return []
+        for number in range(len(messages) - 1, 0, -1):
+            text = messages[number - 1].clean_content.strip()
+            if text and self._has(entries, text, messages[number - 1].created_at, whole=True):
+                return messages[number:]
+        return messages
+
+    async def _entries(self, chat_name: str) -> list[dict[str, Any]]:
+        """The messages of a chat, by its id or title."""
+        chat = await self._find_chat(chat_name)
+        return (await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None) or []
+
+    @staticmethod
+    def _has(entries: list[dict[str, Any]], text: str, since: datetime, *, whole: bool = False) -> bool:
+        """Whether something with this text of the user is among them since then. ``whole``: on lines of its own."""
+        text = f"\n{text}\n" if whole else text
         return any(
-            entry["role"] == "user" and last.clean_content.strip() in entry["content"] and _is_after(entry["ts"], since)
-            for entry in entries or ()
+            entry["role"] == "user" and text in f"\n{entry['content']}\n" and _is_after(entry["ts"], since) for entry in entries
         )
 
     async def _unarchive(self, thread: Any) -> None:
@@ -375,7 +485,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 log.info("no Discord message to react to for this turn (logged once)")
             return
         try:
-            await message.add_reaction(emoji)
+            async with asyncio.timeout(SEND_TIMEOUT_S):
+                await message.add_reaction(emoji)
         except discord.HTTPException as exc:  # not an emoji Discord knows, or no permission
             log.warning("could not add a reaction (HTTP %s)", exc.status)
         except NETWORK_ERRORS as exc:
@@ -386,6 +497,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         reference = message.reference
         if reference is None or reference.message_id is None:
             return None
+        if getattr(reference, "type", None) == discord.MessageReferenceType.forward:
+            return None  # its text comes with the message itself (``described``)
         referenced = reference.resolved
         if referenced is None:
             try:
@@ -413,11 +526,18 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             return True
         return event.get("input_source") == "terminal" and self.config.mirror_terminal
 
-    def _target(self, event: dict[str, Any], source: Any) -> Any:
-        """Where an event is posted: the channel that asked, else the channel its chat is mapped to."""
+    async def _target(self, event: dict[str, Any], source: Any) -> Any:
+        """Where an event is posted: the channel that asked, else the channel its chat is mapped to.
+
+        A reply that no bot was there for says in ``channel_id`` where it was asked: this bot may have started after that.
+        """
         origin = self._pending.get(str(event.get("request_id")))
         if origin is not None:
             return origin
+        if isinstance(asked_in := event.get("channel_id"), int):
+            if self.roleplays.get(asked_in) is not None and self.find_channel is not None:
+                return await self.find_channel(asked_in) or self.channel
+            return self._channel(asked_in)
         if source == "terminal":  # the terminal mirror stays in the main channel, whatever chat is open there
             return self.channel
         return self._channel(self.config.channel_for(event.get("chat_id")))
@@ -427,6 +547,15 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             return
         kind = event.get("type")
         asked: list[Turn] = []
+        try:
+            await self._handle(event, kind, asked)
+        finally:  # also if it could not be posted: the chat has the answer, and asking again gives another one
+            for turn in asked:
+                if turn.speaker["is_owner"]:
+                    self._dealt_with(turn.channel, turn.ids)
+
+    async def _handle(self, event: dict[str, Any], kind: Any, asked: list[Turn]) -> None:
+        """``on_event``. The turns that this event ends are added to ``asked``."""
         if kind in ("reply", "error"):
             request_id = str(event.get("request_id"))
             if event.get("request_id") is not None:
@@ -436,11 +565,11 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 while len(self._answered) > REMEMBERED_REQUESTS:
                     self._answered.popitem(last=False)
             self._stop_typing(request_id)  # before posting: Discord shows a late one for 10 s
-            asked = self._forget(map(str, event.get("merged") or ()))  # earlier messages that are answered by this one
+            asked += self._forget(map(str, event.get("merged") or ()))  # earlier messages that are answered by this one
             if (turn := self._turns.pop(request_id, None)) is not None:
                 asked.append(turn)
         if kind in ("reply", "proactive"):
-            target = self._target(event, event.get("input_source"))
+            target = await self._target(event, event.get("input_source"))
             self._pending.pop(str(event.get("request_id")), None)
             # Before posting: Discord takes a moment for that.
             if event.get("speak") and self.voice.is_connected() and not self.voice.muted:
@@ -452,7 +581,9 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 task.add_done_callback(self._speech_tasks.discard)
             reply = str(event.get("reply") or "")
             if reply and self._shows(event):
-                await send(target, reply)
+                # Discord fetches a link for its preview, without a click. One that a web page or a file made her write could
+                # carry something private out that way.
+                await send(target, reply, no_previews=True)
                 await self._react(event)
             await self.report_voice(only_changes=True)
         elif kind == "user_message":
@@ -463,7 +594,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 return
             prefix = terminal_prefix(self.config.owner_name) if source == "terminal" else f"[{source}] "
             posted: list[Any] = []
-            await send(self._target(event, source), f"{prefix}{event.get('text') or ''}", posted)
+            await send(await self._target(event, source), f"{prefix}{event.get('text') or ''}", posted)
             if posted and event.get("request_id"):
                 self._track(str(event["request_id"]), posted[0])
         elif kind == "error" and event.get("request_id") in self._pending:
@@ -490,13 +621,13 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         posted: list[Any] = []
         if self.config.log_voice_transcripts:
             await send(channel, voice_prefix(name) + text, posted)
-        image = None
+        image, own = None, text
         if self._asks_for_screen(user_id, text):
             image = await take_screenshot()
             if image is None:
                 text = f"{text}\n{SCREENSHOT_FAILED_NOTE}"
         if not await self._send_turn(text, channel, speaker, message=posted[0] if posted else None, chat_id=chat_id,
-                                     image=image, source="discord-voice"):
+                                     image=image, own=own, source="discord-voice"):
             await send(channel, SERVICE_DOWN)
 
     async def _speak_reply(self, reply_id: str, number: int, *, spoken_turn: bool = False) -> None:

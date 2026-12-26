@@ -19,6 +19,7 @@ log = logging.getLogger("discord_bot.voice_notes")
 EXTENSIONS = (".ogg", ".opus", ".mp3", ".wav", ".m4a")
 PREFIX = "[voice note] "
 NOT_HEARD = "couldn't hear that voice note"
+UNHEARD_NOTE = "(you could not make out what is said in it)"  # to the model, for one among several messages
 UNLOAD_AFTER_S = 120.0
 CHECK_INTERVAL_S = 10.0
 
@@ -73,6 +74,16 @@ class VoiceNotes:
             await self.bot.bridge.on_message(message, said=PREFIX + heard if heard else "", attachments=others)
         return True
 
+    async def read(self, message: Any) -> tuple[str, list[Any]]:
+        """For one of several messages that the bot missed: what is said in its voice notes, and its other files."""
+        audio = [a for a in message.attachments if self.is_voice_note(a)] if self.get_config().voice_notes.enabled else []
+        if not audio:
+            return "", message.attachments
+        async with self._lock:
+            texts = [await self._transcribe(attachment) for attachment in audio]
+        heard = " ".join(filter(None, texts))
+        return PREFIX + (heard or UNHEARD_NOTE), [a for a in message.attachments if a not in audio]
+
     async def _transcribe(self, attachment: Any) -> str:
         """What is said in the attachment, or "" if that did not work out. The text itself is never logged."""
         log.info("transcribing a voice note: %s", attachment.filename)
@@ -126,4 +137,5 @@ class VoiceNotes:
 def setup(bot: Any, get_config: Callable[[], AppConfig]) -> None:
     notes = VoiceNotes(bot, get_config)
     bot.add_listener(notes.on_message, "on_message")
+    bot.add_reader(notes.read)
     bot.add_loop(notes.run)

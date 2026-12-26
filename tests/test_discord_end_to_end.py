@@ -60,8 +60,8 @@ class Model:
 class Room(FakeChannel):
     """A channel that remembers what was said in it, in order."""
 
-    async def send(self, text: str, *, nonce: str | None = None) -> Any:
-        posted = await super().send(text, nonce=nonce)
+    async def send(self, text: str, *, nonce: str | None = None, **options: Any) -> Any:
+        posted = await super().send(text, nonce=nonce, **options)
         self.past.append(_message(text, channel=self, author_id=BOT_ID, bot=True))
         return posted
 

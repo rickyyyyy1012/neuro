@@ -12,6 +12,8 @@ It registers its commands and loops, and may use only this of the bot:
                                     the service is down (``ServiceUnavailable``).
                                     ``respond(text, file=discord.File(...))`` sends a file with it.
 - ``bot.add_listener(fn, "on_message")``  ``await fn(message)`` sees every message before the bridge; True = dealt with
+- ``bot.add_reader(fn)``            ``await fn(message)`` gives ``(what is said in its files, the files that are left)``, for one
+                                    of several messages that the bot missed; ``("", message.attachments)`` for nothing
 - ``bot.bridge.listens_to(message)``  whether a message is a person's, in a mapped channel or roleplay thread
 - ``bot.bridge.on_message(message, said=..., attachments=[...])``  the usual chat turn, with more text or other attachments
 - ``interaction.extras[UNRECORDED_KEY] = True``  keeps a command out of the chat history (``discord_bot/command_log.py``)

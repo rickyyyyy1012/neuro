@@ -130,8 +130,12 @@ class ServiceClient:
         speaker: dict[str, Any] | None = None,
         source: str = "discord",
         channel_id: int | None = None,
+        typed: str | None = None,
     ) -> str | None:
-        """Send one chat turn; returns its request id, or None if the service is not connected."""
+        """Send one chat turn; returns its request id, or None if the service is not connected.
+
+        ``typed`` is the part of ``text`` in the user's own words, without files and forwarded messages; None: all of it.
+        """
         request_id = request_id or uuid.uuid4().hex
         payload: dict[str, Any] = {
             "type": "chat",
@@ -149,6 +153,8 @@ class ServiceClient:
             payload["speaker"] = speaker
         if channel_id is not None:
             payload["channel_id"] = channel_id
+        if typed is not None:
+            payload["typed"] = typed
         return request_id if await self._send(payload) else None
 
     async def send_voice_state(self, in_voice: bool, muted: bool, channel_id: int | None) -> bool:

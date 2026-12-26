@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from itertools import count
 import logging
 from pathlib import Path
@@ -146,7 +147,7 @@ def _message(*attachments: FakeAttachment, text: str = "", channel: FakeChannel 
     return SimpleNamespace(
         author=SimpleNamespace(id=author_id, bot=is_bot, display_name="Ric"), webhook_id=None, reference=None,
         channel=channel or FakeChannel(), clean_content=text, attachments=list(attachments), is_system=lambda: system,
-        id=next(MESSAGE_IDS), stickers=[], poll=None, message_snapshots=[],
+        id=next(MESSAGE_IDS), created_at=datetime.now(timezone.utc), stickers=[], poll=None, message_snapshots=[],
     )
 
 
@@ -336,3 +337,13 @@ def test_a_stopped_transcription_ends_between_two_segments() -> None:
     answers = iter([False, True])
     text = Whisper("base.en").transcribe_file(b"one two three", model=FakeModel(), stopped=lambda: next(answers))
     assert text == "one"
+
+
+async def test_what_is_said_in_one_of_several_missed_messages(tmp_path: Path, model: FakeModel) -> None:
+    bot = _bot(tmp_path)
+    picture = FakeAttachment("a.png", mime="image/png")
+    assert await bot._read_files(_message(FakeAttachment(), picture)) == ("[voice note] hello there", [picture])  # noqa: SLF001
+    assert await bot._read_files(_message(picture)) == ("", [picture])  # noqa: SLF001
+    model.broken = True
+    said, left = await bot._read_files(_message(FakeAttachment()))  # noqa: SLF001
+    assert "could not make out" in said and left == [] and bot.bridge.channel.sent == []

@@ -298,9 +298,12 @@ async def test_the_owner_is_already_in_voice_when_the_bot_starts(world: World, m
     async def nothing(*_args: Any) -> None:
         return None
 
+    async def for_ever(*_args: Any) -> None:
+        await asyncio.Event().wait()
+
     monkeypatch.setattr(NeuroBot, "fetch_channel", fetch_channel)
     monkeypatch.setattr(world.service, "connect", nothing, raising=False)
-    monkeypatch.setattr(world.service, "run", nothing, raising=False)
+    monkeypatch.setattr(world.service, "run", for_ever, raising=False)
     world.place(world.guild.a)
     await world.bot.on_ready()
     await asyncio.sleep(0.01)

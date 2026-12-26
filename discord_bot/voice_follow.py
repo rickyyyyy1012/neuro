@@ -76,8 +76,24 @@ class VoiceFollow:
         """Join the owner if the bot is not with them. Never leaves a call the owner is not in: friends may use it."""
         await self._sync()
 
+    async def forget_ended_call(self) -> None:
+        """The bot was thrown out, or its channel is gone: nothing of the call may stay in memory."""
+        async with self.lock:
+            self._forget_ended_call()
+
+    def _forget_ended_call(self) -> bool:
+        if not self.voice.forget_ended():
+            return False
+        self._lost = None
+        if self.find_owner() is None:  # else it may come back by itself, and must then be as quiet as before
+            self.voice.muted = False
+        log.info("the call has ended")
+        return True
+
     async def _sync(self, left: Any | None = None) -> None:
         async with self.lock:
+            if self._forget_ended_call():  # also for one that ended without an event
+                await self._report()
             channel = self.find_owner()
             if channel is None:
                 self.suppressed_owner_channel_id = None

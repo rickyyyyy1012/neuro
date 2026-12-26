@@ -233,6 +233,7 @@ class VoiceReceiver:
     The Whisper model is in memory only while the bot is in a call and listening.
     What someone says while the bot is speaking, or ``ECHO_TAIL_S`` after, interrupts her once there are ``BARGE_IN_S`` of loud
     speech, and is then heard from its first word. Less than that is dropped, and so is everything with ``barge_in`` off.
+    A sentence that began before she spoke is always heard.
     """
 
     def __init__(
@@ -252,6 +253,7 @@ class VoiceReceiver:
         self._people: dict[int, tuple[str, Segmenter]] = {}
         self._last_frame: dict[int, float] = {}
         self._over_bot: dict[int, float] = {}  # who began to talk while the bot spoke -> seconds of loud speech so far
+        self._began_over_bot: set[int] = set()  # whose sentence began while she spoke; one that began before is never dropped
         self._deaf_until = 0.0
         self._sentences: asyncio.Queue[tuple[int, str, bytes, float]] = asyncio.Queue(MAX_WAITING)
         self._tasks: list[asyncio.Task[None]] = []
@@ -313,6 +315,7 @@ class VoiceReceiver:
         self._people.clear()
         self._last_frame.clear()
         self._over_bot.clear()
+        self._began_over_bot.clear()
         self._turn = None
         self._sentences = asyncio.Queue(MAX_WAITING)
         if client is not None and client.is_listening():
@@ -342,7 +345,10 @@ class VoiceReceiver:
         sentence = segmenter.feed(pcm, gap_s)
         if was_active and (sentence is not None or not segmenter.active or gap_s >= SILENCE_S):
             self._ended(user_id, sentence)
+            was_active = False
         if speaking and segmenter.active:
+            if not was_active:
+                self._began_over_bot.add(user_id)
             self._over_bot.setdefault(user_id, 0.0)
         if user_id in self._over_bot and audioop.rms(pcm, 2) > BARGE_RMS:
             self._over_bot[user_id] += len(pcm) / BYTES_PER_S
@@ -365,7 +371,9 @@ class VoiceReceiver:
     def _ended(self, user_id: int, sentence: bytes | None) -> None:
         """Someone stopped talking. ``sentence`` is None if it was only a click."""
         loud_s = self._over_bot.pop(user_id, BARGE_IN_S)
-        if sentence is None or loud_s < BARGE_IN_S:
+        may_be_echo = user_id in self._began_over_bot
+        self._began_over_bot.discard(user_id)
+        if sentence is None or (may_be_echo and loud_s < BARGE_IN_S):
             return
         try:
             self._sentences.put_nowait((user_id, self._people[user_id][0], sentence, time.monotonic()))
