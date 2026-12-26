@@ -12,7 +12,7 @@ import pytest
 
 from core import companion_service, personality
 from core.backups import MEMORY_FILES
-from core.brain import HISTORY_TURNS, CompanionBrain, in_another_voice
+from core.brain import HISTORY_TURNS, WRITTEN_SOURCES, CompanionBrain, in_another_voice
 from core.config import AppConfig, PathsSection, save_config
 from core.features import persona_notes
 from core.features.guest_summary import SUMMARY_PROMPT
@@ -23,8 +23,8 @@ from core.personality import DEFAULT, FILE_NAME, OWN_FILE, PERSONALITIES, Person
 
 NOW = datetime(2026, 12, 23, 18, 0, tzinfo=timezone.utc)
 OWNER_ID, GUEST_ID, CHANNEL_ID = 7, 8, 42
-SUNNY = companion_prompt("sunny").rstrip()
-USUAL = COMPANION_SYSTEM_PROMPT.rstrip()
+SUNNY, USUAL = (companion_prompt(name, written=True).rstrip() for name in ("sunny", DEFAULT))  # a typed message
+SUNNY_SPOKEN = companion_prompt("sunny").rstrip()
 CHANGED = "[Change of voice]"
 RAW = {"reply": "hi", "mood_delta": {"energy": 0.1, "mischief": 0.1}, "new_memory": None, "react": None}
 
@@ -251,16 +251,17 @@ async def test_where_it_applies(tmp_path: Path) -> None:
     talk.switch("sunny")
     owner = {"id": str(OWNER_ID), "name": "Ric", "is_owner": True}
     for source in ("discord", "discord-voice", "discord-reaction", "watch", "terminal"):
-        assert (await talk.say(input_source=source, speaker=owner)).startswith(SUNNY)
+        assert (await talk.say(input_source=source, speaker=owner)).startswith(
+            SUNNY if source in WRITTEN_SOURCES else SUNNY_SPOKEN)
     await talk.brain.proactive_turn("Say something.")
-    assert talk.model.systems[-1].startswith(SUNNY)
+    assert talk.model.systems[-1].startswith(SUNNY_SPOKEN)
 
     guest = {"id": str(GUEST_ID), "name": "Alice", "is_owner": False}
     system = await talk.say(input_source="discord", speaker=guest)
     assert system.startswith(USUAL) and CHANGED not in system
     scene = talk.history.create_roleplay_chat("Noir", "A noir detective.")
     system = await talk.say(chat_id=scene, speaker=owner)
-    assert system.startswith(USUAL) and "ROLEPLAY MODE" in system and CHANGED not in system
+    assert system.startswith(COMPANION_SYSTEM_PROMPT.rstrip()) and "ROLEPLAY MODE" in system and CHANGED not in system
     assert "personality" not in talk.history.load_entries(scene)[-1]
 
 

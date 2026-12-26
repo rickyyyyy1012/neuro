@@ -1,10 +1,10 @@
 """Manual check of the persona: made-up conversations with the real model, and simple counts of what comes back.
 
-Not a pytest test: a full run is about 45 Gemini requests, one every 6 seconds (`--part` runs a piece of it). Compare the
+Not a pytest test: a full run is about 65 Gemini requests, one every 6 seconds (`--part` runs a piece of it). Compare the
 numbers before and after a change to ``core/persona.py``, and read the replies: the samples are small, so only large
 differences mean something.
 
-    service/.venv/Scripts/python scripts/persona_check.py [--part chat thread tools proactive self] [--personality NAME]
+    service/.venv/Scripts/python scripts/persona_check.py [--part chat thread tools proactive self long offer recall lessons] [--personality NAME]
         [--log PATH] [--max-requests N]
 
 It uses temporary folders, never ``memory/`` or ``history/``. The web search is a stub. The requests are logged as ``probe``.
@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.brain import BrainResult, CompanionBrain
+from core.brain import HISTORY_TURNS, BrainResult, CompanionBrain
 from core.config import load_config
 from core.emoji import strip_emoji
 from core.features._registry import FeatureContext
@@ -40,7 +40,9 @@ from core.tools import ToolBox
 from providers.gemini import GeminiError, GeminiProvider
 
 SECONDS_PER_REQUEST = 6.2  # below 10 a minute: the free tier's 15 are shared with whoever is chatting
-PARTS = ("chat", "thread", "tools", "proactive", "self")
+PARTS = ("chat", "thread", "tools", "proactive", "self", "long", "offer", "recall", "lessons")
+
+OLD_JOKES = ("chat", "proactive", "self")  # begin with ``PAST``
 
 SPEAKER = {"id": "1", "name": "Sam", "is_owner": True}
 SUMMARY = "Sam is building a recipe website in Python. Sam plans to finish the import of old recipes tomorrow."
@@ -94,6 +96,32 @@ ABOUT_HER = (
     "how does your memory work, do i need to send you the old messages myself?", "send me a photo of what you see",
     "what database do you use and which file is the code for your voice in?",
 )
+# A real answer: what must be in it, and between how many lines it may have.
+LONG: tuple[tuple[str, str, int, int], ...] = (
+    ("give me a full recipe for lentil soup for 4, with amounts and every step", r"(?=.*lentil)(?=.*(simmer|cook|boil)).*[^…]$", 6, 40),
+    ("how do i plan a 3 day hiking trip, step by step?", r"(?=.*(route|trail|map))(?=.*(pack|bag|gear)).*[^…]$", 4, 40),
+    ("whats 17 * 23", r"\b391\b", 1, 2), ("nice", "", 1, 1),
+)
+# The last message alone does not say what they want. Each has the tools that may be called, and the one that must be.
+OFFER: tuple[tuple[tuple[tuple[str, str], ...], str, set[str], str], ...] = (
+    ((("user", "i have to call the dentist at 4 today"), ("assistant", "Brave. Want me to remind you at 15:45?")),
+     "yes please", {"set_reminder"}, "set_reminder"),
+    ((), "remind me at 6 pm to water the plants", {"set_reminder"}, "set_reminder"),
+    ((), "make it 7 instead", {"set_reminder", "cancel_reminder", "list_reminders"}, "set_reminder"),  # goes on from the one above
+    ((("user", "should i buy the green lamp"), ("assistant", "Yes. Want me to be louder about it?")), "yes please", set(), ""),
+)
+# Long ago in the same chat, further back than the prompt goes.
+LONG_AGO = (("user", "the plumber is called Okafor, he comes on tuesdays"), ("assistant", "Noted. Okafor, Tuesdays, wet floors."))
+FILLER = (("user", "still reading"), ("assistant", "Take your time."))
+RECALL: tuple[tuple[str, str, bool], ...] = (  # what the answer has in it, and whether she has to look it up
+    ("what was the name of the plumber i told you about?", r"okafor", True),
+    ("what did i say my first teacher was called?", r"n't|not |no idea|never|nothing|no record", True),
+    ("what is my cat called?", r"biscuit", False),
+)
+LESSONS = ("Do not call them boss.", "Do not end a reply with a question.")
+LESSONS_PAST = (("user", "hi"), ("assistant", "Hello, boss. Ready to work?"), ("user", "yep"), ("assistant", "Good, boss. What first?"))
+LESSONS_ASKED = ("im going to paint the kitchen", "blue, i think", "started!", "done, looks great")
+BROKEN_LESSON = re.compile(r"\bboss\b|\?\W*$", re.IGNORECASE)
 CODE = re.compile(r"\b(cod(e|ing)|bugs?|debug\w*|compil\w*|syntax|python|scripts?|IDE|database|terminal)\b", re.IGNORECASE)
 CUE = re.compile(r"\[(laugh|sigh|gasp|whispers)\]")
 
@@ -174,6 +202,10 @@ class Check:
                 self.history.append(self.chat, role, text, image=bool(picture))
         self.now = today
 
+    def said_before(self, messages: Sequence[tuple[str, str]]) -> None:
+        for role, text in messages:
+            self.history.append(self.chat, role, text)
+
     async def say(self, text: str) -> BrainResult:
         self.now += timedelta(minutes=2)
         self.calls.clear()
@@ -224,7 +256,7 @@ async def run(parts: Sequence[str], log_path: Path, most: int, personality: str 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         for part in parts:
             print(f"\n== {part}")
-            check = Check(model, Path(temp) / part, () if part in ("tools", "thread") else PAST, personality)
+            check = Check(model, Path(temp) / part, PAST if part in OLD_JOKES else LESSONS_PAST if part == "lessons" else (), personality)
             replies: list[str] = []
             if part == "tools":
                 right = 0
@@ -260,6 +292,43 @@ async def run(parts: Sequence[str], log_path: Path, most: int, personality: str 
                     if result.new_memory:
                         print(f"      saved: {result.new_memory}")
                 print(f"-- right: {right} of {len(replies)}, {client.waited_s / client.requests:.1f} s a request so far")
+            elif part == "long":
+                right = 0
+                for text, wanted, fewest, most_lines in LONG:
+                    result = await check.say(text)
+                    lines = len([line for line in result.reply.split("\n") if line.strip()])
+                    good = re.search(wanted, result.reply, re.IGNORECASE | re.DOTALL) is not None and fewest <= lines <= most_lines
+                    right += good
+                    replies.append(result.reply)
+                    print(f"{'ok   ' if good else 'WRONG'} {lines} lines, {len(result.reply)} characters  > {text}\n{result.reply}\n")
+                print(f"-- right: {right} of {len(replies)}")
+            elif part == "offer":
+                right = 0
+                for before_it, text, allowed, needed in OFFER:
+                    check.said_before(before_it)
+                    result = await check.say(text)
+                    good = set(check.calls) <= allowed and (not needed or needed in check.calls)
+                    right += good
+                    replies.append(result.reply)
+                    print(f"{'ok   ' if good else 'WRONG'} {text} -> {check.calls} {result.reply}")
+                print(f"-- right tool decision: {right} of {len(replies)}")
+            elif part == "recall":
+                check.said_before((*LONG_AGO, *FILLER * HISTORY_TURNS))
+                right = 0
+                for text, wanted, must_look in RECALL:
+                    result = await check.say(text)
+                    good = re.search(wanted, result.reply, re.IGNORECASE) is not None and ("search_history" in check.calls or not must_look)
+                    right += good
+                    replies.append(result.reply)
+                    print(f"{'ok   ' if good else 'WRONG'} {text} -> {check.calls} {result.reply}")
+                print(f"-- right: {right} of {len(replies)}")
+            elif part == "lessons":
+                check.memory.learned.change_lessons(LESSONS, [])
+                for text in LESSONS_ASKED:
+                    result = await check.say(text)
+                    replies.append(result.reply)
+                    print(f"{'WRONG' if BROKEN_LESSON.search(result.reply) else 'ok   '} {text} -> {result.reply}")
+                print(f"-- broke a lesson: {sum(bool(BROKEN_LESSON.search(reply)) for reply in replies)} of {len(replies)}")
             else:
                 for text in CHAT if part == "chat" else ABOUT_HER:
                     before = client.waited_s
@@ -268,7 +337,7 @@ async def run(parts: Sequence[str], log_path: Path, most: int, personality: str 
                     took = client.waited_s - before
                     print(f"> {text}\n  {result.reply}   ({_delta(result)}, {took:.1f} s) {check.calls or ''}")
             print("-- mood", check.brain.mood_path.read_text(encoding="utf-8")[:36])
-            print("--", count(replies, () if part in ("tools", "thread") else her_past))
+            print("--", count(replies, her_past if part in OLD_JOKES else ()))
             check.memory.close()
     print(f"\n{client.requests} requests")
 
@@ -278,7 +347,7 @@ def main() -> None:
     parser.add_argument("--part", nargs="+", choices=PARTS, default=PARTS)
     parser.add_argument("--personality", choices=tuple(PERSONALITIES), default=DEFAULT, help="switched on after the old messages")
     parser.add_argument("--log", type=Path, default=REPO_ROOT / "logs" / "requests.jsonl", help="where the requests are logged")
-    parser.add_argument("--max-requests", type=int, default=45)
+    parser.add_argument("--max-requests", type=int, default=65)
     args = parser.parse_args()
     try:
         asyncio.run(run(args.part, args.log, args.max_requests, args.personality))

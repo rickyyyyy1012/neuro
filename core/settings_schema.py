@@ -177,7 +177,8 @@ DETAILS: dict[str, Details] = {
     "companion.enabled": Details(
         label="Companion", read_only=True, restart=LIVE, help="Left from an older version. Nothing uses it any more."),
     "companion.max_reply_chars": Details(
-        label="Longest reply", min=20, max=4000, restart=LIVE, help="In characters. A longer reply is cut off."),
+        label="Longest reply", min=20, max=4000, restart=LIVE,
+        help="In characters. A longer reply is cut off. 1800 leaves room for a recipe or a list of steps. What she says aloud stays under 800."),
     "companion.max_output_tokens": Details(
         label="Reply budget", min=100, max=65_536, restart=LIVE,
         help="In tokens, thinking included. A reply that does not fit is asked for once more with twice as many, and then fails."),
