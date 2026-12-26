@@ -47,11 +47,11 @@ export default function StatusPage() {
       </header>
       {!answers && (
         <div className={starting ? "notice" : "notice bad"} role="status">
-          <p>
+          <div>
             <strong>{starting ? "Neuro's service is starting." : api ? "Neuro's service does not answer." : "Neuro's service is not running."}</strong>
             {info?.problem && ` ${info.problem}`}
-          </p>
-          {old && <p>The values below are old, from {clock(updated)}.</p>}
+            {old && <p>The values below are old, from {clock(updated)}.</p>}
+          </div>
         </div>
       )}
       {answers && info?.problem && <div className="notice bad" role="status"><p>{info.problem}</p></div>}

@@ -215,9 +215,9 @@ export default function ChatPage({ active }: { active: boolean }) {
       <section className="conversation" aria-label={title || "Chat"}>
         <header><h2 className="measure" title={title}>{title}</h2></header>
         {loadProblem && (
-          <p className="problem" role="alert">
+          <p className="notice bad" role="alert">
             <span>The messages could not be loaded. {loadProblem}</span>
-            <button className="btn" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+            <button className="btn small" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
           </p>
         )}
         <Transcript
@@ -277,16 +277,16 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
     <aside className="chats">
       <header>
         <h1>Chats</h1>
-        <button className="btn" onClick={() => onOpen(null)} title="New chat (Ctrl+N)">New chat</button>
+        <button className="btn small" onClick={() => onOpen(null)} title="New chat (Ctrl+N)">New chat</button>
       </header>
       <input
         type="search" className="input" placeholder="Search" aria-label="Search chats by title" value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
       {problem && (
-        <p className="problem" role="alert">
+        <p className="notice bad" role="alert">
           <span>The chats could not be loaded. {problem}</span>
-          <button className="btn" onClick={onRetry}>Try again</button>
+          <button className="btn small" onClick={onRetry}>Try again</button>
         </p>
       )}
       {note && <p className="empty">{note}</p>}
@@ -355,7 +355,7 @@ function DeleteDialog({ chat, isActive, onDelete, onClose }: DeleteDialogProps) 
         <p>Its messages are deleted for good. What Neuro remembers from it stays, and so do the copies in your backups.</p>
         {isActive && <p>This is Neuro's main chat. The next message for it starts a new one with the same name.</p>}
       </div>
-      {problem && <p className="problem" role="alert">{problem}</p>}
+      {problem && <p className="notice bad" role="alert">{problem}</p>}
       <footer>
         <button className="btn" autoFocus onClick={() => dialog.current?.close()}>Cancel</button>
         <button className="btn danger" aria-disabled={busy} onClick={() => void confirm()}>Delete</button>

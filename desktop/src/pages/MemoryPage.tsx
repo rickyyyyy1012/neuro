@@ -212,9 +212,9 @@ export default function MemoryPage() {
         </p>
       )}
       {list && (!api || failed) && (
-        <p className="notice" role="status">
-          {api ? failed : "Neuro's service is not running."} This list may be old.
-          {api && <button className="btn" onClick={() => void load(api)}>Try again</button>}
+        <p className="notice bad" role="status">
+          <span>{api ? failed : "Neuro's service is not running."} This list may be old.</span>
+          {api && <button className="btn small" onClick={() => void load(api)}>Try again</button>}
         </p>
       )}
 
