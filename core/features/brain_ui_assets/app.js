@@ -3,7 +3,7 @@
 import { Cloud } from "./cloud.js";
 import {
   bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, plural, related,
-  statLine, timeRange, topLayer,
+  statLine, timeRange, topLayer, undoFor,
 } from "./logic.mjs";
 
 const POLL_MS = 5000;
@@ -461,13 +461,13 @@ async function act(action, id) {
     }
     if (answer.ok) {
       if (action === "forget" && state.selected === id) closeDrawer();
-      toast(DONE[action], action === "forget" ? id : null);
+      toast(DONE[action], undoFor(action, id, true));
     } else {
       const { error } = await answer.json().catch(() => ({}));
-      toast(NOT_DONE[error] || "Not done. Try again in a moment.");
+      toast(NOT_DONE[error] || "Not done. Try again in a moment.", undoFor(action, id, false, NOT_DONE[error]));
     }
   } catch {
-    toast("No answer from Neuro. It may not have been done."); // the page shows what is true after the next poll
+    toast("No answer from Neuro. It may not have been done.", undoFor(action, id, false)); // the page shows what is true after the next poll
   } finally {
     state.acting = false;
     state.actions += 1;

@@ -159,6 +159,13 @@ export function lobeView(points) { // where to look, and from how far, to see al
   return { x: middle[0], y: middle[1], z: middle[2], distance: clamp(0.7 + 1.5 * radius, 0.85, 1.7) };
 }
 
+// The memory that the message after an action offers to bring back, or null. An Undo that failed can be tried again,
+// unless the service said why it will not work.
+export function undoFor(action, id, done, reason) {
+  if (action === "forget") return done ? id : null;
+  return action === "restore" && !done && !reason ? id : null;
+}
+
 // What the next Esc undoes: one layer, the topmost first. A close-up from the search is one with its drawer.
 export function topLayer({ confirming, zoomed, drawer, focus, group, query, timeline }) {
   if (confirming) return "confirming";

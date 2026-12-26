@@ -8,6 +8,15 @@ const node = (id, more = {}) => ({
   id, content: "Likes strong tea", topics: ["Drinks"], importance: 1.5, retrieve_count: 0, last_retrieved: null, ...more,
 });
 
+test("a failed Undo can be tried again", () => {
+  assert.equal(logic.undoFor("forget", "mem:1", true), "mem:1");
+  assert.equal(logic.undoFor("forget", "mem:1", false), null);
+  assert.equal(logic.undoFor("restore", "mem:1", true), null);
+  assert.equal(logic.undoFor("restore", "mem:1", false), "mem:1");
+  assert.equal(logic.undoFor("restore", "mem:1", false, "This memory has already changed."), null);
+  assert.equal(logic.undoFor("pin", "mem:1", false), null);
+});
+
 test("the first answer is not news", () => {
   assert.deepEqual(logic.diffNodes(null, [node("mem:1")]), { retrieved: [], added: [] });
 });
