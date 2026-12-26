@@ -427,8 +427,8 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
           )}
           {empty && (loading ? (offline ? <p className="empty">{offline}</p> : <Loading rows={5} />) : (
             <div className="empty">
-              <h2>{isNew ? "A new chat" : "Nothing here yet"}</h2>
-              <p>{isNew ? "Say something, and it begins." : "Nothing was said in this chat so far."}</p>
+              <h2>{isNew ? "Say something" : "Nothing here yet"}</h2>
+              <p>{isNew ? "The chat begins with your first message." : "Nothing was said in this chat so far."}</p>
             </div>
           ))}
           <Entries entries={shown} {...{ unanswered, connected, onRetry, onDiscard, onOpen }} />
