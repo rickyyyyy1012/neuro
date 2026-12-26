@@ -320,7 +320,7 @@ function clearSearch() {
 function drawMemories(found) {
   const age = (node) => Date.parse(node.created || "") || 0;
   const nodes = inGroup().filter((node) => !found || found.has(node.id)).sort((a, b) => age(b) - age(a));
-  const signature = [new Date().toDateString(), nodes, [...state.colors], state.people.size];
+  const signature = [new Date().toDateString(), nodes, [...state.colors], state.people.size, [...state.fresh]];
   draw("memory-list", signature, () => nodes.map((node) => {
     const facts = element("span", undefined, "facts");
     if (state.people.size > 1) facts.append(element("span", personName(node.speaker_id)));
@@ -328,7 +328,9 @@ function drawMemories(found) {
       groupTag(node.group), importanceBar(node.importance), element("span", `recalled ${node.retrieve_count}×`),
       element("span", node.last_retrieved ? `last used ${formatWhen(node.last_retrieved)}` : "never used"),
     );
-    return row(node, 200, facts);
+    const item = row(node, 200, facts);
+    if (state.fresh.has(node.id)) item.querySelector(".text").append(" ", element("span", "new", "fresh")); // since the last visit
+    return item;
   }));
   markRows();
   $("memory-none").hidden = nodes.length > 0;

@@ -31,6 +31,8 @@ nav, #groups, #vitals, #detail-fields, .facts, .timed time, .timed .kind, .butto
 .dot { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--dot, var(--quiet)); }
 .tag { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 
+.fresh { margin-left: 6px; padding: 0 7px; font-size: 13px; font-weight: 600; color: var(--text); background: var(--pressed); border-radius: 4px; }
+
 /* ---- the map ---- */
 #cloud { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #cloud:focus-visible { outline-offset: -4px; }
