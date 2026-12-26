@@ -56,7 +56,8 @@ ul { padding: 0; list-style: none; }
 
 /* ---------------------------------------------------------------- controls */
 
-.btn { padding: 6px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); font-family: var(--title); cursor: pointer; }
+.btn { padding: 6px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); font-family: var(--title); cursor: pointer; transition: background-color var(--fast), border-color var(--fast), color var(--fast), opacity var(--fast), scale var(--fast) var(--out); }
+.btn:active:not(:disabled, [aria-disabled="true"]) { scale: 0.97; }
 .btn:hover:not(:disabled) { background: var(--pressed); border-color: var(--edge); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #0c0c0d; font-weight: 600; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-light); border-color: var(--accent-light); }
@@ -64,7 +65,7 @@ ul { padding: 0; list-style: none; }
 .btn.plain:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--text); }
 .btn.small { flex: none; padding: 3px 12px; font-size: 13px; }
 .btn:disabled { cursor: default; opacity: 0.45; }
-.input { width: 100%; padding: 6px 10px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius); }
+.input { width: 100%; padding: 6px 10px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius); transition: border-color var(--fast); }
 .input:hover:not(:disabled) { border-color: var(--quiet); }
 .input::placeholder { color: var(--quiet); }
 .input:disabled { color: var(--quiet); }
@@ -72,7 +73,7 @@ select.input option { background: var(--float); }
 
 /* Two or three buttons of which one is on. */
 .choice { display: flex; padding: 2px; border: 1px solid var(--edge); border-radius: 8px; }
-.choice button { padding: 3px 12px; background: none; border: 0; border-radius: 5px; color: var(--soft); font-family: var(--title); white-space: nowrap; cursor: pointer; }
+.choice button { padding: 3px 12px; background: none; border: 0; border-radius: 5px; color: var(--soft); font-family: var(--title); white-space: nowrap; cursor: pointer; transition: background-color var(--fast), color var(--fast); }
 .choice button:hover { color: var(--text); }
 .choice button[aria-pressed="true"] { background: var(--pressed); color: var(--text); font-weight: 600; }
 
