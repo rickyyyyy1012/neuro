@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import socket
 import threading
 import time
 from typing import Any, NamedTuple
@@ -22,8 +23,9 @@ from providers.base import LLMProvider, Message
 KEYRING_SERVICE = "neuro-chat"
 KEYRING_USERNAME = "api_key"
 ENV_API_KEY = "GEMINI_API_KEY"
-MAX_NETWORK_RETRIES = 2  # no connection, a lost one, or no answer in time
+MAX_NETWORK_RETRIES = 2  # a lost connection, or no answer in time
 NETWORK_PAUSE_S = 2.0  # before the second of them
+MAX_OFFLINE_PAUSE_S = 8.0  # without any connection it goes on, with longer and longer pauses, for as long as an answer may take
 MAX_INVALID_JSON_RETRIES = 1  # same request, same model
 MAX_SERVER_ERROR_RETRIES = 2  # 5xx: first on the other model, then once more on the first one
 SERVER_ERROR_PAUSE_S = 1.0  # before the second of them
@@ -171,6 +173,13 @@ def _is_transient_network_error(exc: BaseException) -> bool:
     # Of the base classes too: httpx's ReadError and RemoteProtocolError (a lost connection) are TransportErrors.
     names = " ".join(cls.__name__ for cls in type(exc).__mro__).lower()
     return any(token in names for token in ("timeout", "connect", "network", "transport"))
+
+
+def _never_connected(exc: BaseException) -> bool:
+    """The request never got out, so it cost no quota: the network is down, or the name was not found."""
+    if isinstance(exc, (ConnectionRefusedError, socket.gaierror)):
+        return True
+    return any(cls.__name__ in ("ConnectError", "ConnectTimeout") for cls in type(exc).__mro__)
 
 
 def _is_server_error(exc: BaseException) -> bool:
@@ -475,7 +484,7 @@ class GeminiProvider(LLMProvider):
         The model is ``[model] default``, or near its daily limit the fallback (``core.quota.model_now``).
         A model that answers 429 is not asked again, but the other one has a limit of its own. A lost connection or a
         5xx (the model is overloaded) goes to the other one at once, and if that fails too, back to the first after a
-        pause. An unparseable response (plain text, broken JSON) is retried once with the same request and model, with
+        pause. Without a connection it is tried until the time is up. An unparseable response (plain text, broken JSON) is retried once with the same request and model, with
         twice the tokens if it was cut off, or on the other model if Gemini's filters stopped it. While the user waits
         (``HEDGED_SOURCES``) the other model is asked as well after ``HEDGE_AFTER_S``. The text is parsed leniently
         (```json fences, prose around the object). The final invalid-JSON error
@@ -601,7 +610,8 @@ class GeminiProvider(LLMProvider):
             give_up_at = min(give_up_at, turn_ends)
         if started >= give_up_at:  # the tools took all the time
             raise GeminiError("Gemini did not answer in time")
-        sent = network_retries = server_retries = invalid_retries = 0
+        sent = network_retries = offline_retries = server_retries = invalid_retries = 0
+        token_limit = gen_config.max_output_tokens
         refused: set[str] = set()  # by a 429
         running: dict[asyncio.Task[Any], _Request] = {}
 
@@ -649,7 +659,6 @@ class GeminiProvider(LLMProvider):
                     if value is not None and not (cut_off and again and isinstance(value, TextAnswer)):
                         log(request, None, response)
                         return value
-                    invalid_retries += 1
                     text = getattr(response, "text", None)
                     snippet = response_snippet(text if isinstance(text, str) else None)
                     problem, tail = unusable, f": {snippet}"
@@ -657,9 +666,9 @@ class GeminiProvider(LLMProvider):
                     if elsewhere:
                         failure = GeminiBlockedError(f"Gemini's filters stopped this ({reason})")
                     elif cut_off:
-                        failure = GeminiError(f"Gemini's answer was cut off at {gen_config.max_output_tokens} tokens: {snippet}")
+                        failure = GeminiError(f"Gemini's answer was cut off at {token_limit * (1 + invalid_retries)} tokens: {snippet}")
                         if again:
-                            more = {"max_output_tokens": gen_config.max_output_tokens * 2}
+                            more = {"max_output_tokens": token_limit * 2}
                             gen_config = gen_config.model_copy(update=more)
                 else:
                     problem, tail = _short_error(exc), ""
@@ -668,6 +677,11 @@ class GeminiProvider(LLMProvider):
                         refused.add(request.model)
                         again = bool({first, other} - refused)
                         failure = GeminiRateLimitError("Gemini API rate limit exceeded (429).")
+                    elif _never_connected(exc):
+                        offline_retries += 1
+                        if offline_retries > 1:
+                            pause = min(MAX_OFFLINE_PAUSE_S, NETWORK_PAUSE_S * 2 ** (offline_retries - 2))
+                        again = time.perf_counter() + pause < give_up_at
                     elif _is_transient_network_error(exc):
                         network_retries += 1
                         again = network_retries <= MAX_NETWORK_RETRIES
@@ -683,6 +697,8 @@ class GeminiProvider(LLMProvider):
                     continue
                 if not again:
                     raise failure from exc
+                if exc is None:  # counted only now: if the other model was still running, nothing was sent again
+                    invalid_retries += 1
                 await asyncio.sleep(pause)
                 usable = [model for model in (first, other) if model not in refused]
                 send(next((model for model in usable if (model != request.model) == elsewhere), usable[0]))
