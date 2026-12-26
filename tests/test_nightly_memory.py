@@ -181,8 +181,8 @@ def test_the_facts_that_always_matter(world: World) -> None:
     memory = world.memory
     names = ("dull", "vital", "vital too", "pinned", "gone", "theirs", "unpinned")
     ids = {name: memory.add_fact(name, "42" if name == "theirs" else OWNER) for name in names}
-    for name, importance, topics in (("vital", 4.5, None), ("vital too", 4.5, "[broken"), ("pinned", 2.0, '["x", "pinned"]'),
-                                     ("gone", 5.0, None), ("theirs", 5.0, None), ("unpinned", 4.4, '["unpinned"]')):
+    for name, importance, topics in (("vital", 3.0, None), ("vital too", 3.0, "[broken"), ("pinned", 2.0, '["x", "pinned"]'),
+                                     ("gone", 5.0, None), ("theirs", 5.0, None), ("unpinned", 2.9, '["unpinned"]')):
         memory.connection.execute("UPDATE memory_entries SET importance = ?, topics = ? WHERE id = ?", (importance, topics, ids[name]))
     memory.connection.commit()
     world.forget(ids["gone"])

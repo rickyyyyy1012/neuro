@@ -74,7 +74,7 @@ Speakers are strangers to each other: never combine two speakers, and never ment
 words. Two facts that can both be true do not belong here, and neither does an old one that also says something that stays true and is not \
 in the new one.
 - A fact that starts with "{IMPRESSION.strip()}" is Neuro's own guess. It never replaces a fact without it, in merges or supersedes.
-- importance: 1 (trivial) to 5 (defines the person). For every NEW fact, and for another only if it should change.
+- importance: 1 (trivial) to 5 (defines the person). What must never be missed, such as health, an allergy or somebody close, gets at least 4. For every NEW fact, and for another only if it should change.
 - topics: 1 to {MAX_TOPICS} short lower-case topics, and a one-word category. For every NEW fact. Reuse the same words.
 - relations: two facts of one speaker that belong together, with a short label such as "because of".
 - notes_to_self: general lessons about how to talk to people. EVERYBODY gets to see their effect, so no names, no \

@@ -33,7 +33,7 @@ from core.brain import HISTORY_TURNS, Caller
 from core.features._registry import FeatureContext
 from core.features.brain_ui import ActionError, apply_action
 from core.features.consolidation import is_pinned
-from core.features.diary import read_entry, strip_cues
+from core.features.diary import day_of, read_entry, strip_cues
 from core.features.reminders import MAIN_CHANNEL, TIMES, Reminder, ReminderError, cancel, hand_over, pending_for, schedule
 from core.features.web_search import SearchError, WebSearch, clean_query
 from core.history import one_line
@@ -650,7 +650,7 @@ class ToolBox:
     # ---------------------------------------------------------- owner only
 
     async def _diary_today(self, _caller: Caller, _turn: _Turn) -> dict[str, Any]:
-        day = self.ctx.clock().date().isoformat()
+        day = day_of(self.ctx.clock()).isoformat()
         entry = read_entry(self._memory_dir / "diary", day)
         if not entry:
             raise ToolError("no_entry", "There is no diary entry for today yet. The Discord command /diary today writes it.")

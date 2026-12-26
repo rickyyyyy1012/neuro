@@ -60,7 +60,7 @@ MIN_SIMILARITY = {"fact": MIN_FACT_SIMILARITY, "turn": MIN_TURN_SIMILARITY, "epi
 FORGOTTEN_SIMILARITY = 0.5
 FORGOTTEN = "manual"  # in superseded_by: the owner forgot it on the brain page, or asked Neuro to
 PINNED = "pinned"  # the topic of a fact that the owner pinned on the brain page
-CORE_IMPORTANCE = 4.5  # from here on a fact is in every prompt, see ``core_facts``
+CORE_IMPORTANCE = 3.0  # from here on a fact is in every prompt, see ``core_facts``. The nightly pass seldom gives more than 4
 MIN_TURN_CHARS = 20  # a shorter message ("hi", "alright cya") matches every other one, and says nothing
 MAX_LINKED = 2  # facts per search that are only there because of a link
 # Facts say "the user", who says "I". Without this, "what am I working on" is no closer to its facts than "lol".
