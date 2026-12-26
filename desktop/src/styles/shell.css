@@ -1,13 +1,48 @@
 .shell { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); height: 100%; }
-.side { display: flex; flex-direction: column; gap: 24px; padding: 24px 12px 16px; border-right: 1px solid var(--line); }
-.side .brand { padding: 0 12px; font: 600 19px/1 var(--title); letter-spacing: 0.01em; }
-.side nav { display: grid; gap: 2px; }
-.side nav button { padding: 8px 12px; background: none; border: 0; border-radius: 6px; color: var(--soft); font-family: var(--title); text-align: left; cursor: pointer; }
-.side nav button:hover { background: var(--raised); color: var(--text); }
-.side nav button[aria-current="page"] { background: var(--pressed); color: var(--text); font-weight: 600; }
-.side nav .dot { display: inline-block; width: 6px; height: 6px; margin-left: 8px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.side { display: flex; flex-direction: column; gap: 20px; padding: 24px 12px 18px; background: var(--raised); border-right: 1px solid var(--line); }
+.side .brand { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; font: 600 18px/1 var(--title); letter-spacing: 0.01em; }
+/* Her mark: a ring that is not quite closed. */
+.side .brand svg { flex: none; color: var(--accent); }
+
+/* One mark for the open page, which slides from the old place to the new one. All rows are as high as `--row`. */
+.side nav { --row: 36px; position: relative; display: grid; gap: 2px; }
+.side nav::before {
+  content: ""; position: absolute; top: 0; right: 0; left: 0; height: var(--row); background: var(--pressed); border-radius: var(--radius);
+  transform: translateY(calc(var(--at) * (var(--row) + 2px))); transition: transform var(--base) var(--out);
+}
+.side nav button {
+  position: relative; display: flex; align-items: center; gap: 12px; height: var(--row); padding: 0 11px; background: none; border: 0;
+  border-radius: var(--radius); color: var(--soft); font-family: var(--title); text-align: left; cursor: pointer;
+  transition: color var(--fast), background-color var(--fast);
+}
+.side nav button:hover { background: var(--hover); color: var(--text); }
+.side nav button[aria-current="page"] { background: none; color: var(--text); font-weight: 600; }
+.side nav .icon { flex: none; color: var(--quiet); transition: color var(--fast); }
+.side nav button:hover .icon, .side nav button[aria-current="page"] .icon { color: inherit; }
+.side nav .dot { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--accent); }
 .side nav .dot.bad { background: var(--bad); }
-.side .link { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 0 12px; font-size: 12.5px; color: var(--quiet); }
-.side .link::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot); }
+
+.side .link { display: flex; align-items: center; gap: 10px; min-height: 24px; margin-top: auto; padding: 0 14px; font-size: 13px; color: var(--quiet); }
+.side .link::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--quiet); transition: background-color 200ms; }
+.side .link[data-state="up"]::before { background: var(--good); }
+.side .link[data-state="down"]::before { background: var(--bad); }
+.side .link[data-state="connecting"]::before { animation: waits 1.6s ease-in-out infinite; }
+@keyframes waits { 50% { opacity: 0.3; } }
+
+/* Only the icons, with the names as tooltips. The width changes at once: the brain page is a window of its own that has to follow. */
+@media (max-width: 900px) {
+  .side { padding-right: 10px; padding-left: 10px; }
+  .side .brand { padding: 0; justify-content: center; }
+  .side nav button { justify-content: center; padding: 0; }
+  .side nav .dot { position: absolute; top: 6px; right: 6px; }
+  .side .link { padding: 0; justify-content: center; }
+  .side :is(.brand, nav button, .link) > .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
 main { min-width: 0; height: 100%; overflow: hidden; }
 main > div { height: 100%; }
+/* Another page came. The brain page is a window that lies over ours, at the place that was measured: there nothing may move. */
+main > div { animation: page-comes var(--base) var(--out); }
+main > .still { animation-name: page-shows; }
+@keyframes page-comes { from { opacity: 0; transform: translateY(6px); } }
+@keyframes page-shows { from { opacity: 0; } }
