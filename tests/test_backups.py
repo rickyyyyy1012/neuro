@@ -204,11 +204,11 @@ def test_failure_while_copying_leaves_nothing(root: Path, monkeypatch: pytest.Mo
     assert list((root / "backups").iterdir()) == []
 
 
-def test_corrupt_copy_is_rejected(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_corrupt_copy_is_rejected(root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(backups, "integrity_check", lambda path: "corrupt")
-    with pytest.raises(BackupError, match="integrity_check failed: corrupt"):
-        run_backup(now=NOW, root=root)
-    assert list((root / "backups").iterdir()) == []
+    path = run_backup(now=NOW, root=root)
+    assert not (path / "vectors.db").exists() and (path / "summary.md").exists()
+    assert "vectors.db is damaged (corrupt)" in capsys.readouterr().err
 
 
 def test_missing_database_is_skipped_with_a_warning(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -305,10 +305,13 @@ def test_failed_backup_is_logged_and_retried_later(
 ) -> None:
     clock = Clock(NOW)
     server = _service(root, clock)
+    def full(src: Path, dst: Path) -> None:
+        raise OSError("disk full")
+
     with monkeypatch.context() as broken:
-        broken.setattr(backups, "integrity_check", lambda path: "corrupt")
+        broken.setattr(backups.shutil, "copy2", full)
         assert server.backup_tick() is None
-        assert "integrity_check failed: corrupt" in capsys.readouterr().err
+        assert "disk full" in capsys.readouterr().err
         clock.now += timedelta(seconds=30)
         assert server.backup_tick() is None and capsys.readouterr().err == ""  # not on every tick
     assert not (root / "logs" / "backups.log").exists()

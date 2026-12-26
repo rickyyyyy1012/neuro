@@ -183,7 +183,6 @@ async def test_messages_sent_meanwhile_become_one_turn() -> None:
 
 @pytest.mark.parametrize("other", [
     {"chat_id": "d"}, {"speaker": {**ALICE, "id": "43"}}, {"source": "discord-voice"},
-    {"reply_to": {"message_id": "1", "content": "x"}},
 ])
 async def test_what_does_not_belong_together_gets_turns_of_its_own_in_order(other: dict[str, Any]) -> None:
     events, _ = await _while_busy([{"text": "a"}, {"text": "b", **other}, {"text": "c"}])
@@ -309,6 +308,7 @@ async def test_an_error_names_all_the_messages_it_is_about() -> None:
         raise RuntimeError
 
     brain = FakeBrain(delay_s=0.1)
+    brain.can_start_over = False  # type: ignore[attr-defined]
     server, base = await _start(brain=brain)
     try:
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
@@ -336,7 +336,7 @@ async def test_a_turn_that_hangs_does_not_silence_her(monkeypatch: pytest.Monkey
         async with aiohttp.ClientSession() as s, s.ws_connect(f"{base}/ws", params={"token": server.token}) as ws:
             await ws.send_json({"type": "chat", "text": "hang", "request_id": "r1"})
             await _until(server._busy.locked)  # noqa: SLF001
-            await ws.send_json({"type": "chat", "text": "still there?", "request_id": "r2"})
+            await ws.send_json({"type": "chat", "text": "still there?", "request_id": "r2", "chat_id": "other"})
             assert await ws.receive_json(timeout=5) == {"type": "error", "error": "timeout", "request_id": "r1"}
             assert (await ws.receive_json(timeout=5))["reply"] == "you said: still there?"
         assert not server._busy.locked()  # noqa: SLF001

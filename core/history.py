@@ -60,6 +60,11 @@ def _default_clock() -> datetime:
     return datetime.now().astimezone()
 
 
+def is_chat_id(name: str) -> bool:
+    """Whether this has the form of a chat's id. Whether there is such a chat is another question."""
+    return _ID_RE.match(name) is not None
+
+
 def default_title(text: str, limit: int = TITLE_MAX_CHARS) -> str:
     """First user message squashed to one line, cut at a word boundary to ~``limit`` chars."""
     flat = " ".join(text.split())

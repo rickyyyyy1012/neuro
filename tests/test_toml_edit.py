@@ -102,11 +102,48 @@ def test_what_it_cannot_do_is_written_new(text: str, data: dict[str, Any]) -> No
     assert updated_text(text, data) == tomli_w.dumps(data)
 
 
+# Not the committed config.toml: that one may have lost its comments, and then this would check nothing.
+COMMENTED = """\
+# Settings of Neuro. Lines like this one must stay.
+
+[model]  # which one answers
+default = "some-model"  # the first choice
+fallback = ""
+temperature = 0.9  # 0 to 2
+thinking_level = "LOW"
+
+# Who talks to her
+[discord]
+owner_user_id = 0  # a number of 18 digits
+owner_name = "Sam"
+channels = {}  # channel id -> chat
+voice_enabled = true  # false: never in a call
+screen_trigger_phrases = ["look at this", "see my screen"]  # said by the owner only
+
+[idle]
+# seconds
+quiet_after_s = 90.0  # after the last message
+max_per_hour = 4
+
+[quota]
+daily_limit = 500  # per model
+reserve = 50
+
+# Copies of memory and chats
+[backup]
+enabled = true  # strongly advised
+every_hours = 1.0
+keep = 14  # days
+path = "backups"  # below the project
+"""
+
+
 def test_random_changes_always_end_in_what_was_asked_for() -> None:
-    """The committed config.toml through a few hundred changes in a row: the values are right, and no comment gets lost."""
+    """A commented file through a few hundred changes in a row: the values are right, and no comment gets lost."""
     rng = random.Random(7)
-    text = (REPO / "config.toml").read_text(encoding="utf-8")
+    text = COMMENTED
     comments = sorted(line.partition("#")[2] for line in text.splitlines() if "#" in line)
+    assert len(comments) == 16
     kinds = [
         lambda: rng.randrange(10**18, 10**19 - 1) // 10, lambda: rng.random() * 100, lambda: rng.random() < 0.5, lambda: "",
         lambda: rng.choice(['say "hi"', "it's", "a = 1", "[x]", "back\\slash", "zwei\nZeilen", "émoji 🙂", "tab\t."]),

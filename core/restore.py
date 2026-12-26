@@ -8,8 +8,12 @@ history. Nothing is deleted, though: what was there is moved to ``backups/before
 backup and can be restored in the same way, to undo it. Those folders are never rotated away.
 
 The backup is first copied and checked beside the real files, which are then swapped by renaming. If a rename fails,
-the ones before it are taken back. ``config.toml`` is left alone, also if the backup has one, and so is
-``personalities.toml`` if the backup has none: the user writes that one, and older backups were made without it.
+the ones before it are taken back. While that goes on ``backups/restoring.json`` lists the renames: if the process is killed, the
+next start of the service, or the next restore, takes them back (``finish_interrupted``).
+
+``config.toml`` is left alone, also if the backup has one. ``personalities.toml`` and the bot's ``thread_registry.json`` are left
+alone if the backup has none, because older backups were made without them, and so is a database that was damaged when the
+backup was made.
 """
 
 from __future__ import annotations
@@ -25,7 +29,8 @@ import sqlite3
 import sys
 
 from core.backups import (
-    DATABASES, MEMORY_DIRS, MEMORY_FILES, REPO_ROOT, BackupError, backup_dir, copy_database, integrity_check, list_backups,
+    DATABASES, INCOMPLETE_FILE, MEMORY_DIRS, MEMORY_FILES, REGISTRY_FILE, REPO_ROOT, BackupError, backup_dir, copy_database,
+    integrity_check, list_backups, missing_in, remove_leftovers,
 )
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from core.history import DEFAULT_HISTORY_DIR
@@ -33,13 +38,20 @@ from core.process_control import BOT_LOCK_NAME, is_live_python, live_pid
 from core.service_link import SERVICE_FILE_NAME
 
 ASIDE_PREFIX = "before-restore-"
-KEPT_IF_MISSING = "personalities.toml"
+STAGE_PREFIX = ".restore-"
+JOURNAL_FILE = "restoring.json"
+KEPT_IF_MISSING = ("personalities.toml", REGISTRY_FILE)
 _FOLDERS = (*MEMORY_DIRS, "reminders_inbox")
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")  # an old -wal beside a restored database would damage it
 
 
 class RestoreError(RuntimeError):
     """Nothing was restored."""
+
+
+def kept_if_missing(source: Path) -> tuple[str, ...]:
+    """What stays as it is if ``source`` does not have it. Everything else that it does not have goes."""
+    return (*KEPT_IF_MISSING, *missing_in(source))
 
 
 def list_restorable(config: AppConfig, root: Path = REPO_ROOT) -> list[Path]:
@@ -55,7 +67,7 @@ def _work_dir(root: Path) -> Path:
 
 def files_in_backup(source: Path) -> dict[str, Path]:
     """What ``restore`` takes from a backup, by its path in there."""
-    found = [source / name for name in (*DATABASES, *MEMORY_FILES)]
+    found = [source / name for name in (*DATABASES, *MEMORY_FILES, REGISTRY_FILE)]
     found += [file for name in _FOLDERS for file in (source / name).rglob("*")]
     found += (source / "history").glob("*.jsonl")
     return {file.relative_to(source).as_posix(): file for file in found if file.is_file()}
@@ -66,6 +78,8 @@ def files_in_use(config: AppConfig, root: Path = REPO_ROOT) -> dict[str, Path]:
     memory_dir, history_dir = root / config.paths.memory_dir, root / DEFAULT_HISTORY_DIR
     found = files_in_backup(memory_dir)
     found = {name: file for name, file in found.items() if not name.startswith("history/")}
+    if (registry := root / "discord_bot" / REGISTRY_FILE).is_file():
+        found[REGISTRY_FILE] = registry
     return found | {f"history/{chat.name}": chat for chat in history_dir.glob("*.jsonl")}
 
 
@@ -88,7 +102,7 @@ def _stage(source: Path, stage: Path) -> None:
             result = integrity_check(stage / name)
             if result != "ok":
                 raise RestoreError(f"{name} in this backup is damaged: {result}")
-    for name in MEMORY_FILES:
+    for name in (*MEMORY_FILES, REGISTRY_FILE):
         if (source / name).is_file():
             shutil.copy2(source / name, stage / name)
     for name in _FOLDERS:
@@ -101,18 +115,72 @@ def _stage(source: Path, stage: Path) -> None:
         raise RestoreError("this backup is empty")
 
 
-def _swap(stage: Path, aside: Path, memory_dir: Path, history_dir: Path) -> None:
+def _undo(moves: Sequence[tuple[Path, Path]]) -> None:
+    for source, target in reversed(moves):
+        # It was done if what it moved is now there, and no longer here. Else it was not, or it is taken back already.
+        if target.exists() and not source.exists():
+            os.replace(target, source)
+
+
+def finish_interrupted(root: Path = REPO_ROOT) -> bool:
+    """Take back a restore that was killed half-way. True if there was one. ``RestoreError``: Neuro must not start now."""
+    work = _work_dir(root)
+    journal = work / JOURNAL_FILE
+    if not journal.exists():
+        remove_leftovers(work, STAGE_PREFIX)
+        return False
+    try:
+        state = json.loads(journal.read_text(encoding="utf-8"))
+        pid, stage, aside = int(state["pid"]), Path(state["stage"]), Path(state["aside"])
+        moves = [(Path(source), Path(target)) for source, target in state["moves"]]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RestoreError(f"A restore was interrupted, and {journal} cannot be read ({type(exc).__name__}). "
+                           f"What was there before is in {work / (ASIDE_PREFIX + '*')}") from exc
+    if pid != os.getpid() and is_live_python(pid):
+        raise RestoreError("A backup is being restored right now. Try again when that is done")
+    try:
+        _undo(moves)
+        journal.unlink()
+    except OSError as exc:
+        raise RestoreError(f"A restore was interrupted and could not be taken back ({exc}). Try again; "
+                           f"what was there before is in {aside}") from exc
+    shutil.rmtree(stage, ignore_errors=True)
+    if _has_files(aside):  # something new was written in the place of a file meanwhile
+        note = f"What could not go back is in {aside}"
+    else:
+        shutil.rmtree(aside, ignore_errors=True)
+        note = "Everything is as it was before"
+    print(f"restore: an interrupted restore was taken back. {note}", file=sys.stderr)
+    return True
+
+
+def _has_files(folder: Path) -> bool:
+    return any(path.is_file() and path.name != INCOMPLETE_FILE for path in folder.rglob("*"))
+
+
+def _swap(stage: Path, aside: Path, memory_dir: Path, history_dir: Path, registry: Path, keep: Sequence[str]) -> None:
     """Move the real files to ``aside`` and those in ``stage`` to their place, or change nothing."""
-    names = [name + suffix for name in DATABASES for suffix in _SQLITE_SUFFIXES]
-    names += [name for name in MEMORY_FILES if name != KEPT_IF_MISSING or (stage / name).exists()]
+    stays = {name for name in keep if not (stage / name).exists()}
+    names = [name + suffix for name in DATABASES if name not in stays for suffix in _SQLITE_SUFFIXES]
+    names += [name for name in MEMORY_FILES if name not in stays]
     names += _FOLDERS
     moves = [(memory_dir / name, aside / name) for name in names if (memory_dir / name).exists()]
     moves += [(chat, aside / "history" / chat.name) for chat in history_dir.glob("*.jsonl")]
-    moves += [(path, memory_dir / path.name) for path in stage.iterdir() if path.name != "history"]
+    if registry.exists() and REGISTRY_FILE not in stays:
+        moves.append((registry, aside / REGISTRY_FILE))
+    moves += [(path, registry if path.name == REGISTRY_FILE else memory_dir / path.name)
+              for path in stage.iterdir() if path.name != "history"]
     moves += [(chat, history_dir / chat.name) for chat in (stage / "history").iterdir()]
 
+    journal = aside.parent / JOURNAL_FILE
+    state = {"pid": os.getpid(), "stage": str(stage), "aside": str(aside), "moves": [[str(a), str(b)] for a, b in moves]}
+    unfinished = journal.with_suffix(".tmp")
     done: list[tuple[Path, Path]] = []
     try:
+        if unsaved := [name for name in DATABASES if name in stays]:  # to undo this restore must leave them alone too
+            (aside / INCOMPLETE_FILE).write_text(json.dumps(unsaved), encoding="utf-8")
+        unfinished.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(unfinished, journal)
         for source, target in moves:
             os.replace(source, target)
             done.append((source, target))
@@ -120,13 +188,16 @@ def _swap(stage: Path, aside: Path, memory_dir: Path, history_dir: Path) -> None
         try:
             for source, target in reversed(done):
                 os.replace(target, source)
+            journal.unlink(missing_ok=True)
+            unfinished.unlink(missing_ok=True)
         except OSError as undo_exc:
-            raise RestoreError(f"stopped halfway ({exc}), and could not go back ({undo_exc}). Do not start Neuro: "
-                               f"her files from before are in {aside}, the others still in {memory_dir}") from exc
+            raise RestoreError(f"stopped halfway ({exc}), and could not go back ({undo_exc}). Neuro tries that again when she "
+                               f"starts. Her files from before are in {aside}, the others still in {memory_dir}") from exc
         shutil.rmtree(aside, ignore_errors=True)  # only empty folders by now
         if isinstance(exc, OSError):
             raise RestoreError(f"a file could not be moved, so nothing was changed. Is Neuro still open? ({exc})") from exc
         raise
+    journal.unlink()
 
 
 def restore(source: Path, *, config: AppConfig | None = None, root: Path = REPO_ROOT, now: datetime | None = None) -> Path:
@@ -137,9 +208,12 @@ def restore(source: Path, *, config: AppConfig | None = None, root: Path = REPO_
         raise RestoreError(f"there is no backup {source.name}")
     if part := running(memory_dir):
         raise RestoreError(f"Neuro's {part} is running. Quit Neuro first")
+    finish_interrupted(root)
+    if not source.is_dir():
+        raise RestoreError(f"{source.name} was only what the interrupted restore had moved, and is back in place")
 
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d-%H%M%S")
-    stage, aside = _work_dir(root) / f".restore-{stamp}", _work_dir(root) / f"{ASIDE_PREFIX}{stamp}"
+    stage, aside = _work_dir(root) / f"{STAGE_PREFIX}{stamp}", _work_dir(root) / f"{ASIDE_PREFIX}{stamp}"
     if aside.exists():
         raise RestoreError(f"{aside.name} already exists. Try again in a second")
     stage.mkdir(parents=True)
@@ -151,9 +225,13 @@ def restore(source: Path, *, config: AppConfig | None = None, root: Path = REPO_
         memory_dir.mkdir(parents=True, exist_ok=True)
         history_dir.mkdir(parents=True, exist_ok=True)
         (aside / "history").mkdir(parents=True)
-        _swap(stage, aside, memory_dir, history_dir)
+        registry = root / "discord_bot" / REGISTRY_FILE
+        if (stage / REGISTRY_FILE).exists():
+            registry.parent.mkdir(exist_ok=True)
+        _swap(stage, aside, memory_dir, history_dir, registry, kept_if_missing(source))
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        if not (_work_dir(root) / JOURNAL_FILE).exists():  # else what is in there is needed to go back
+            shutil.rmtree(stage, ignore_errors=True)
     return aside
 
 
