@@ -7,7 +7,7 @@ is kept and tried again after each of ``DM_RETRY_DELAYS``, about a day in all, a
 ``/remind in`` takes a rhythm as its time ("every weekday 8:30"). What was missed while the bot was off comes once, and says that it is late.
 
 Neuro can set one too (``core/tools.py``, in the service). It comes through the inbox of ``core/features/reminders.py``, which is
-emptied here. One that was set at the PC has no channel and goes to the main one.
+emptied here. One that was set at the PC has no channel and goes to the main one. So does one whose channel is gone or closed to the bot.
 """
 
 from __future__ import annotations
@@ -25,12 +25,15 @@ from discord import app_commands
 from core.config import AppConfig
 from core.features.reminders import STORE_NAME, Reminder, ReminderError, ReminderStore
 from core.history import one_line
+from discord_bot.messages import SEND_TIMEOUT_S
 
 log = logging.getLogger("discord_bot.reminders")
 
 CHECK_INTERVAL_S = 20.0
 PREVIEW_CHARS = 80
 WHEN = "10m, 18:30, tomorrow 9:00, friday 18:00, every weekday 8:30, every 2 hours, every month on the 1st"  # 100 at most
+HERE_INSTEAD = "\n-# I can't post in the channel where you asked for it."
+SERIES_ENDS = "\n-# The channel where you asked for it is gone, so it doesn't come again."
 LATE = timedelta(minutes=5)  # the bot was off: say when it was due
 LIST_MAX_CHARS = 1900  # of the 2000 in a message; the rest is for "... and 12 more"
 DM_RETRY_DELAYS = tuple(timedelta(minutes=m) for m in (10, 30, 120, 360, 900))
@@ -68,8 +71,10 @@ class Reminders:
     def __init__(
         self, bot: Any, store: ReminderStore, *, main_channel_id: int = 0,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        posted: Callable[[int, int, str], Awaitable[None]] | None = None,
     ) -> None:
-        self.bot, self.store, self.main_channel_id, self._sleep = bot, store, main_channel_id, sleep
+        """``posted`` hears of every reminder that was posted in a channel: the channel, the user and the text. Never of a private one."""
+        self.bot, self.store, self.main_channel_id, self._sleep, self._posted = bot, store, main_channel_id, sleep, posted
 
     async def run(self) -> None:
         while True:
@@ -83,12 +88,13 @@ class Reminders:
         for reminder_id in [reminder.id for reminder in self.store.due()]:
             if (reminder := self.store.begin(reminder_id)) is None:
                 continue  # cancelled while another one was posted
+            posted_in: int | None = None
             try:
                 if reminder.private:
                     if not await self._post_private(reminder):
                         continue
                 else:
-                    await self._post(reminder)
+                    posted_in = await self._post(reminder)
             except (discord.NotFound, discord.Forbidden) as exc:
                 log.warning("reminder %d dropped: its channel is gone or closed to me (%s)",
                             reminder.id, type(exc).__name__)
@@ -103,6 +109,8 @@ class Reminders:
                 log.warning("reminder %d not posted (%s), trying again", reminder.id, type(exc).__name__)
                 continue
             self.store.done(reminder.id)
+            if posted_in is not None and self._posted is not None:
+                await self._posted(posted_in, reminder.user_id, reminder.text)
 
     def _late(self, reminder: Reminder) -> str:
         """For one that comes late because the bot was off, or Discord was away. Not one whose time was moved."""
@@ -115,11 +123,35 @@ class Reminders:
         """Discord takes a message with the same one only once within some minutes: for a post whose answer or whose note got lost."""
         return f"r{reminder.id}-{int((reminder.owed or reminder.due).timestamp())}"
 
-    async def _post(self, reminder: Reminder) -> None:
-        await self._ping(reminder, f"reminder: {reminder.text}{self._late(reminder)}", nonce=self._nonce(reminder))
+    async def _post(self, reminder: Reminder) -> int:
+        """Post it, in the main channel if its own refuses it for good. Returns the channel's id."""
+        text, nonce = f"reminder: {reminder.text}{self._late(reminder)}", self._nonce(reminder)
+        try:
+            await self._ping(reminder, reminder.channel_id, text, nonce=nonce)
+            return reminder.channel_id
+        except discord.HTTPException as exc:
+            if not self._main_instead(reminder, exc):
+                raise
+            series_ends = reminder.repeat is not None and isinstance(exc, discord.NotFound)
+        await self._ping(reminder, self.main_channel_id, text + (SERIES_ENDS if series_ends else HERE_INSTEAD), nonce=nonce)
+        if series_ends:
+            self.store.remove(reminder.id, reminder.user_id)
+        return self.main_channel_id
 
-    async def _ping(self, reminder: Reminder, text: str, **options: Any) -> None:
-        channel = self.bot.get_channel(reminder.channel_id) or await self.bot.fetch_channel(reminder.channel_id)
+    def _main_instead(self, reminder: Reminder, exc: discord.HTTPException) -> bool:
+        """Whether the main channel is worth a try after this answer from the reminder's own."""
+        for_good = exc.status != 429 and exc.status < 500
+        if for_good and self.main_channel_id not in (0, reminder.channel_id):
+            log.warning("reminder %d goes to the main channel: its own refuses it (HTTP %s)", reminder.id, exc.status)
+            return True
+        return False
+
+    async def _ping(self, reminder: Reminder, channel_id: int, text: str, **options: Any) -> None:
+        async with asyncio.timeout(SEND_TIMEOUT_S):
+            await self._send(reminder, channel_id, text, **options)
+
+    async def _send(self, reminder: Reminder, channel_id: int, text: str, **options: Any) -> None:
+        channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
         # The text may contain other mentions, or @everyone: only the user who asked for it is pinged.
         only_them = discord.AllowedMentions(
             everyone=False, roles=False, users=[discord.Object(reminder.user_id)], replied_user=False
@@ -129,8 +161,9 @@ class Reminders:
     async def _post_private(self, reminder: Reminder) -> bool:
         """True if it is done with: sent, or refused too often. Other errors are raised, and tried again soon."""
         try:
-            user = self.bot.get_user(reminder.user_id) or await self.bot.fetch_user(reminder.user_id)
-            await user.send(f"⏰ Reminder: {reminder.text}{self._late(reminder)}", nonce=self._nonce(reminder))
+            async with asyncio.timeout(SEND_TIMEOUT_S):
+                user = self.bot.get_user(reminder.user_id) or await self.bot.fetch_user(reminder.user_id)
+                await user.send(f"⏰ Reminder: {reminder.text}{self._late(reminder)}", nonce=self._nonce(reminder))
             return True
         except (discord.NotFound, discord.Forbidden) as exc:
             log.warning("the direct message of reminder %d was refused (%s)", reminder.id, type(exc).__name__)
@@ -138,8 +171,14 @@ class Reminders:
             log.warning("reminder %d dropped: its direct message was refused too often", reminder.id)
             return True
         if reminder.dm_refusals == 0:
+            refused = DM_REFUSED + ("." if reminder.repeat else " for about a day, then I drop it.")
             try:
-                await self._ping(reminder, DM_REFUSED + ("." if reminder.repeat else " for about a day, then I drop it."))
+                try:
+                    await self._ping(reminder, reminder.channel_id, refused)
+                except (discord.NotFound, discord.Forbidden) as exc:
+                    if not self._main_instead(reminder, exc):
+                        raise
+                    await self._ping(reminder, self.main_channel_id, refused)
             except (discord.NotFound, discord.Forbidden) as exc:
                 log.warning("reminder %d: could not say so in its channel either (%s)", reminder.id, type(exc).__name__)
         self.store.refused(reminder.id, DM_RETRY_DELAYS[min(reminder.dm_refusals, len(DM_RETRY_DELAYS) - 1)])
@@ -175,7 +214,8 @@ class Reminders:
 def setup(bot: Any, get_config: Callable[[], AppConfig]) -> None:
     config = get_config()
     store = ReminderStore(Path(config.paths.memory_dir) / STORE_NAME, config.reminders.max_per_user)
-    register(bot, Reminders(bot, store, main_channel_id=bot.config.chat_channel_id), dm_option=config.reminders.dm_option)
+    reminders = Reminders(bot, store, main_channel_id=bot.config.chat_channel_id, posted=bot.command_log.reminded)
+    register(bot, reminders, dm_option=config.reminders.dm_option)
 
 
 def register(bot: Any, reminders: Reminders, *, dm_option: bool) -> None:

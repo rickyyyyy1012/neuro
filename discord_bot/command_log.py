@@ -3,7 +3,7 @@
 One command is two messages: the user's ``/remind in duration=5m text=tea`` and Neuro's answer. The service appends them
 (``POST /history/append``) without asking the model. A command is only recorded where the bot also listens: in a mapped
 channel, or, with ``[discord] record_commands_in_roleplay``, in a roleplay. Failing to record one is worth a log line only.
-A command can stay out of the history with ``UNRECORDED_KEY``.
+A command can stay out of the history with ``UNRECORDED_KEY``. A reminder that was posted in a channel is one message of Neuro's.
 """
 
 from __future__ import annotations
@@ -96,6 +96,24 @@ class CommandLog:
         meta = await self.service.get_json(f"/rp/meta/{quote(chat, safe='')}")
         return isinstance(meta, dict) and meta.get("mode") == ROLEPLAY_MODE
 
+    async def reminded(self, channel_id: int, user_id: int, text: str) -> None:
+        """A reminder was posted in this channel, so Neuro knows what "done" is about. Never call it with a private one."""
+        try:
+            chat = self.config.chat_for(channel_id)
+            if chat is None or await self._is_roleplay(chat):
+                return
+            is_owner = user_id == self.config.owner_user_id
+            await self._append(chat, {"id": str(user_id), "name": self.config.owner_name if is_owner else "", "is_owner": is_owner},
+                               [{"role": "assistant", "content": f"⏰ reminder: {text}"}], "a posted reminder")
+        except Exception as exc:  # noqa: BLE001 - the reminder itself is posted
+            log.warning("a posted reminder was not recorded (%s)", type(exc).__name__)
+
+    async def _append(self, chat: str, speaker: dict[str, Any], turns: list[dict[str, str]], what: str) -> None:
+        # Not tried again: after a timeout it may have been written, and would then be there twice.
+        saved = await self.service.post_json("/history/append", {"chat_id": chat, "speaker": speaker, "turns": turns})
+        if saved is None:
+            log.warning("%s was not recorded: the companion service is older than the bot, restart it", what)
+
     async def _record(self, interaction: Any, command: Any, reply: str | None) -> None:
         if not self.config.record_commands or interaction.user.bot or interaction.extras.get(UNRECORDED_KEY):
             return
@@ -109,15 +127,10 @@ class CommandLog:
             line = command_line(interaction, command)
             answer = cut(reply, REPLY_MAX_CHARS) if reply is not None else await reply_text(interaction, line)
             user = interaction.user
-            # Not tried again: after a timeout it may have been written, and would then be there twice.
-            saved = await self.service.post_json("/history/append", {
-                "chat_id": chat,
-                "speaker": {"id": str(user.id), "name": user.display_name,
-                            "is_owner": user.id == self.config.owner_user_id},
-                "turns": [{"role": "user", "content": line}, {"role": "assistant", "content": answer}],
-            })
-            if saved is None:
-                log.warning("a command was not recorded: the companion service is older than the bot, restart it")
+            await self._append(
+                chat, {"id": str(user.id), "name": user.display_name, "is_owner": user.id == self.config.owner_user_id},
+                [{"role": "user", "content": line}, {"role": "assistant", "content": answer}], "a command",
+            )
         except ServiceUnavailable as exc:
             log.warning("a command was not recorded (%s)", exc)
         except Exception as exc:  # noqa: BLE001 - the command itself is done
