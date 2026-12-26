@@ -365,7 +365,7 @@ These are the ones people tend to look for:
 | `[discord] barge_in` | `true` | you can interrupt her by talking. If she keeps interrupting herself, use headphones or turn this off |
 | `[discord] log_voice_transcripts` | `true` | posts what you said in a call as text |
 | `[discord] channels` | `{}` | more channels, each with a chat of its own. List the main one too, or she stops answering there |
-| `[companion] max_reply_chars` | `800` | the longest reply, except in roleplays |
+| `[companion] max_reply_chars` | `1800` | the longest reply to something you typed; spoken ones have at most 800, roleplays their own limit |
 | `[idle] proactive_max_per_hour` | `0` | how often she may speak up by herself, without an answer from you. `0` = never |
 | `[brief] enabled` | `false` | a message every morning: yesterday, today's reminders, something she remembered, a bit of her diary |
 | `[tools] enabled` | `true` | she may set reminders, search the web and forget things by herself. She saves facts even without it |

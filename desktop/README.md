@@ -30,6 +30,8 @@ project: it looks for Neuro in the folders above it. The first build takes some 
 ## Use
 
 - Start the app. It starts the service and the bot if they are not running yet.
+- The window remembers its place and size, and fits next to another one on half of the screen.
+- To start Neuro with Windows, put a shortcut to `neuro.exe --hidden` in the Startup folder (`shell:startup`). It starts in the tray, without a window.
 - Closing the window only hides it. Click the icon in the notification area to get it back, or start the app again.
 - Right-click the icon for the menu: Neuro's status, **Restart service**, **Restart bot** and **Quit Neuro**.
 - **Quit Neuro** stops the service and the bot, but only if the app started them. The same goes for the two restarts.
@@ -48,7 +50,8 @@ The app replaces the tray (`neuro-tray.cmd`): use one of the two. If both run, t
 service and the bot of the first, so quit the first one last. `neuro.cmd` (the terminal chat) works next to the app in the
 same way.
 
-What the service and the bot write is in `logs\service.log` and `logs\discord_bot.log`, and on the **Status** page.
+What the service and the bot write is in `logs\service.log` and `logs\discord_bot.log`, and on the **Status** page. A log that got too
+long is kept once, as `.old.log`.
 
 If the app is ended in the Task Manager, the service and the bot go on running. The next start of the app uses them, but does
 not stop them.
