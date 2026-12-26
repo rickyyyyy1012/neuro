@@ -50,3 +50,15 @@
 .settings .key { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; }
 .settings .key .input, .settings .key .error { grid-column: 1 / -1; }
 .settings .key .error { margin: 0; }
+
+/* In a small window the field stands under its text. A switch is small enough to stay. */
+@media (max-width: 1080px) {
+  .settings .body { grid-template-columns: 148px minmax(0, 1fr); gap: 20px; }
+  .settings .field { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .settings .field:has(.switch) { grid-template-columns: minmax(0, 1fr) auto; }
+  .settings .field:not(.wide) .control { max-width: 420px; }
+  .settings .sections { padding-right: 12px; }
+}
+@media (max-width: 820px) {
+  .settings > header .input { width: 180px; margin-left: 0; }
+}

@@ -79,6 +79,9 @@
 .backups th, .backups td { padding: 5px 32px 5px 0; border-bottom: 1px solid var(--line); text-align: left; font-variant-numeric: tabular-nums; }
 .backups th { font-family: var(--title); color: var(--quiet); }
 
+@media (max-width: 820px) {
+  .backups .split { grid-template-columns: 164px minmax(0, 1fr); gap: 16px; }
+}
 @media (max-width: 1000px) {
   .backups .two { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
 }

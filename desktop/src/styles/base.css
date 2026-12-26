@@ -38,7 +38,7 @@
   --wide: 1120px;
   color-scheme: dark;
 }
-@media (max-width: 900px) {
+@media (max-width: 960px) { /* half a screen */
   :root { --side: 60px; --gap: 20px; }
 }
 

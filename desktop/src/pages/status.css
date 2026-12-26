@@ -58,3 +58,7 @@
 .status .none { height: 306px; padding: 4px 18px; border: 1px solid var(--line); border-radius: var(--radius-card); }
 .status .none .empty { min-height: 100%; }
 .status pre { height: 306px; padding: 10px 14px; overflow: auto; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-card); font: 12px/18px var(--mono); color: var(--soft); tab-size: 4; }
+
+@media (max-width: 1040px) {
+  .status .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; }
+}

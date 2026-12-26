@@ -103,3 +103,13 @@
 .chat .composer .send { display: grid; flex: none; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 9px; }
 .chat .composer .send:disabled { background: var(--pressed); border-color: transparent; color: var(--quiet); opacity: 1; }
 .chat .composer p { height: 30px; padding-top: 5px; color: var(--quiet); font-size: 13px; } /* its room is kept, so nothing moves */
+
+/* ----------------------------------------------------------- small windows */
+
+@media (max-width: 820px) {
+  .chat { grid-template-columns: 212px minmax(0, 1fr); }
+  .chat .chats { padding-left: 12px; }
+  .chat .measure { padding: 0 14px; }
+  .chat .conversation > .notice { margin: 0 24px 8px; }
+  .chat .message.user .body { max-width: 90%; }
+}
