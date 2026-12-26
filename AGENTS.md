@@ -29,7 +29,7 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 
 - **Never commit real Discord ids** (server, channel, user). They are in the user's local `config.toml` only; the committed one has 0
   and `{}`. To commit a new config key, stage HEAD's `config.toml` plus that key, not the working copy (`git hash-object -w`, then
-  `git update-index --cacheinfo`). No `git add .`, no `commit -a`.
+  `git update-index --cacheinfo`). No `git add .`, no `commit -a`. `python scripts/check_ids.py --install` makes git refuse such a commit.
 - Commit on a branch. Merge and push only when the user says so.
 - `.agents/` is not ours to touch or commit.
 - Keys never go into `config.toml`, code, logs or exception texts. Never log the Discord token or clipboard contents. The service
@@ -73,7 +73,7 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 
 - While it runs, only the service adds messages to the chat history and writes `vectors.db`.
 - The **bot** is the only writer of `memory/reminders.json`. The service hands a reminder over through `memory/reminders_inbox/`.
-- The bot also writes `memory/persona_notes.md` and `memory/personality.json`; the service only reads them.
+- The bot also writes `memory/persona_notes.md` and `memory/personality.json`; the service only reads them. `memory/discord_handled.json` is the bot's alone.
 - `memory/personalities.toml` is written by the user only. What is in it is private: never copy it, or a name from it, into anything that
   is committed.
 - Rows of `vectors.db` are **never deleted**: `superseded_by` hides one. Every read filters `superseded_by IS NULL`.

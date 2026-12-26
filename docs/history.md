@@ -60,6 +60,10 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   kept in `config.toml`, the desktop app starts a crashed service or bot again. Fixed: Gemini requests had no time limit, so one that hung
   silenced her; a few pasted files made every prompt too long; what the user wrote in a failed turn was lost; `forget_memory` failed again
   and again. Faster: the second model is asked after 7 s, and a turn needs 60 ms instead of 510 before the model call.
+- **The second look** (2026-12-26): 14 reviewers, seven teams. Typed answers can be long and have lists; her most important facts are always in the prompt; what the
+  owner tells her about how to talk is never pushed out by her own guesses; forgetting reaches every note. Messages from while the PC slept are not hidden by a reminder,
+  a moved reminder is not lost, and "I'll take a screenshot later" takes none. The desktop app got a new look with motion, a smaller minimum size and links that open.
+  The day before, a "commit all" had put the real Discord ids on GitHub: the commit was replaced, and a hook refuses that now.
 
 There were no phases 12b, 18 and 19 in the documents.
 

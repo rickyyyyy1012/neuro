@@ -186,8 +186,14 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   gives one answer, not two or none.
 - What Gemini's filters stop, or what is too long, is dropped: in the next prompt it would make that one fail too.
 - Posting is tried again for about 3 minutes, with a nonce, so that nothing is there twice. Messages of the owner from while the bot was away
-  (24 h) get one answer (`_catch_up`), unless the chat has them already. The bot waits for the network and the service instead of ending.
+  (24 h) get one answer (`_catch_up`), unless the chat has them already. What was dealt with is in `memory/discord_handled.json` (ids only), not guessed from her last
+  post: a reminder that came first hid them. The bot waits for the network and the service instead of ending.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
+- Messages of one channel go to the service in their order (a lock per channel, up to the send), also if the first has a slow picture.
+- A posted reminder that is not private goes into that channel's chat, so that she knows what "done" is about. One whose channel is gone comes in the main
+  channel, a private one without its text.
+- Her own replies are sent without link previews: Discord would fetch an address that a web page may have talked her into.
+- If the connection to the service ends in an error that nobody expected, the bot ends with code 1, and the desktop app starts it again.
 - The bot refuses to run twice (a named mutex), else every message is answered twice.
 - `discord_bot/bot.py` is only the entry point and runs as `__main__`: never import it. `NeuroBot` is in `client.py`, `Bridge` in `bridge.py` (with
   its base classes in `bridge_*.py`), the commands in `commands.py`.
@@ -243,6 +249,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   browser and colours the title bar. `--hidden` starts in the tray. A log over 1 MB becomes `<name>.old.log` at the next start.
 - The brain page is a second webview over ours (`brain.rs`, Tauri's `unstable` feature), since it forbids to be framed. It has no permission for
   any command. What our page shows under it, toasts too, is hidden.
+- Messages are animated by `lib/motion.ts`, once per key, so a message must keep its key from sending to reload. No `transform` on what the brain page is in: its webview
+  would stay in the wrong place. Under 960 px the sidebar has only icons.
 - A turn for an unknown `chat_id` goes to the active chat, so a new chat comes from `POST /history/new`, with its first message only.
 - `POST /history/delete` deletes a chat's file, but not during a turn (409 `busy`): the answer would be lost, and what waits would go to
   the active chat. Facts and backups are left alone.
@@ -298,6 +306,9 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   messages, the answer to messages from while the bot was away, posting again after an outage, reactions as feedback, pictures that Discord makes
   smaller, text files, repeating and cancelled reminders, corrections, the second request after 7 s. Episodes ran on a copy of the real chats
   with a fake model only.
+- From 2026-12-26, tried with tests, fakes and made-up data only: the new prompt and longer answers with the real model (`scripts/persona_check.py --part long offer recall
+  lessons tools`), catch-up after sleep, reminders in the chat's history, an answer kept for a bot that comes back, and in the app: links, the remembered window place, the
+  title bar, the brain page in the new look, `--hidden`.
 - The restart of a crashed service or bot by the desktop app (its tests use stand-ins), sleep and wake of the PC.
 - The brain page, and the tray with the real service.
 - The new recall in a real chat (compared with the old one on a copy of the real memory, 2026-12-25), and the nightly reflection on real
