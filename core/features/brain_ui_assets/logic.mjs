@@ -153,6 +153,19 @@ export function isBefore(node, cutoff) { // a memory without a date is never hid
   return at === null || at <= cutoff;
 }
 
+// The replay goes from memory to memory, each for as long as the next: most come in bursts, with empty days in between.
+export const memoryTimes = (nodes) => [...nodes].map(createdMs).filter((at) => at !== null).sort((a, b) => a - b);
+export const replayMs = (count) => clamp(count * 350, 4000, 20000);
+
+export function replayValue(times, share) { // 0..1 of the replay -> 0..100 on the timeline
+  const last = times.length - 1;
+  if (last < 1 || share >= 1 || times[last] === times[0]) return 100;
+  const at = Math.max(0, share) * last;
+  const from = times[Math.floor(at)];
+  const now = from + (times[Math.floor(at) + 1] - from) * (at % 1);
+  return (100 * (now - times[0])) / (times[last] - times[0]);
+}
+
 // ------------------------------------------------------------------ what stands out
 
 export const SHADE = { later: 0.06, others: 0.08, unmatched: 0.15 };

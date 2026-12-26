@@ -2,8 +2,8 @@
 // are only ever set as text.
 import { Cloud } from "./cloud.js";
 import {
-  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, plural, related, updateLine,
-  statLine, timeRange, topLayer, undoFor,
+  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, memoryTimes, plural, related,
+  replayMs, replayValue, statLine, timeRange, topLayer, undoFor, updateLine,
 } from "./logic.mjs";
 
 const POLL_MS = 5000;
@@ -262,6 +262,7 @@ $("search").addEventListener("keydown", (event) => { // Enter: fly to the best m
   if (!id) {
     id = bestMatch(inGroup(), state.query, nameOf);
     if (!id) return;
+    stopReplay();
     setTime(100); // it is newer than what the timeline shows
   }
   state.zoomed = true;
@@ -576,7 +577,40 @@ function setTime(value) {
   if (cloud) cloud.setCutoff(cutoff);
 }
 
-$("time").addEventListener("input", () => setTime(Number($("time").value)));
+$("time").addEventListener("input", () => {
+  stopReplay();
+  setTime(Number($("time").value));
+});
+
+let replaying = 0; // the next frame of the replay; 0 = none is running
+
+function stopReplay() { // stays at that moment, as if the slider had been dragged there
+  cancelAnimationFrame(replaying);
+  replaying = 0;
+  setText("replay", "Replay");
+}
+
+function replay() {
+  const times = memoryTimes(state.nodes.values());
+  const length = replayMs(times.length);
+  const shown = new Set();
+  let start = null;
+  const frame = (now) => {
+    start ??= now;
+    const share = (now - start) / length;
+    setTime(replayValue(times, share));
+    const cutoff = cutoffAt(state.range, state.time);
+    const came = [...state.nodes.values()].filter((node) => !shown.has(node.id) && isBefore(node, cutoff)).map((node) => node.id);
+    for (const id of came) shown.add(id);
+    if (cloud && came.length) cloud.recall(came); // each lights up as it comes
+    if (share < 1) replaying = requestAnimationFrame(frame);
+    else stopReplay();
+  };
+  setText("replay", "Stop");
+  replaying = requestAnimationFrame(frame);
+}
+
+$("replay").addEventListener("click", () => (replaying ? stopReplay() : replay()));
 
 // ------------------------------------------------------------------ the view: buttons and keys
 
@@ -643,7 +677,10 @@ document.addEventListener("keydown", (event) => {
   else if (layer === "focus") setFocus(false);
   else if (layer === "group") setGroup(null);
   else if (layer === "query") clearSearch();
-  else if (layer === "timeline") setTime(100);
+  else if (layer === "timeline") {
+    stopReplay();
+    setTime(100);
+  }
 });
 
 // ------------------------------------------------------------------ the hint, once per visit

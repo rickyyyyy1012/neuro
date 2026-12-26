@@ -46,6 +46,17 @@ test("related memories come once, relations first", () => {
   assert.deepEqual(logic.related("a", edges, nodes).map(({ node: n, how }) => [n.id, how]), [["b", "leads to"], ["c", "nearby"]]);
 });
 
+test("the replay goes from memory to memory", () => {
+  const at = (hour) => node(`h${hour}`, { created: new Date(Date.UTC(2026, 11, 1, hour)).toISOString() });
+  const times = logic.memoryTimes([at(10), at(0), node("undated"), at(1)]);
+  assert.equal(times.length, 3);
+  const values = [0, 0.25, 0.5, 0.75, 1].map((share) => Math.round(logic.replayValue(times, share)));
+  assert.deepEqual(values, [0, 5, 10, 55, 100]); // half the time for the first hour, half for the other nine
+  assert.equal(logic.replayValue([], 0), 100);
+  assert.equal(logic.replayValue([5, 5], 0), 100);
+  assert.deepEqual([logic.replayMs(2), logic.replayMs(20), logic.replayMs(600)], [4000, 7000, 20000]);
+});
+
 test("the last update", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   const ago = (minutes) => new Date(now - minutes * 60000).toISOString();

@@ -80,6 +80,9 @@ body.reading #tools { right: var(--drawer); }
 #tips { flex-basis: 100%; text-align: center; font-size: 13px; color: var(--soft); transition: opacity 500ms, visibility 500ms; }
 #tips.gone { opacity: 0; visibility: hidden; }
 #timeline { flex: 1; display: flex; align-items: center; gap: 12px; max-width: 440px; font-size: 13px; color: var(--quiet); }
+#replay { padding: 5px 11px; font-size: 13px; color: var(--soft); background: var(--raised); border: 1px solid var(--line); border-radius: 8px; }
+#replay:hover { background: var(--pressed); color: var(--text); }
+#timeline label { white-space: nowrap; }
 #time-text { min-width: 92px; color: var(--soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
 #time { flex: 1; min-width: 0; height: 24px; appearance: none; cursor: pointer; }
 #time::-webkit-slider-runnable-track { height: 4px; background: var(--line); border-radius: 2px; }
