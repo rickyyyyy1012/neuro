@@ -5,6 +5,7 @@
     summaries/<speaker_id>.md        what a guest and Neuro talked about (the owner's is summary.md, next to the folder)
     summaries/<speaker_id>.jsonl     their messages since then, the owner's too, waiting to be summarised
     curiosity.json                   {speaker_id: [questions Neuro would like to ask]}
+    curiosity_offers.json            how often each was in the prompt, and since when there is it
     reflections/                     the owner only, see core/features/reflection.py
     episodes.jsonl                   the owner only: one line per conversation, see core/features/episodes.py
     episodes_waiting.jsonl           the exchanges that no line of it covers yet
@@ -15,6 +16,7 @@ Except for the notes, what is about one speaker is only ever shown to that speak
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -30,13 +32,18 @@ RELATIONSHIP_MAX_CHARS = 1000
 SUMMARY_MAX_CHARS = 2000
 MAX_QUESTIONS = 5  # per speaker
 QUESTION_MAX_CHARS = 200
+MAX_OFFERS = 15  # turns that a question was in the prompt of. If Neuro has not asked it by then, it never fits
+QUESTION_MAX_DAYS = 30
 MAX_LESSONS = 12
 LESSON_MAX_CHARS = 160
+LESSONS_FILE_MAX_CHARS = 20_000  # it may be edited by hand, and what is cut off here would be gone with the next change
+SAID = "[you said] "  # in front of a lesson in the file that the owner gave her outright. The nightly pass may not touch those
 LESSON_STARTS = ("Do ", "Don't ", "Don\u2019t ")
 IMPRESSION = "Impression: "  # how a fact begins that Neuro concluded by herself
 TURN_MAX_CHARS = 1000  # of one message that waits to be summarised
 _SPEAKER_RE = re.compile(r"owner|[0-9]{1,20}")
 _WORD_RE = re.compile(r"\w{4,}")
+_SAID_RE = re.compile(r"\[you said\]\s*", re.IGNORECASE)
 _DO_RE = re.compile(r"(?:do not|don['’]t|do)\s+")
 
 
@@ -77,6 +84,12 @@ def read_correction(raw: Any, said: str) -> str:
 def _about(lesson: str) -> str:
     """What a lesson is about, whichever way it is meant."""
     return _DO_RE.sub("", lesson.casefold(), count=1).rstrip(".")
+
+
+def _newest_lessons(lessons: Sequence[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    """At most ``MAX_LESSONS``, in the same order: what the owner said, then the newest of the others."""
+    ranked = sorted(range(len(lessons)), key=lambda n: (lessons[n][1], n), reverse=True)[:MAX_LESSONS]
+    return [lessons[n] for n in sorted(ranked)]
 
 
 def _write(path: Path, text: str) -> None:
@@ -122,6 +135,7 @@ def _append(path: Path, line: str) -> None:
 class Learned:
     def __init__(self, memory_dir: Path) -> None:
         self.dir = Path(memory_dir)
+        self._offered: dict[str, str] = {}  # speaker -> the question that is in their prompt now
         self._episodes: tuple[tuple[int, int], list[dict[str, Any]]] | None = None  # the file's time and size, and what is in it
 
     def _of(self, folder: str, speaker_id: str, suffix: str = ".md") -> Path:
@@ -232,17 +246,42 @@ class Learned:
         else:
             self._pending.unlink(missing_ok=True)
 
+    def _marked_lessons(self) -> list[tuple[str, bool]]:
+        """Each lesson, and whether the owner said it. A line without the mark is one of her own conclusions."""
+        lines = _read(self.dir / "reflections" / "lessons.md", LESSONS_FILE_MAX_CHARS).splitlines()
+        found = []
+        for raw in lines:
+            line = " ".join(raw.split()).removeprefix("- ")
+            text = _SAID_RE.sub("", line, count=1) if (said := _SAID_RE.match(line) is not None) else line
+            if text:
+                found.append((text, said))
+        return _newest_lessons(found)
+
     def lessons(self) -> list[str]:
         """What works with the owner and what does not, the oldest first."""
-        lines = _read(self.dir / "reflections" / "lessons.md", MAX_LESSONS * (LESSON_MAX_CHARS + 20)).splitlines()
-        return [line for raw in lines if (line := " ".join(raw.split()).removeprefix("- "))][-MAX_LESSONS:]
+        return [text for text, _said in self._marked_lessons()]
 
-    def change_lessons(self, new: Sequence[str], dropped: Sequence[str]) -> None:
-        """A new one takes the place of an old one that says the same or the opposite. Beyond ``MAX_LESSONS`` the oldest go."""
+    def corrections(self) -> list[str]:
+        """Those of the lessons that the owner said outright."""
+        return [text for text, said in self._marked_lessons() if said]
+
+    def change_lessons(self, new: Sequence[str], dropped: Sequence[str], *, inferred: bool = False) -> None:
+        """A new one takes the place of an old one that says the same or the opposite. Beyond ``MAX_LESSONS`` the oldest go.
+
+        Without ``inferred`` it is the owner who says so. What she only concluded herself never removes, reverses or crowds out what they said.
+        """
+        old = self._marked_lessons()
+        if inferred:
+            firm = {_about(text) for text, said in old if said}
+            new = [lesson for lesson in new if _about(lesson) not in firm]
         again = {_about(lesson) for lesson in new}
-        kept = [lesson for lesson in self.lessons() if lesson not in dropped and _about(lesson) not in again]
-        kept += dict.fromkeys(new)
-        _write(self.dir / "reflections" / "lessons.md", "".join(f"- {lesson}\n" for lesson in kept[-MAX_LESSONS:]))
+        kept = [
+            (text, said) for text, said in old
+            if (said and inferred) or (text not in dropped and _about(text) not in again)
+        ]
+        kept += [(lesson, not inferred) for lesson in dict.fromkeys(new)]
+        lines = [f"- {SAID if said else ''}{text}\n" for text, said in _newest_lessons(kept)]
+        _write(self.dir / "reflections" / "lessons.md", "".join(lines))
 
     def write_reflection(self, day: str, text: str) -> None:
         """Add to the night's file. ``day`` is YYYY-MM-DD, from our own clock."""
@@ -310,13 +349,75 @@ class Learned:
         }
         _write(self.dir / "curiosity.json", json.dumps(cleaned, ensure_ascii=False, indent=1))
 
+    def _question_offers(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """``{speaker: {question: {"offers", "last", "since"}}}``. ``last`` counts up, so the lowest was offered longest ago."""
+        try:
+            raw: Any = json.loads((self.dir / "curiosity_offers.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        found: dict[str, dict[str, dict[str, Any]]] = {}
+        for speaker, questions in raw.items() if isinstance(raw, dict) else ():
+            for question, noted in questions.items() if isinstance(questions, dict) else ():
+                if isinstance(noted, dict):
+                    offers, last = (noted[k] if type(noted.get(k)) is int else 0 for k in ("offers", "last"))
+                    found.setdefault(speaker, {})[question] = {"offers": offers, "last": last, "since": str(noted.get("since", ""))}
+        return found
+
+    def _write_offers(self, offers: dict[str, dict[str, dict[str, Any]]]) -> None:
+        """Only for the questions that are still there."""
+        now = self.curiosity()
+        kept = {who: {q: noted for q, noted in mine.items() if q in now.get(who, ())} for who, mine in offers.items()}
+        _write(self.dir / "curiosity_offers.json", json.dumps({who: mine for who, mine in kept.items() if mine}, ensure_ascii=False))
+
     def next_question(self, speaker_id: str) -> str:
-        return next(iter(self.curiosity().get(speaker_id, [])), "")
+        """The one that was offered longest ago, so that they take turns."""
+        mine = self.curiosity().get(speaker_id, [])
+        offers = self._question_offers().get(speaker_id, {}) if len(mine) > 1 else {}
+        question = min(mine, key=lambda q: offers.get(q, {}).get("last", 0), default="")
+        self._offered[speaker_id] = question
+        return question
 
     def answered(self, speaker_id: str, reply: str) -> None:
-        """After a reply: forget the question that was offered if Neuro asked it."""
+        """After a reply: forget what Neuro asked, also if that question was offered some turns ago, and the one offered too often."""
+        offered = self._offered.pop(speaker_id, "")
         questions = self.curiosity()
         mine = questions.get(speaker_id, [])
-        if mine and is_asked(mine[0], reply):
-            questions[speaker_id] = mine[1:]
+        if not mine:
+            return
+        left = [question for question in mine if not is_asked(question, reply)]
+        if offered in left:
+            offers = self._question_offers()
+            noted = offers.setdefault(speaker_id, {}).setdefault(offered, {"offers": 0, "last": 0, "since": ""})
+            noted["offers"] += 1
+            noted["last"] = 1 + max(other["last"] for other in offers[speaker_id].values())
+            if noted["offers"] >= MAX_OFFERS:
+                left.remove(offered)
+            self._write_offers(offers)
+        if left != mine:
+            questions[speaker_id] = left
             self.write_curiosity(questions)
+
+    def expire_questions(self, today: date) -> None:
+        """Drop the questions that are there for too long, and note since when the others are."""
+        questions, offers = self.curiosity(), self._question_offers()
+        if not questions:
+            return
+        for speaker, mine in questions.items():
+            noted = offers.setdefault(speaker, {})
+            for question in list(mine):
+                about = noted.setdefault(question, {"offers": 0, "last": 0, "since": ""})
+                try:
+                    days = (today - date.fromisoformat(about["since"])).days
+                except ValueError:
+                    days = -1
+                if days < 0:  # new, or the clock was wrong
+                    about["since"] = today.isoformat()
+                elif days > QUESTION_MAX_DAYS:
+                    mine.remove(question)
+        self.write_curiosity(questions)
+        self._write_offers(offers)
+
+    def most_offered(self, speaker_id: str, questions: Sequence[str]) -> str:
+        """The one of ``questions`` that was in the prompt most often without being asked; the first of them if several were."""
+        offers = self._question_offers().get(speaker_id, {})
+        return max(questions, key=lambda question: offers.get(question, {}).get("offers", 0))

@@ -121,18 +121,27 @@ async def test_two_requests_at_once_make_one_call(tmp_path: Path) -> None:
 async def test_leaves_out_roleplays_and_other_days(tmp_path: Path) -> None:
     world = World(tmp_path)
     chat = world.history.create_chat("Companion")
-    # Local midnight is 22:00 UTC: both of these are 21 December in UTC, one of them is today here.
-    world.say(chat, "user", "too early", datetime(2026, 12, 21, 21, 59, tzinfo=timezone.utc))
-    world.say(chat, "user", "just in", datetime(2026, 12, 21, 22, 1, tzinfo=timezone.utc))
+    # A day begins at 4:00, which is 2:00 UTC: both of these are 22 December here, but the first belongs to the night before.
+    world.say(chat, "user", "too early", datetime(2026, 12, 22, 1, 59, tzinfo=timezone.utc))
+    world.say(chat, "user", "just in", datetime(2026, 12, 22, 2, 1, tzinfo=timezone.utc))
     play = world.history.create_roleplay_chat("Pirates", "a ship")
     world.say(play, "user", "arr")
     old = world.history.create_chat("Old")
     world.say(old, "user", "ancient", NOW - timedelta(days=3))
     await world.diary._write_today()  # noqa: SLF001
     [(_system, prompt, _kw)] = world.model.calls
-    assert "00:01 [Companion] User: just in" in prompt
+    assert "04:01 [Companion] User: just in" in prompt
     assert not any(word in prompt for word in ("too early", "arr", "Pirates", "ancient"))
     assert f"chats: [{chat}]\n" in (world.dir / f"{DAY}.md").read_text(encoding="utf-8")
+
+
+async def test_after_midnight_it_is_still_the_same_evening(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.say(world.history.create_chat("Companion"), "user", "good film", NOW)
+    world.now = NOW + timedelta(hours=3, minutes=30)
+    assert (await world.diary._write_today())["day"] == DAY  # noqa: SLF001
+    [(_system, prompt, _kw)] = world.model.calls
+    assert f"Today is Tuesday, {DAY}." in prompt and "good film" in prompt
 
 
 async def test_nothing_today(tmp_path: Path) -> None:

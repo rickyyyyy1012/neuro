@@ -158,7 +158,7 @@ async def test_only_impressions_are_replaced(world: World) -> None:
 
 
 async def test_lessons_are_checked_dropped_and_limited(world: World) -> None:
-    world.learned.change_lessons([f"Do old {n}" for n in range(MAX_LESSONS)], [])
+    world.learned.change_lessons([f"Do old {n}" for n in range(MAX_LESSONS)], [], inferred=True)
     world.say()
     entry = await world.run(drop_lessons=[1, 99, "x"], lessons=[
         lesson("Do old 5"), lesson("Do it", []), lesson("Respect them"), lesson(None), lesson("Do " + "x" * 160),

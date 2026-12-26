@@ -13,8 +13,8 @@ what the user says now is like one of their points.
 - An exchange leaves ``episodes_waiting.jsonl`` only once its conversation is in the file. So nothing is lost by a failed call or a
   restart, and nothing is covered twice.
 - Roleplays, slash commands and screen watching are not in there, and of an answer from the web only that there was one.
-- What the owner made Neuro forget is not written down again, and a point that says the same as a forgotten fact is not shown, for as
-  long as the fact is forgotten (``MemoryStore.forgotten_episode_points``). Nothing is deleted: restoring the fact brings it back.
+- What the owner made Neuro forget is not written down again, and an older point that says the same as a forgotten fact is not shown, for
+  as long as the fact is forgotten (``MemoryStore.forgotten_episode_points``). Nothing is deleted: restoring the fact brings it back.
 - The owner sees the notes in the desktop app, and can hide a conversation there (``core/features/memory_list.py``).
 - Without ``episodes.jsonl``, the first start takes the last few conversations from the chat history. Older ones are left out.
 
@@ -33,7 +33,8 @@ import sys
 from typing import Any
 
 from core.features._registry import FeatureContext
-from core.features.reflection import read_forgotten
+from core.features._retry import Backoff
+from core.features.consolidation import read_forgotten
 from core.history import ChatHistory, one_line, parse_ts
 from core.learned import Learned
 
@@ -43,8 +44,7 @@ JOIN_WITHIN = timedelta(hours=12)  # a shorter one is the beginning of the next,
 LONG = 24  # exchanges. The prompt shows the last 15, so of a conversation this long
 PART = 16  # the first ones are noted while it is still going on
 PAUSE = timedelta(minutes=5)  # between two calls
-RETRY_AFTER = timedelta(hours=1)  # doubled with each failure for the same conversation
-MAX_RETRY_AFTER = timedelta(hours=24)
+MAX_RETRY_AFTER = timedelta(hours=24)  # for the same conversation, see ``_retry.py``
 BACKFILL_CONVERSATIONS = 25  # one request each, or a few if it was long, with ``PAUSE`` in between
 BACKFILL_EXCHANGES = 500
 
@@ -262,7 +262,7 @@ class Episodes:
         self._schema = schema
         self._running = False
         self._not_before: datetime | None = None
-        self._failed: dict[tuple[str, datetime], tuple[int, datetime]] = {}  # chat and start -> how often, and when to try again
+        self._failed: dict[tuple[str, datetime], Backoff] = {}  # by chat and start
         self._indexed = 0  # lines of the file whose points are in the database
 
     async def tick(self, now: datetime) -> None:
@@ -329,7 +329,7 @@ class Episodes:
             gone = self.ctx.history is not None and not self.ctx.history.exists(part[0].chat_id)
             if key in done or gone or len(part) < MIN_EXCHANGES:
                 useless.update(exchange.number for exchange in part)
-            elif not found and now >= self._failed.get((part[0].chat_id, part[0].at), (0, now))[1]:
+            elif not found and not ((failed := self._failed.get((part[0].chat_id, part[0].at))) and failed.waiting(now)):
                 found = part
         if useless:
             learned.drop_waiting(useless)
@@ -363,8 +363,7 @@ class Episodes:
             })
             learned.drop_waiting({exchange.number for exchange in talk})
         except Exception as exc:  # noqa: BLE001 - the exchanges are still waiting, and it is tried again later
-            times = self._failed.get(key, (0, now))[0] + 1
-            self._failed[key] = (times, now + min(MAX_RETRY_AFTER, RETRY_AFTER * 2 ** min(times - 1, 5)))
+            self._failed.setdefault(key, Backoff(MAX_RETRY_AFTER)).failed(exc, now)
             self._log({**entry, "ok": False, "error": type(exc).__name__})
             return
         self._failed.pop(key, None)

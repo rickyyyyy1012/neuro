@@ -8,19 +8,22 @@ replaces gets ``superseded_by``, and is not found in a search any more.
 A fact that the owner pinned on the brain page has the topic ``PINNED``. It keeps that topic and the highest importance, and
 is never replaced; another fact may be merged into it.
 
+It also gets what each speaker made Neuro forget, so that it leaves the notes and questions too. A forgetting is a reason for a pass even
+without a new fact, if there is anything written that it could be in.
+
 The model can be wrong, and facts are partly the words of Discord guests. So nothing it says is used unchecked: only
 ids that were sent, never across two speakers, never an older fact in place of a newer one, and no merge that would lose a name or a number.
 
-``memory/consolidation.json`` has ``last_run`` (the dashboard shows it) and ``failed_at``. ``logs/consolidation.log`` has
+``memory/consolidation.json`` has ``last_run`` (the dashboard shows it) and ``failed_at``, see ``_retry.py``. ``logs/consolidation.log`` has
 one JSON line per pass, with counts only.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -30,9 +33,10 @@ import sys
 from typing import Any
 
 from core.features._registry import FeatureContext
+from core.features._retry import Backoff
 from core.history import one_line, parse_ts
 from core.learned import IMPRESSION, MAX_QUESTIONS, QUESTION_MAX_CHARS, RELATIONSHIP_MAX_WORDS, Learned, valid_speaker
-from core.memory import DEFAULT_IMPORTANCE
+from core.memory import DEFAULT_IMPORTANCE, FORGOTTEN, OWNER, PINNED  # PINNED: only the owner gives it (core/features/brain_ui.py), never the model
 
 INPUT_MAX_CHARS = 40_000  # about 10,000 tokens; the whole prompt must stay below 15,000
 NEW_FACTS_MAX_CHARS = 30_000  # the rest is for older facts, or there would be nothing to compare the new ones with
@@ -41,7 +45,10 @@ MAX_KNOWN_FACTS = 150
 NEAREST_FACTS = 8  # known facts per new one that are sent first, as one of them may say the same or be out of date now
 FACT_MAX_CHARS = 1000
 MAX_OUTPUT_TOKENS = 8192
-PAUSE = timedelta(hours=1)  # after a failure, and between two passes on the same day
+PAUSE = timedelta(hours=1)  # between two passes on the same day
+FORGOTTEN_MAX_CHARS = 6000  # of what was forgotten, in a prompt
+FORGOTTEN_LINE_CHARS = 300  # of one entry of it
+NOTES_FORGOTTEN_MAX_CHARS = 3000  # here, where every speaker has a list
 MAX_TOPICS = 4
 LABEL_MAX_CHARS = 40  # of a topic, a category or a relation
 MAX_NEW_QUESTIONS = 2  # per speaker and pass
@@ -50,7 +57,6 @@ COPY_MIN_CHARS = 12  # a shorter fact is too likely to be part of a sentence by 
 _ID_RE = re.compile(r"[0-9]{5,}")
 _WORD_RE = re.compile(r"\w+")
 
-PINNED = "pinned"  # only the owner gives this topic (core/features/brain_ui.py), never the model
 MAX_IMPORTANCE = 5.0
 
 CURRENT = "kind = 'fact' AND superseded_by IS NULL"
@@ -75,9 +81,13 @@ in the new one.
 personal facts, nothing that hints at who taught you. At most 20 lines of at most 100 characters. Your list replaces the \
 old one, so return the complete list; an empty list keeps the old one.
 - relationship_notes: how things are between Neuro and one speaker, at most {RELATIONSHIP_MAX_WORDS} words, only from \
-that speaker's facts and old note. It replaces the old note. Leave a speaker out if nothing changed.
+that speaker's facts and old note. It replaces the old note. Leave a speaker out if nothing changed. How Neuro talks is a setting \
+that they can switch: leave out her tone, her affection and any role of hers, such as partner or best friend, also where the old note has it.
 - curiosity: at most {MAX_NEW_QUESTIONS} new questions per speaker that Neuro would really like to ask them, about \
 something their facts leave open. Not one that is already there.
+- old_questions: the open questions, word for word, that the facts answer by now, or that no longer make sense.
+- What is listed as "Forgotten on purpose" must not be in any note or question, in any wording; nor that they asked to forget it. If an old \
+note has it, return that note without it. If an open question is about it, list it in old_questions.
 
 When in doubt, leave it out: every list may be empty.
 """
@@ -106,6 +116,7 @@ def build_schema() -> Any:
         "notes_to_self": strings,
         "relationship_notes": objects(speaker_id=text, note=text),
         "curiosity": objects(speaker_id=text, question=text),
+        "old_questions": objects(speaker_id=text, question=text),
     }
     return types.Schema(type=T.OBJECT, properties=lists, required=list(lists), property_ordering=list(lists))
 
@@ -135,10 +146,44 @@ def new_fact_count(conn: sqlite3.Connection) -> int:
     return int(conn.execute(query).fetchone()[0])
 
 
-def read_facts(conn: sqlite3.Connection) -> list[Fact]:
+def read_forgotten(conn: sqlite3.Connection, speaker_id: str = OWNER, max_chars: int | None = FORGOTTEN_MAX_CHARS) -> list[str]:
+    """What a speaker made Neuro forget: facts, then notes on conversations, each the last forgotten first. None = all of it.
+
+    What was forgotten before there was ``forgotten_at`` counts as older. A fact that was told again since is not forgotten any more.
+    """
+    rows = conn.execute(
+        "SELECT content FROM memory_entries WHERE kind IN ('fact', 'episode') AND speaker_id = ?1 AND superseded_by = ?2 "
+        "AND (kind, content) NOT IN (SELECT kind, content FROM memory_entries WHERE speaker_id = ?1 AND superseded_by IS NULL) "
+        "ORDER BY kind = 'fact' DESC, COALESCE(forgotten_at, '') DESC, id DESC",
+        (speaker_id, FORGOTTEN),
+    )
+    found: list[str] = []
+    left = max_chars
+    for content in dict.fromkeys(str(row[0]) for row in rows):
+        if left is not None:
+            left -= min(len(content), FORGOTTEN_LINE_CHARS) + 5  # what is around it in the prompt
+            if left < 0:
+                break
+        found.append(content)
+    return found
+
+
+def forgotten_since(conn: sqlite3.Connection, last: datetime | None) -> set[str]:
+    """The speakers who made Neuro forget something after ``last``."""
+    rows = conn.execute(
+        "SELECT speaker_id, MAX(forgotten_at) FROM memory_entries WHERE superseded_by = ? AND forgotten_at IS NOT NULL GROUP BY speaker_id",
+        (FORGOTTEN,),
+    )
+    return {
+        str(speaker) for speaker, stamp in rows
+        if valid_speaker(str(speaker)) and (at := parse_ts(stamp)) is not None and (last is None or at > last)
+    }
+
+
+def read_facts(conn: sqlite3.Connection, also: Collection[str] = ()) -> list[Fact]:
     """The oldest new facts, then the known ones: first those that are most like a new one, then by importance and age.
 
-    Without the first, a memory with more facts than fit would never compare a new fact with the old one that it corrects.
+    ``also``: speakers whose known facts matter although they have no new one. Without those most like a new one, a memory with more facts than fit would never compare a new fact with the old one that it corrects.
     """
     columns = "id, speaker_id, content, ts, importance"
     fresh = conn.execute(
@@ -156,7 +201,7 @@ def read_facts(conn: sqlite3.Connection) -> list[Fact]:
         f"SELECT {columns} FROM memory_entries WHERE {CURRENT} AND consolidated_at IS NOT NULL "
         "ORDER BY id IN (SELECT value FROM json_each(?)) DESC, speaker_id IN (SELECT value FROM json_each(?)) DESC, "
         "importance DESC, ts DESC, id DESC LIMIT ?",
-        (json.dumps(sorted(near)), json.dumps(sorted({str(row[1]) for row in fresh})), MAX_KNOWN_FACTS),
+        (json.dumps(sorted(near)), json.dumps(sorted({*also, *(str(row[1]) for row in fresh)})), MAX_KNOWN_FACTS),
     ).fetchall()
     return [
         Fact(int(row[0]), str(row[1]), str(row[2]), str(row[3]), DEFAULT_IMPORTANCE if row[4] is None else row[4], is_new)
@@ -164,23 +209,39 @@ def read_facts(conn: sqlite3.Connection) -> list[Fact]:
     ]
 
 
-def build_input(facts: Iterable[Fact], learned: Learned) -> tuple[str, list[Fact]]:
-    """The prompt's text and the facts that are in it. New ones that do not fit wait for the next pass."""
+def build_input(
+    facts: Iterable[Fact], learned: Learned, forgotten: Mapping[str, Sequence[str]] | None = None, also: Collection[str] = (),
+) -> tuple[str, list[Fact]]:
+    """The prompt's text and the facts that are in it. New ones that do not fit wait for the next pass.
+
+    ``forgotten``: what each speaker made Neuro forget. ``also``: speakers who are in it even without a fact.
+    """
     questions = learned.curiosity()
     start = f"Notes to self now:\n{learned.notes() or '(none)'}\n"
     used = len(CONSOLIDATION_PROMPT) + len(start)
     groups: dict[str, list[Fact]] = {}
     headers: dict[str, str] = {}
     full: set[bool] = set()
+
+    def header_of(speaker: str) -> str:
+        gone = [one_line(text, FORGOTTEN_LINE_CHARS) for text in (forgotten or {}).get(speaker, ())]
+        return (
+            f"\nSpeaker {speaker}\n"
+            f"Relationship note now: {json.dumps(learned.relationship(speaker), ensure_ascii=False)}\n"
+            f"Open questions now: {json.dumps(questions.get(speaker, []), ensure_ascii=False)}\n"
+            + (f"Forgotten on purpose: {json.dumps(gone, ensure_ascii=False)}\n" if gone else "")
+        )
+
+    for speaker in sorted(also, key=lambda who: (who != OWNER, who)):
+        header = header_of(speaker)
+        if used + len(header) <= NEW_FACTS_MAX_CHARS:
+            headers[speaker] = header
+            used += len(header)
     for fact in facts:
         if fact.is_new in full:
             continue
         speaker = fact.speaker_id
-        header = headers.get(speaker) or (
-            f"\nSpeaker {speaker}\n"
-            f"Relationship note now: {json.dumps(learned.relationship(speaker), ensure_ascii=False)}\n"
-            f"Open questions now: {json.dumps(questions.get(speaker, []), ensure_ascii=False)}\n"
-        )
+        header = headers.get(speaker) or header_of(speaker)
         cost = len(fact.line) + (0 if speaker in headers else len(header))
         if used + cost > (NEW_FACTS_MAX_CHARS if fact.is_new else INPUT_MAX_CHARS):
             full.add(fact.is_new)
@@ -188,7 +249,7 @@ def build_input(facts: Iterable[Fact], learned: Learned) -> tuple[str, list[Fact
         used += cost
         headers[speaker] = header
         groups.setdefault(speaker, []).append(fact)
-    text = start + "".join(headers[who] + "".join(fact.line for fact in group) for who, group in groups.items())
+    text = start + "".join(header + "".join(fact.line for fact in groups.get(who, ())) for who, header in headers.items())
     return text, [fact for group in groups.values() for fact in group]
 
 
@@ -285,7 +346,8 @@ def plan_replacements(
     """
     texts = texts or {}
     replaced: dict[int, int] = {}
-    for kind, old_key, new_key in (("merges", "drop", "keep"), ("supersedes", "old", "new")):
+    # The first word on a pair counts. If the model lists one under both, the older fact is out of date: keeping it would hide the newer.
+    for kind, old_key, new_key in (("supersedes", "old", "new"), ("merges", "drop", "keep")):
         for item in _items(raw, kind, tally):
             old, new = item.get(old_key), item.get(new_key)
             ok = (
@@ -368,24 +430,30 @@ def apply_to_database(conn: sqlite3.Connection, raw: Mapping[str, Any], sent: Se
     return tally
 
 
-def _copies(text: str, facts: Iterable[Fact]) -> bool:
+def _copies(text: str, facts: Iterable[str]) -> bool:
     """Whether ``text`` repeats one of these facts word for word."""
     flat = one_line(text, len(text)).casefold()
-    return any(len(f.text) >= COPY_MIN_CHARS and one_line(f.text, len(f.text)).casefold() in flat for f in facts)
+    return any(len(fact) >= COPY_MIN_CHARS and one_line(fact, len(fact)).rstrip(".").casefold() in flat for fact in facts)
 
 
-def apply_to_files(learned: Learned, raw: Mapping[str, Any], sent: Sequence[Fact], owner_name: str, tally: Tally) -> None:
-    """The notes. The prompt forbids to mix speakers; what can be checked of that is checked here."""
-    speakers = {fact.speaker_id for fact in sent if valid_speaker(fact.speaker_id)}
+def apply_to_files(
+    learned: Learned, raw: Mapping[str, Any], sent: Sequence[Fact], owner_name: str, tally: Tally,
+    forgotten: Mapping[str, Sequence[str]] | None = None, today: date | None = None,
+) -> None:
+    """The notes. The prompt forbids to mix speakers, and to bring back what was ``forgotten``; what can be checked of that is checked here."""
+    gone = forgotten or {}
+    all_gone = [text for texts in gone.values() for text in texts]
+    speakers = {speaker for speaker in (*(fact.speaker_id for fact in sent), *gone) if valid_speaker(speaker)}
     owner = re.compile(rf"\b{re.escape(owner_name)}\b", re.IGNORECASE)
 
     def is_general(note: Any) -> bool:
-        return bool(_text(note, 200)) and not (_ID_RE.search(note) or owner.search(note) or _copies(note, sent))
+        return bool(_text(note, 200)) and not (_ID_RE.search(note) or owner.search(note)
+                                              or _copies(note, (*(fact.text for fact in sent), *all_gone)))
 
     def about(item: Mapping[str, Any], text: str) -> bool:
         speaker = item.get("speaker_id")
         return bool(text) and isinstance(speaker, str) and speaker in speakers and not _copies(
-            text, (fact for fact in sent if fact.speaker_id != speaker)
+            text, (*(fact.text for fact in sent if fact.speaker_id != speaker), *gone.get(speaker, ()))
         )
 
     listed = raw.get("notes_to_self")
@@ -394,6 +462,8 @@ def apply_to_files(learned: Learned, raw: Mapping[str, Any], sent: Sequence[Fact
         listed = None
     if notes := [_text(note, 200) for note in listed or [] if tally.note("notes_to_self", is_general(note))]:
         learned.write_notes(notes)
+    elif any(_copies(line, all_gone) for line in learned.notes().splitlines()):  # an empty list means "as before", but not for this
+        learned.write_notes([line for line in learned.notes().splitlines() if not _copies(line, all_gone)])
 
     for item in _items(raw, "relationship_notes", tally):
         note = _text(item.get("note"), 2000)
@@ -401,22 +471,34 @@ def apply_to_files(learned: Learned, raw: Mapping[str, Any], sent: Sequence[Fact
             learned.write_relationship(item["speaker_id"], note)
 
     questions = learned.curiosity()  # as it is now: Neuro may have asked one during the model call
-    added: Counter[str] = Counter()
+    before = {speaker: list(mine) for speaker, mine in questions.items()}
+    for speaker, mine in questions.items():
+        mine[:] = [question for question in mine if not _copies(question, gone.get(speaker, ()))]
+    for item in _items(raw, "old_questions", tally):
+        speaker, question = item.get("speaker_id"), _text(item.get("question"), QUESTION_MAX_CHARS).casefold()
+        mine = questions.get(speaker, []) if isinstance(speaker, str) and speaker in speakers else []
+        old = [known for known in mine if known.casefold() == question]
+        if tally.note("old_questions", bool(old)):
+            mine[:] = [known for known in mine if known not in old]
+    added: dict[str, list[str]] = {}
     for item in _items(raw, "curiosity", tally):
         question = _text(item.get("question"), QUESTION_MAX_CHARS)
         ok = about(item, question)
         if ok:
             speaker = item["speaker_id"]
             mine = questions.setdefault(speaker, [])
-            ok = (
-                added[speaker] < MAX_NEW_QUESTIONS and len(mine) < MAX_QUESTIONS
-                and question.casefold() not in (known.casefold() for known in mine)
-            )
+            fresh = added.setdefault(speaker, [])
+            ok = len(fresh) < MAX_NEW_QUESTIONS and question.casefold() not in (
+                known.casefold() for known in (*mine, *before.get(speaker, ())))
         if tally.note("curiosity", ok):
+            if len(mine) >= MAX_QUESTIONS:  # one that she did not ask in all this time makes room
+                mine.remove(learned.most_offered(speaker, [known for known in mine if known not in fresh]))
             mine.append(question)
-            added[speaker] += 1
-    if added:
+            fresh.append(question)
+    if {speaker: mine for speaker, mine in questions.items() if mine} != before:
         learned.write_curiosity(questions)
+    if today is not None:
+        learned.expire_questions(today)
 
 
 # ----------------------------------------------------------------- the feature
@@ -429,7 +511,7 @@ class Consolidation:
         self.log_path = Path(ctx.logs_dir) / "consolidation.log"
         self._schema = schema
         self._running = False
-        self._last_run, self._failed_at = self._load_state()
+        self._last_run, self._backoff = self._load_state()
 
     async def tick(self, now: datetime) -> None:
         if self._running or not self._due(now):
@@ -446,18 +528,30 @@ class Consolidation:
         settings, memory = self.ctx.config.consolidation, self.ctx.memory
         if not settings.enabled or memory is None or not memory.enabled or memory.connection is None:
             return False
-        if self._within_pause(self._failed_at, now):
+        if self._backoff.waiting(now):
             return False
-        new = new_fact_count(memory.connection)
-        if new == 0:
+        new, last = new_fact_count(memory.connection), self._last(now)
+        if new == 0 and not self._to_rewrite(now):
             return False
-        last = self._last_run if self._last_run is None or self._last_run <= now else None  # the clock was wrong
         tonight = now.replace(hour=min(23, max(0, settings.hour_local)), minute=0, second=0, microsecond=0)
         nightly = now >= tonight and (last is None or last < tonight)
         enough = new >= settings.min_new_facts and not self._within_pause(last, now)
         if not (nightly or enough):
             return False
         return self.ctx.quota is None or self.ctx.quota.can_proactive(now)
+
+    def _last(self, now: datetime) -> datetime | None:
+        return self._last_run if self._last_run is None or self._last_run <= now else None  # the clock was wrong
+
+    def _to_rewrite(self, now: datetime) -> set[str]:
+        """The speakers who made her forget something since the last pass, if it can be in anything that a pass writes."""
+        memory = self.ctx.memory
+        learned: Learned = memory.learned
+        found = forgotten_since(memory.connection, self._last(now))
+        if not found or learned.notes():
+            return found
+        questions = learned.curiosity()
+        return {speaker for speaker in found if learned.relationship(speaker) or questions.get(speaker)}
 
     @staticmethod
     def _within_pause(since: datetime | None, now: datetime) -> bool:
@@ -467,7 +561,11 @@ class Consolidation:
 
     async def _run(self, now: datetime) -> None:
         memory = self.ctx.memory
-        text, sent = build_input(read_facts(memory.connection), memory.learned)
+        rewrite = self._to_rewrite(now)
+        facts = read_facts(memory.connection, rewrite)
+        speakers = {speaker for speaker in (*rewrite, *(fact.speaker_id for fact in facts))}
+        forgotten = {speaker: read_forgotten(memory.connection, speaker, NOTES_FORGOTTEN_MAX_CHARS) for speaker in speakers}
+        text, sent = build_input(facts, memory.learned, forgotten, rewrite)
         entry: dict[str, Any] = {
             "ts": now.isoformat(), "new": sum(fact.is_new for fact in sent), "known": sum(not f.is_new for f in sent),
         }
@@ -484,33 +582,37 @@ class Consolidation:
                 raise RuntimeError("the memory was closed")
             tally = apply_to_database(memory.connection, raw, sent, now)
         except Exception as exc:  # noqa: BLE001 - whatever it was: nothing has changed, and it is tried again later
-            self._failed_at = now
+            self._backoff.failed(exc, now)
             self._log({**entry, "ok": False, "error": type(exc).__name__})
             self._save_state()
             return
-        self._last_run, self._failed_at = now, None
+        self._last_run = now
+        self._backoff.succeeded()
         try:
-            apply_to_files(memory.learned, raw, sent, self.ctx.config.discord.owner_name, tally)
-        except (OSError, ValueError) as exc:  # the database is done, so the pass is not repeated for the notes
+            # All of it, and as it is now: something may have been forgotten while the model was thinking.
+            asked = {*rewrite, *(fact.speaker_id for fact in sent)}
+            forgotten = {speaker: read_forgotten(memory.connection, speaker, None) for speaker in asked}
+            apply_to_files(memory.learned, raw, sent, self.ctx.config.discord.owner_name, tally, forgotten, now.date())
+        except (OSError, ValueError, sqlite3.Error) as exc:  # the database is done, so the pass is not repeated for the notes
             entry["files_error"] = type(exc).__name__
         self._log({**entry, "ok": True, "applied": dict(tally.applied), "ignored": dict(tally.ignored)})
         self._save_state()
 
     # --------------------------------------------------------------- files
 
-    def _load_state(self) -> tuple[datetime | None, datetime | None]:
+    def _load_state(self) -> tuple[datetime | None, Backoff]:
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return None, None
-        return (parse_ts(raw.get("last_run")), parse_ts(raw.get("failed_at"))) if isinstance(raw, dict) else (None, None)
+            raw = None
+        return (parse_ts(raw.get("last_run")), Backoff.load(raw)) if isinstance(raw, dict) else (None, Backoff())
 
     def _save_state(self) -> None:
-        state = {"last_run": self._last_run, "failed_at": self._failed_at}
+        state = {"last_run": self._last_run and self._last_run.isoformat(), **self._backoff.state()}
         tmp = self.state_path.with_name(self.state_path.name + ".tmp")
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps({k: v and v.isoformat() for k, v in state.items()}), encoding="utf-8")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
             os.replace(tmp, self.state_path)
         except OSError as exc:  # until the service stops, this object still knows
             print(f"consolidation: state not saved ({type(exc).__name__})", file=sys.stderr)
