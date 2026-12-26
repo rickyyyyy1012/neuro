@@ -492,10 +492,11 @@ async def test_actions_change_one_fact_and_the_page_shows_it(tmp_path: Path, sto
         now = rows(store)
         for row in (*now.values(), *expected.values()):  # the search above counts as a use
             del row["last_retrieved"], row["retrieve_count"]
+        assert now[2].pop("forgotten_at") and expected[2].pop("forgotten_at") is None
         assert now == expected
         assert await act(session, "restore", "mem:2") == (200, {"ok": True})
         assert set(await shown(session)) == {"mem:1", "mem:2", "mem:5"}
-    assert rows(store)[2]["superseded_by"] is None and rows(store)[2]["importance"] == 2.0
+    assert rows(store)[2]["superseded_by"] is None and rows(store)[2]["forgotten_at"] is None and rows(store)[2]["importance"] == 2.0
     assert len(rows(store)) == len(before) and store.vector_count() == vectors
 
 

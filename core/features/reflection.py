@@ -1,6 +1,6 @@
 """Nightly reflection: Neuro reads what she and the owner said, and thinks about it once.
 
-One model call a day after ``[reflection] hour_local``, when at least ``min_exchanges`` are waiting. It may give
+One model call a day after ``[reflection] hour_local``, when at least ``min_exchanges`` are waiting and nothing was said for a while. It may give
 
 - **insights**: something about the owner that nobody said, but that follows from several things. Each is stored as a fact that starts
   with ``IMPRESSION``, linked to the facts it is based on. A newer insight can replace an older one.
@@ -10,14 +10,15 @@ One model call a day after ``[reflection] hour_local``, when at least ``min_exch
 ``memory/reflections/``::
 
     pending.jsonl     the exchanges since the last reflection (written by the brain through ``core/learned.py``)
-    lessons.md        the lessons now, one per line; may be edited by hand
+    lessons.md        the lessons now, one per line; may be edited by hand. "[you said]" in front: the owner's own words, so no pass touches it
     YYYY-MM-DD.md     what came out that night, with the evidence. Only for the owner to read
 
 The model can be wrong. So an insight or a lesson without evidence that was really sent is dropped, only impressions can be
 replaced, never what the owner said, and what the owner made her forget is not concluded again. The exchanges are the owner's only,
 and leave out roleplays, slash commands, screen watching and turns with a web search (``CompanionBrain``).
 
-``memory/reflection.json`` has ``last_run``, ``failed_at`` and ``more`` (some exchanges did not fit). ``logs/reflection.log`` has one
+``memory/reflection.json`` has ``last_run``, ``failed_at`` (see ``_retry.py``) and ``more`` (some exchanges did not fit). If Gemini's filters
+refuse the exchanges again and again, ``blocked`` counts that, and ``at_most`` is how many are sent now, to find the one they do not like. ``logs/reflection.log`` has one
 JSON line per pass, with counts only.
 """
 
@@ -35,14 +36,14 @@ import sys
 from typing import Any
 
 from core.features._registry import FeatureContext
-from core.features.brain_ui import FORGOTTEN
-from core.features.consolidation import CURRENT, is_pinned
+from core.features._retry import Backoff
+from core.features.consolidation import CURRENT, is_pinned, read_forgotten
 from core.history import one_line, parse_ts
 from core.learned import IMPRESSION, OWNER, Learned, read_lesson
 
 INPUT_MAX_CHARS = 40_000  # about 10,000 tokens; the whole prompt must stay below 15,000
 FACTS_MAX_CHARS = 10_000
-FORGOTTEN_SHOWN = 30
+IMPRESSIONS_MAX_CHARS = FACTS_MAX_CHARS // 3  # of those. They become more every night, and she must not build on guesses only
 USER_MAX_CHARS = 600  # of one message in the prompt
 NEURO_MAX_CHARS = 300
 FACT_MAX_CHARS = 300
@@ -53,7 +54,9 @@ MAX_NEW_LESSONS = 2
 MIN_EVIDENCE = 2  # for an insight: one thing that was said is a fact, not a pattern
 MAX_OUTPUT_TOKENS = 8192  # the thinking counts too
 THINKING_LEVEL = "MEDIUM"  # a chat reply must be quick, this need not be
-PAUSE = timedelta(hours=1)  # after a failure, and between two passes for one long day
+PAUSE = timedelta(hours=1)  # between two passes for one long day
+QUIET = timedelta(minutes=30)  # since the last message: not in the middle of a conversation
+MAX_BLOCKED = 3  # so often the filters may refuse all of the exchanges, before fewer are sent
 
 REFLECTION_PROMPT = f"""\
 You are the reflective side of Neuro, a sharp-tongued, playful AI companion. Her day with her user is over. You get what they \
@@ -76,6 +79,7 @@ exchanges: the numbers where the reaction shows. A plain "ok" or "thx" is no rea
   - About subjects, timing, length, questions and jokes. Not about her character or tone: those are a setting. Never that she should \
 agree more or flatter.
 - drop_lessons: the numbers of lessons that this day proved wrong.
+- A lesson marked (their own words) is what the user asked for outright. Never drop it, and never give a lesson that says otherwise.
 
 An ordinary day teaches nothing new. Then every list is empty, which is better than something obvious or far-fetched.
 """
@@ -117,6 +121,7 @@ class Material:
     more: bool  # some did not fit
     facts: dict[int, str]
     lessons: list[str]
+    corrections: list[str] = field(default_factory=list)  # those of the lessons that are the user's own words
 
 
 def _quoted(text: str, limit: int) -> str:
@@ -138,31 +143,27 @@ def read_owner_facts(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
     ).fetchall()
 
 
-def read_forgotten(conn: sqlite3.Connection) -> list[str]:
-    """What the owner made her forget, facts and notes on conversations, the newest first."""
-    rows = conn.execute(
-        "SELECT content FROM memory_entries WHERE kind IN ('fact', 'episode') AND speaker_id = ? AND superseded_by = ? ORDER BY id DESC LIMIT ?",
-        (OWNER, FORGOTTEN, FORGOTTEN_SHOWN),
-    ).fetchall()
-    return [str(row[0]) for row in rows]
-
-
-def build_input(conn: sqlite3.Connection, learned: Learned, now: datetime) -> Material:
-    """The prompt's text. Exchanges that do not fit wait for the next pass; the first one always fits."""
+def build_input(conn: sqlite3.Connection, learned: Learned, now: datetime, at_most: int | None = None) -> Material:
+    """The prompt's text. Exchanges that do not fit, or are more than ``at_most``, wait for the next pass; the first one always fits."""
     facts: dict[int, str] = {}
     lines: list[str] = []
-    left = FACTS_MAX_CHARS
+    left, left_for_impressions = FACTS_MAX_CHARS, IMPRESSIONS_MAX_CHARS
     for entry_id, content, ts in read_owner_facts(conn):
         line = f"- id {entry_id} | {ts[:10]} | {_quoted(content, FACT_MAX_CHARS)}\n"
-        if len(line) > left:
+        if str(content).startswith(IMPRESSION):
+            left_for_impressions -= len(line)
+            if left_for_impressions < 0:
+                continue
+        elif len(line) > left:
             break
         left -= len(line)
         facts[int(entry_id)] = str(content)
         lines.append(line)
-    lessons = learned.lessons()
+    lessons, corrections = learned.lessons(), learned.corrections()
     text = f"Now: {now:%A %Y-%m-%d %H:%M}\n\nFacts about the user:\n{''.join(lines) or '(none)'}\n"
     text += "\nForgotten on purpose:\n" + ("".join(f"- {_quoted(t, FACT_MAX_CHARS)}\n" for t in read_forgotten(conn)) or "(nothing)\n")
-    text += "\nLessons now:\n" + ("".join(f"{n}. {lesson}\n" for n, lesson in enumerate(lessons, 1)) or "(none)\n")
+    text += "\nLessons now:\n" + ("".join(
+        f"{n}. {lesson}{' (their own words)' if lesson in corrections else ''}\n" for n, lesson in enumerate(lessons, 1)) or "(none)\n")
     text += "\nExchanges, oldest first:\n"
 
     left = INPUT_MAX_CHARS - len(REFLECTION_PROMPT) - len(text)
@@ -175,13 +176,13 @@ def build_input(conn: sqlite3.Connection, learned: Learned, now: datetime) -> Ma
                 f"e{number} | {_when(turn['ts'], now)}\n  User: {_quoted(turn['user'], USER_MAX_CHARS)}\n"
                 f"  Neuro: {_quoted(turn['neuro'], NEURO_MAX_CHARS)}\n"
             )
-            if len(block) > left:
+            if len(block) > left or len(exchanges) == at_most:
                 break
             left -= len(block)
             text += block
             exchanges[number] = turn
         used = number
-    return Material(text, exchanges, used, used < len(waiting), facts, lessons)
+    return Material(text, exchanges, used, used < len(waiting), facts, lessons, corrections)
 
 
 # ------------------------------------------------------------------ the answer
@@ -247,7 +248,7 @@ def check(raw: Mapping[str, Any], sent: Material, forgotten: Sequence[str]) -> C
         found.insights.append(Insight(IMPRESSION + text, exchanges, [fact for fact in facts if fact != old], old))
 
     numbered = dict(enumerate(sent.lessons, 1))
-    found.dropped = [numbered[n] for n in _known(raw.get("drop_lessons"), numbered)]
+    found.dropped = [numbered[n] for n in _known(raw.get("drop_lessons"), numbered) if numbered[n] not in sent.corrections]
     known = {_key(lesson) for lesson in sent.lessons}
     for item in _objects(raw, "lessons"):
         lesson = read_lesson(item.get("lesson"))
@@ -307,7 +308,12 @@ class Reflection:
         self.log_path = Path(ctx.logs_dir) / "reflection.log"
         self._schema = schema
         self._running = False
-        self._last_run, self._failed_at, self._more = self._load_state()
+        self._last_run: datetime | None = None
+        self._more = False
+        self._blocked = 0
+        self._at_most: int | None = None  # exchanges per pass, while the filters refuse them all together
+        self._backoff = Backoff()
+        self._load_state()
 
     async def tick(self, now: datetime) -> None:
         if self._running or not self._due(now):
@@ -323,12 +329,16 @@ class Reflection:
         if not settings.enabled or memory is None or not memory.enabled or memory.connection is None:
             return False
         last = self._last_run if self._last_run is None or self._last_run <= now else None  # the clock was wrong
-        if any(since is not None and timedelta(0) <= now - since < PAUSE for since in (last, self._failed_at)):
+        if self._backoff.waiting(now) or (last is not None and now - last < PAUSE):
             return False
         tonight = now.replace(hour=min(23, max(0, settings.hour_local)), minute=0, second=0, microsecond=0)
         if not (self._more or (now >= tonight and (last is None or last < tonight))):
             return False
-        if len(memory.learned.waiting_reflection()) < (1 if self._more else max(1, settings.min_exchanges)):
+        waiting = memory.learned.waiting_reflection()
+        if len(waiting) < (1 if self._more else max(1, settings.min_exchanges)):
+            return False
+        said_at = parse_ts(waiting[-1]["ts"])
+        if said_at is not None and timedelta(0) <= now - said_at < QUIET:
             return False
         return self.ctx.quota is None or self.ctx.quota.can_proactive(now)
 
@@ -337,7 +347,7 @@ class Reflection:
         learned: Learned = memory.learned
         entry: dict[str, Any] = {"ts": now.isoformat()}
         try:
-            sent = build_input(memory.connection, learned, now)
+            sent = build_input(memory.connection, learned, now, self._at_most)
             entry |= {"exchanges": len(sent.exchanges), "facts": len(sent.facts)}
             raw: Any = {}
             if sent.exchanges:
@@ -351,41 +361,65 @@ class Reflection:
                 raise TypeError("not a JSON object")
             if memory.connection is None:
                 raise RuntimeError("the memory was closed")
-            found = check(raw, sent, read_forgotten(memory.connection))
+            found = check(raw, sent, read_forgotten(memory.connection, max_chars=None))
             for insight in found.insights:
                 store_insight(memory, insight, now)
             if found.lessons or found.dropped:
-                learned.change_lessons([lesson.text for lesson in found.lessons], found.dropped)
+                learned.change_lessons([lesson.text for lesson in found.lessons], found.dropped, inferred=True)
             if text := describe(found, sent, now):
                 learned.write_reflection(now.date().isoformat(), text)
             learned.reflected(sent.used)
         except Exception as exc:  # noqa: BLE001 - the exchanges are still waiting, and it is tried again later
-            self._failed_at = now
+            if type(exc).__name__ == "GeminiBlockedError":  # by name: core/features does not import the provider
+                entry["skipped"] = self._was_blocked(learned, sent)
+                if self._blocked >= MAX_BLOCKED:
+                    self._backoff.succeeded()  # the next request is another one, so it need not wait longer and longer
+            self._backoff.failed(exc, now)
             self._log({**entry, "ok": False, "error": type(exc).__name__})
             self._save_state()
             return
-        self._last_run, self._failed_at = now, None
+        self._last_run = now
+        self._backoff.succeeded()
         self._more = sent.more
+        self._at_most = 2 * self._at_most if self._at_most and sent.more else None
+        self._blocked = self._blocked if self._at_most else 0
         self._log({
             **entry, "ok": True, "insights": len(found.insights), "replaced": sum(i.replaces is not None for i in found.insights),
             "lessons": len(found.lessons), "dropped": len(found.dropped), "ignored": dict(found.ignored),
         })
         self._save_state()
 
+    def _was_blocked(self, learned: Learned, sent: Material) -> int:
+        """The same exchanges would be refused for ever, and all later ones wait behind them. So half as many are sent each time, and
+        one that is refused alone is dropped. Returns how many were."""
+        self._blocked += 1
+        if self._blocked < MAX_BLOCKED:
+            return 0
+        if len(sent.exchanges) > 1:
+            self._at_most = len(sent.exchanges) // 2
+            return 0
+        learned.reflected(sent.used)
+        self._at_most, self._more = 2, sent.more
+        return 1
+
     # --------------------------------------------------------------- files
 
-    def _load_state(self) -> tuple[datetime | None, datetime | None, bool]:
+    def _load_state(self) -> None:
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return None, None, False
+            return
         if not isinstance(raw, dict):
-            return None, None, False
-        return parse_ts(raw.get("last_run")), parse_ts(raw.get("failed_at")), raw.get("more") is True
+            return
+        self._last_run, self._more, self._backoff = parse_ts(raw.get("last_run")), raw.get("more") is True, Backoff.load(raw)
+        blocked, at_most = raw.get("blocked"), raw.get("at_most")
+        if type(blocked) is int and blocked > 0:
+            self._blocked, self._at_most = blocked, at_most if type(at_most) is int and at_most > 0 else None
 
     def _save_state(self) -> None:
-        stamps = {"last_run": self._last_run, "failed_at": self._failed_at}
-        state = {**{k: v and v.isoformat() for k, v in stamps.items()}, "more": self._more}
+        state = {"last_run": self._last_run and self._last_run.isoformat(), **self._backoff.state(), "more": self._more}
+        if self._blocked:
+            state |= {"blocked": self._blocked, "at_most": self._at_most}
         tmp = self.state_path.with_name(self.state_path.name + ".tmp")
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)

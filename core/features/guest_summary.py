@@ -8,18 +8,18 @@ for a guest. Only that person's prompt gets it. It is for what lasts: single con
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 import sys
 
 from core.features._registry import FeatureContext
-from core.features.reflection import read_forgotten
+from core.features._retry import Backoff
+from core.features.consolidation import read_forgotten
 from core.history import one_line, parse_ts
 from core.learned import OWNER, SUMMARY_MAX_CHARS, TURN_MAX_CHARS, Learned
 
 INPUT_MAX_CHARS = 30_000  # about 7,500 tokens; the whole prompt must stay below 15,000
 SUMMARY_CHARS = 1200  # what is asked for. The model goes over it, and what is cut off is the newest, so the limit is higher
 MAX_OUTPUT_TOKENS = 4096  # thinking counts too
-RETRY_AFTER = timedelta(hours=1)
 
 SUMMARY_PROMPT = f"""\
 You keep the notes of Neuro, a sharp-tongued, playful AI companion, about one person it talks to. Update the \
@@ -76,7 +76,7 @@ def build_input(old_summary: str, turns: Sequence[dict[str, str]], forgotten: Se
 class GuestSummary:
     def __init__(self, ctx: FeatureContext) -> None:
         self.ctx = ctx
-        self._retry_at: dict[str, datetime] = {}
+        self._failed: dict[str, Backoff] = {}  # by speaker
         self._running = False  # two at once would both drop the exchanges that only one of them has read
 
     async def tick(self, now: datetime) -> None:
@@ -86,7 +86,7 @@ class GuestSummary:
             return
         learned: Learned = memory.learned
         for speaker_id in learned.waiting_speakers():
-            if speaker_id in self._retry_at and now < self._retry_at[speaker_id]:
+            if speaker_id in self._failed and self._failed[speaker_id].waiting(now):
                 continue
             turns = learned.waiting_turns(speaker_id)
             if len(turns) < every:
@@ -96,9 +96,9 @@ class GuestSummary:
             self._running = True
             try:
                 await self._summarise(learned, speaker_id, turns)
-                self._retry_at.pop(speaker_id, None)
+                self._failed.pop(speaker_id, None)
             except Exception as exc:  # noqa: BLE001 - the exchanges are still waiting
-                self._retry_at[speaker_id] = now + RETRY_AFTER
+                self._failed.setdefault(speaker_id, Backoff()).failed(exc, now)
                 print(f"summary: not written ({type(exc).__name__})", file=sys.stderr)
             finally:
                 self._running = False

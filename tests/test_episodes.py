@@ -188,7 +188,8 @@ async def test_a_failure_loses_nothing_and_does_not_hold_up_the_next(world: Worl
     assert await world.later(HOUR) == [] and len(world.learned.waiting_exchanges()) == 5
     world.talk(5, "second")
     world.model.points, world.model.error = [point("The user talked.")], None
-    world.feature._failed = {key: (times, at + DAY) for key, (times, at) in world.feature._failed.items()}  # still waiting
+    for failed in world.feature._failed.values():
+        failed.retry_at += DAY  # still waiting
     assert len(await world.later(HOUR)) == 1 and "second 1" in world.model.calls[-1][1]
     assert len(await world.later(2 * DAY)) == 2 and "first 1" in world.model.calls[-1][1]
     logged = [json.loads(line) for line in world.feature.log_path.read_text(encoding="utf-8").splitlines()]

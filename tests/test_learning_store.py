@@ -73,7 +73,7 @@ def test_the_upgrade_keeps_every_row_and_happens_once(tmp_path: Path) -> None:
     assert memory.connection is not None
     assert memory.connection.execute(ENTRIES).fetchall() == rows and memory.vector_count() == 3
     defaults = memory.connection.execute(f"SELECT {', '.join(LEARNING_COLUMNS)} FROM memory_entries").fetchall()
-    assert defaults == [(1.5, None, 0, None, None, None, None)] * 3
+    assert defaults == [(1.5, None, 0, None, None, None, None, None)] * 3
     assert memory.connection.execute("SELECT count(*) FROM relations").fetchone() == (0,)
     memory.close()
     with closing(sqlite3.connect(backup)) as old:

@@ -19,7 +19,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
@@ -262,7 +262,8 @@ def apply_action(conn: sqlite3.Connection, action: str, entry_id: int) -> None:
     Only a fact that still counts can be changed, and only one that was forgotten here can be restored: what the nightly
     pass replaced stays replaced.
     """
-    if not {"importance", "topics", "superseded_by"} <= _columns(conn, "memory_entries"):
+    present = _columns(conn, "memory_entries")
+    if not {"importance", "topics", "superseded_by"} <= present:
         raise ActionError("database_too_old", 409)
     if conn.in_transaction:  # left open by a write that failed, see consolidation.apply_to_database
         conn.commit()
@@ -283,6 +284,8 @@ def apply_action(conn: sqlite3.Connection, action: str, entry_id: int) -> None:
             changes = {"importance": min(MAX_IMPORTANCE, _number(row[0], DEFAULT_IMPORTANCE) + BOOST)}
         else:
             changes = {"superseded_by": FORGOTTEN if action == "forget" else None}
+            if "forgotten_at" in present:
+                changes["forgotten_at"] = datetime.now(timezone.utc).isoformat() if action == "forget" else None
         names = ", ".join(f"{name} = ?" for name in changes)
         conn.execute(f"UPDATE memory_entries SET {names} WHERE id = ?", (*changes.values(), entry_id))
 

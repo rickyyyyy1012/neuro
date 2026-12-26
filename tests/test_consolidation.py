@@ -23,7 +23,8 @@ ZONE = timezone(timedelta(hours=2))
 NIGHT = datetime(2026, 12, 23, 3, 5, tzinfo=ZONE)
 EVENING = datetime(2026, 12, 23, 1, 0, tzinfo=ZONE)  # before hour_local
 HOUR = timedelta(hours=1)
-KINDS = ("merges", "supersedes", "importance", "topics", "relations", "notes_to_self", "relationship_notes", "curiosity")
+KINDS = ("merges", "supersedes", "importance", "topics", "relations", "notes_to_self", "relationship_notes", "curiosity",
+         "old_questions")
 
 
 class FakeModel:
@@ -138,7 +139,7 @@ async def test_every_kind_of_output_is_applied(world: World) -> None:
     assert world.learned.notes() == "- Keep it short." and world.learned.relationship("owner") == "Old friends."
     assert world.learned.curiosity() == {"owner": ["What is the cat called?"]}
     assert all(world.get(i, "consolidated_at") for i in (a, b, old, new, other))
-    assert entry["ok"] and entry["new"] == 5 and entry["ignored"] == {} and set(entry["applied"]) == set(KINDS)
+    assert entry["ok"] and entry["new"] == 5 and entry["ignored"] == {} and {*entry["applied"], "old_questions"} == set(KINDS)
     assert world.memory.vector_count() == count  # nothing is deleted
     assert {item["id"] for item in world.memory.retrieve("anything", 10)} == {a, new, other}
     (_system, _text, kw), = world.model.calls
@@ -241,7 +242,8 @@ async def test_a_fact_forgotten_by_hand_stays_out(world: World) -> None:
     world.model.during = lambda: apply_action(world.memory.connection, "forget", during)
     entry = await world.run(merges=[{"keep": gone, "drop": kept}, {"keep": during, "drop": kept}],
                             relations=[{"src": kept, "dst": during, "relation": "x"}])
-    assert "Likes tea" not in world.model.calls[0][1]
+    text = world.model.calls[0][1]
+    assert text.count("Likes tea") == 1 and 'Forgotten on purpose: ["Likes tea"]\n' in text
     assert entry["ok"] and entry["new"] == 2 and entry["applied"] == {}
     assert [world.get(i, "superseded_by") for i in (gone, during, kept)] == ["manual", "manual", None]
     data = setup_brain_ui(world.context()).snapshot()

@@ -59,6 +59,8 @@ MIN_SIMILARITY = {"fact": MIN_FACT_SIMILARITY, "turn": MIN_TURN_SIMILARITY, "epi
 # pairs reached 0.48 to 0.77, others at most 0.47.
 FORGOTTEN_SIMILARITY = 0.5
 FORGOTTEN = "manual"  # in superseded_by: the owner forgot it on the brain page, or asked Neuro to
+PINNED = "pinned"  # the topic of a fact that the owner pinned on the brain page
+CORE_IMPORTANCE = 4.5  # from here on a fact is in every prompt, see ``core_facts``
 MIN_TURN_CHARS = 20  # a shorter message ("hi", "alright cya") matches every other one, and says nothing
 MAX_LINKED = 2  # facts per search that are only there because of a link
 # Facts say "the user", who says "I". Without this, "what am I working on" is no closer to its facts than "lol".
@@ -83,7 +85,9 @@ LEARNING_COLUMNS = {
     "topics": "TEXT",  # JSON array
     "category": "TEXT",
     "consolidated_at": "TEXT",
+    "forgotten_at": "TEXT",  # when superseded_by became FORGOTTEN; NULL if that was before this column
 }
+LATEST_COLUMN = "forgotten_at"  # it came later than the others, so an upgrade for it alone has a backup file of its own
 OWNER = "owner"  # speaker_id of the owner, wherever they talk from
 
 Embedder = Callable[[str], Sequence[float]]
@@ -154,16 +158,19 @@ def _columns(conn: sqlite3.Connection) -> set[str]:
     return {str(row[1]) for row in conn.execute("PRAGMA table_info(memory_entries)")}
 
 
-def _add_learning(conn: sqlite3.Connection, backup_path: Path) -> None:
-    """Upgrade a database from before the nightly pass: ``LEARNING_COLUMNS`` and the ``relations`` table.
+def _add_learning(conn: sqlite3.Connection, vectors_path: Path) -> None:
+    """Upgrade a database from before the nightly pass, or from before ``LATEST_COLUMN``: ``LEARNING_COLUMNS`` and the ``relations`` table.
 
     Like ``_add_speakers``: a copy first, all or nothing, and an older version of the app can still use the result.
     """
-    has_relations = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relations'"
-    if LEARNING_COLUMNS.keys() <= _columns(conn) and conn.execute(has_relations).fetchone():
+    has_relations = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relations'").fetchone()
+    missing = LEARNING_COLUMNS.keys() - _columns(conn)
+    if not missing and has_relations:
         return
     if _entry_count(conn):
-        backup = sqlite3.connect(str(backup_path))
+        # The copy from before the nightly pass is not overwritten with one that the pass has already changed.
+        name = "pre-forgotten" if has_relations and missing == {LATEST_COLUMN} else "pre-consolidation"
+        backup = sqlite3.connect(str(vectors_path.with_name(f"{vectors_path.name}.{name}.bak")))
         try:
             conn.backup(backup)
         finally:
@@ -189,6 +196,12 @@ def _add_learning(conn: sqlite3.Connection, backup_path: Path) -> None:
     except BaseException:
         conn.rollback()
         raise
+
+
+def _was_before(ts: str, forgotten_at: str | None) -> bool:
+    """Whether what happened at ``ts`` was already over when a fact was forgotten. If one of the two is not known, it counts as before."""
+    at, forgotten = parse_ts(ts), parse_ts(forgotten_at)
+    return at is None or forgotten is None or at <= forgotten
 
 
 def relevance(similarity: float, importance: float | None, made_at: str | None, now: datetime) -> float:
@@ -301,8 +314,8 @@ class MemoryStore:
         self._conn: sqlite3.Connection | None = None
         self._last_summarized_turn_count: int = 0
         self._vectors: dict[str, bytes] = {}  # see _vector
-        # See forgotten_episode_points: a forgotten fact's id -> the points that say the same, of those up to an id
-        self._hidden: dict[int, set[str]] = {}
+        # See forgotten_episode_points: a forgotten fact, as (id, when it was forgotten) -> the points it hides, of those up to an id
+        self._hidden: dict[tuple[int, str | None], set[str]] = {}
         self._points_compared = 0
 
         if self.enabled:
@@ -346,7 +359,7 @@ class MemoryStore:
             """
         )
         _add_speakers(conn, self.vectors_path.with_name(self.vectors_path.name + ".bak"))
-        _add_learning(conn, self.vectors_path.with_name(self.vectors_path.name + ".pre-consolidation.bak"))
+        _add_learning(conn, self.vectors_path)
         conn.execute(
             f"""
             CREATE VIRTUAL TABLE IF NOT EXISTS memory_vectors USING vec0(
@@ -436,6 +449,23 @@ class MemoryStore:
         ).fetchone()
         return row is not None
 
+    def core_facts(self, speaker_id: str, limit: int = 8) -> list[dict[str, Any]]:
+        """The facts that matter whatever is being talked about, such as an allergy: the pinned ones, then the most important, then the newest.
+
+        Like the facts from ``retrieve``, but without a search, so it costs next to nothing on every turn.
+        """
+        if not self.enabled or self._conn is None or limit <= 0:
+            return []
+        rows = self._conn.execute(
+            """
+            SELECT id, ts, role, content, COALESCE(topics, '') LIKE ?1 AS pinned FROM memory_entries
+            WHERE kind = 'fact' AND speaker_id = ?2 AND superseded_by IS NULL AND (importance >= ?3 OR topics LIKE ?1)
+            ORDER BY pinned DESC, importance DESC, id DESC LIMIT ?4
+            """,
+            (f'%"{PINNED}"%', speaker_id, CORE_IMPORTANCE, limit),
+        )
+        return [{"id": row[0], "ts": row[1], "role": row[2], "kind": "fact", "content": row[3]} for row in rows]
+
     def add_episode_point(self, content: str, at: str) -> int:
         """Store one sentence about an old conversation of the owner's, for ``episode_points``. ``at``: when that was."""
         return self._store_entry(role="system", content=content, kind="episode", ts=at)
@@ -456,49 +486,51 @@ class MemoryStore:
     def forgotten_episode_points(self) -> set[str]:
         """The sentences about old conversations that the owner hid, and those that say what a fact said which the owner made Neuro forget.
 
-        Once the fact is restored, or was told again, the latter count again.
+        Once the fact is restored, or was told again, the latter count again. A sentence about a conversation that ended after the
+        forgetting is not hidden: whoever wrote it knew what was forgotten, and it is only about the same subject.
         """
         if not self.enabled or self._conn is None:
             return set()
-        forgotten = [int(row[0]) for row in self._conn.execute(
+        forgotten = [(int(row[0]), row[1]) for row in self._conn.execute(
             """
-            SELECT id FROM memory_entries WHERE kind = 'fact' AND speaker_id = ?1 AND superseded_by = ?2 AND content NOT IN (
+            SELECT id, forgotten_at FROM memory_entries WHERE kind = 'fact' AND speaker_id = ?1 AND superseded_by = ?2 AND content NOT IN (
                 SELECT content FROM memory_entries WHERE kind = 'fact' AND speaker_id = ?1 AND superseded_by IS NULL)
             """,
             (OWNER, FORGOTTEN),
         )]
-        self._hidden = {fact_id: points for fact_id, points in self._hidden.items() if fact_id in forgotten}
+        self._hidden = {fact: points for fact, points in self._hidden.items() if fact in forgotten}
         # Each search takes some ms and this runs on every turn, so only what is new is compared: a new point with the facts
         # that are known here, and a new fact with every point.
         new = self._conn.execute(
-            "SELECT id, content FROM memory_entries WHERE kind = 'episode' AND id > ? ORDER BY id", (self._points_compared,)).fetchall()
+            "SELECT id, content, ts FROM memory_entries WHERE kind = 'episode' AND id > ? ORDER BY id", (self._points_compared,)).fetchall()
         if len(new) >= len(self._hidden):
             self._hidden.clear()
         else:
-            for point_id, content in new:
-                for fact_id, _ in self._says_the_same(point_id, "fact"):
-                    if fact_id in self._hidden:
-                        self._hidden[fact_id].add(str(content))
+            for point_id, content, ts in new:
+                for fact_id, _content, _ts, forgotten_at in self._says_the_same(point_id, "fact"):
+                    if (fact_id, forgotten_at) in self._hidden and _was_before(ts, forgotten_at):
+                        self._hidden[fact_id, forgotten_at].add(str(content))
         if new:
             self._points_compared = int(new[-1][0])
-        for fact_id in forgotten:
-            if fact_id not in self._hidden:
-                self._hidden[fact_id] = {content for _, content in self._says_the_same(fact_id, "episode")}
+        for fact in forgotten:
+            if fact not in self._hidden:
+                same = self._says_the_same(fact[0], "episode")
+                self._hidden[fact] = {content for _id, content, ts, _forgotten_at in same if _was_before(ts, fact[1])}
         by_hand = self._conn.execute("SELECT content FROM memory_entries WHERE kind = 'episode' AND superseded_by = ?", (FORGOTTEN,))
-        return {str(row[0]) for row in by_hand}.union(*(self._hidden[fact_id] for fact_id in forgotten))
+        return {str(row[0]) for row in by_hand}.union(*(self._hidden[fact] for fact in forgotten))
 
-    def _says_the_same(self, entry_id: int, kind: str) -> list[tuple[int, str]]:
-        """The entries of a kind, id and text, that say what this one says. Of facts, only the forgotten ones."""
+    def _says_the_same(self, entry_id: int, kind: str) -> list[tuple[int, str, str, str | None]]:
+        """The entries of a kind that say what this one says: id, text, ts, forgotten_at. Of facts, only the forgotten ones."""
         assert self._conn is not None
         rows = self._conn.execute(
             f"""
-            SELECT e.id, e.content FROM memory_vectors v JOIN memory_entries e ON e.id = v.entry_id
+            SELECT e.id, e.content, e.ts, e.forgotten_at FROM memory_vectors v JOIN memory_entries e ON e.id = v.entry_id
             WHERE v.embedding MATCH (SELECT embedding FROM memory_vectors WHERE entry_id = ?) AND k = ? AND v.distance <= ?
               AND v.entry_id IN (SELECT id FROM memory_entries WHERE kind = ? {"AND superseded_by = ?" if kind == "fact" else ""})
             """,
             (entry_id, MAX_KNN, 1.0 - FORGOTTEN_SIMILARITY, kind, *([FORGOTTEN] if kind == "fact" else [])),
         )
-        return [(int(found), str(content)) for found, content in rows]
+        return [(int(found), str(content), str(ts), forgotten_at) for found, content, ts, forgotten_at in rows]
 
     def hide_episode_points(self, points: Sequence[str], hidden: bool) -> bool:
         """Hide these sentences, or show them again. False, and nothing is changed, if one is not in the database yet."""
@@ -509,8 +541,8 @@ class MemoryStore:
             self._conn.commit()
         with self._conn:
             self._conn.executemany(
-                "UPDATE memory_entries SET superseded_by = ? WHERE kind = 'episode' AND content = ? AND superseded_by IS ?",
-                [(new, point, old) for point in points],
+                "UPDATE memory_entries SET superseded_by = ?, forgotten_at = ? WHERE kind = 'episode' AND content = ? AND superseded_by IS ?",
+                [(new, self._now_iso() if hidden else None, point, old) for point in points],
             )
         return True
 
@@ -546,9 +578,11 @@ class MemoryStore:
         return items[-self.recent_buffer_size :]
 
     def read_summary(self) -> str:
-        if not self.summary_path.exists():
+        """"" if there is none or it cannot be read. It is read on every turn, so a file saved in another encoding must not cost the reply."""
+        try:
+            return self.summary_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
             return ""
-        return self.summary_path.read_text(encoding="utf-8").strip()
 
     def retrieve(
         self, query: str, top_k: int | None = None, speaker_id: str | None = None, *, context: Sequence[str] = ()
