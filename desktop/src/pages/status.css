@@ -6,7 +6,8 @@
 
 .status .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: var(--wide); }
 .status .card { display: flex; flex-direction: column; font-size: 13px; color: var(--soft); }
-.status .wide { grid-column: span 2; }
+.status .wide { grid-row: span 2; grid-column: span 2; } /* two small ones stand next to it */
+.status .trouble { color: var(--bad); overflow-wrap: anywhere; }
 .status .card h2 { margin-bottom: 6px; font: 13px/1.4 var(--body); color: var(--quiet); }
 .status .value { font: 600 18px/1.35 var(--title); color: var(--text); }
 .status .value::first-letter { text-transform: uppercase; }
@@ -61,4 +62,5 @@
 
 @media (max-width: 1040px) {
   .status .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; }
+  .status .wide { grid-row: auto; }
 }

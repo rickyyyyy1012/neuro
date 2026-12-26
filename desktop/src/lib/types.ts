@@ -48,6 +48,12 @@ export interface Status {
   chats_count: number;
 }
 
+/** What is not always there stands apart: a test compares the names above with what a plain service sends. */
+export interface Status {
+  /** Not there while backups are switched off. `error`: why the last one failed, or what it is without. */
+  backup?: { last_at: string | null; error: string | null };
+}
+
 export type KeyName = "gemini" | "fish" | "discord" | "langsearch";
 
 /** `source`: an environment variable wins over the keyring. */
@@ -148,6 +154,8 @@ export interface BackupInfo {
   chats: number;
   /** null: the database cannot be read. */
   memories: number | null;
+  /** The databases that were damaged when it was made, so that it is without them. */
+  missing?: string[];
 }
 
 export interface BackupChat {

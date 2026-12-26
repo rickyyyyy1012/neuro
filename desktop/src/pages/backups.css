@@ -19,6 +19,7 @@
 .backups .picker button .quiet, .backups .names .quiet { font-size: 13px; }
 
 .backups .backup { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.backups .backup > .notice { flex: none; margin-bottom: 16px; }
 .backups .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; font-size: 13px; }
 
 /* ----------------------------------------------------------------- changes */

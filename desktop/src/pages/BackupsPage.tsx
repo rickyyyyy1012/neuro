@@ -120,7 +120,7 @@ function Choice({ backup, title, chosen, onChoose }: Choosing & { backup: Backup
   return (
     <button aria-current={backup.name === chosen ? "true" : undefined} onClick={() => onChoose(backup.name)}>
       <span className="made">{title}</span>
-      <span className="quiet">{time === null ? "" : `${ago(time, Date.now())} · `}{fileSize(backup.size)}</span>
+      <span className="quiet">{time === null ? "" : `${ago(time, Date.now())} · `}{fileSize(backup.size)}{!!backup.missing?.length && " · incomplete"}</span>
     </button>
   );
 }
@@ -148,6 +148,9 @@ function Backup({ backup, tab, onTab: setTab }: { backup: BackupInfo; tab: Tab; 
           {count(backup.chats, "chat")} · {backup.memories === null ? "memories unreadable" : count(backup.memories, "memory", "memories")} · {count(backup.files, "file")}
         </p>
       </div>
+      {!!backup.missing?.length && (
+        <p className="notice bad"><span>This backup is incomplete: {backup.missing.join(" and ")} could not be read when it was made.</span></p>
+      )}
       {tab === "changes" && (changes.data
         ? <Changes name={name} changes={changes.data} onOpen={openFile} onRefresh={changes.retry} /> : <Waiting of={changes} />)}
       {tab === "chats" && (found ? <Chats name={name} chats={found.chats} /> : <Waiting of={contents} />)}

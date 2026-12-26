@@ -177,9 +177,10 @@ function Restart({ name, mine, running, busy, ready }: {
 }
 
 function Tiles({ status }: { status: Status }) {
-  const { memory, mood, active_chat: chat } = status;
+  const { memory, mood, active_chat: chat, backup } = status;
   const now = Date.now();
   const tidied = parseTime(status.consolidation_last);
+  const backedUp = parseTime(backup?.last_at);
   return (
     <>
       <Tile title="Mood">
@@ -200,6 +201,10 @@ function Tiles({ status }: { status: Status }) {
         <p className="value name">{status.model}</p>
         <p>Thinking level: {status.thinking_level.toLowerCase() || "default"}</p>
       </Tile>
+      <Tile title="Active chat">
+        <p className="value name">{chat.title}</p>
+        <p>{chat.chat_id === null && "Not started yet · "}{count(status.chats_count, "chat")} in all</p>
+      </Tile>
       <Tile title="Memory">
         <p className="value">{memory ? count(memory.facts_total, "memory", "memories") : "Off"}</p>
         <p>{memory ? `${number(memory.facts_owner)} about you, ${number(memory.facts_guest)} about guests` : "Switched off, or not readable now"}</p>
@@ -208,10 +213,12 @@ function Tiles({ status }: { status: Status }) {
         <p className="value">{tidied === null ? "Not yet" : ago(tidied, now)}</p>
         {tidied !== null && <p>{dateTime(tidied)}</p>}
       </Tile>
-      <Tile title="Active chat">
-        <p className="value name">{chat.title}</p>
-        <p>{chat.chat_id === null && "Not started yet · "}{count(status.chats_count, "chat")} in all</p>
-      </Tile>
+      {backup && (
+        <Tile title="Last backup">
+          <p className="value">{backedUp === null ? "None yet" : ago(backedUp, now)}</p>
+          {backup.error ? <p className="trouble">Something is wrong: {backup.error}</p> : backedUp !== null && <p>{dateTime(backedUp)}</p>}
+        </Tile>
+      )}
     </>
   );
 }

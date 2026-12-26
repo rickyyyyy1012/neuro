@@ -361,6 +361,16 @@ describe("the key of a message", () => {
     expect(new Set(after).size).toBe(4);
   });
 
+  it("goes to one bubble if quick messages came back as one answer, and none is left waiting", () => {
+    const sent = start(send("1", "one"), send("2", "two"), send("3", "three"));
+    const state = run(sent, reply({ request_id: "3", merged: ["1", "2"], chat_id: A, user_text: "one\ntwo\nthree" }));
+    expect(state.outgoing).toEqual([]);
+    const stays = keys(state);
+    expect(stays[0]).toBe("1");
+    const joined = [message("user", "one\ntwo\nthree", NOW + 10), message("assistant", "hello", NOW + 20)];
+    expect(keys(run(state, loaded(joined, NOW + 500)))).toEqual(stays);
+  });
+
   it("is that of the message sent if only the history has the answer", () => {
     const state = start(send("1", "hi"), { type: "disconnected" }, loaded(turn, NOW + 500));
     expect(keys(state)[0]).toBe("1");
