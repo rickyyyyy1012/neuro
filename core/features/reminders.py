@@ -14,6 +14,8 @@ A file is deleted only after its reminder was saved, so a crash loses nothing. `
 that were saved but may still be there, so one that could not be deleted is not taken twice, not even after its
 reminder was posted.
 
+An entry of ``reminders.json`` that cannot be read costs only itself: the rest is kept, and so is a copy of the damaged file.
+
 There is no ``setup``: this is not a feature of the service. Reminder text is private: it must never be logged.
 """
 
@@ -27,7 +29,7 @@ import logging
 import os
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, NamedTuple
 import uuid
 
 from core.when import Repeat, parse_due, parse_repeat
@@ -145,12 +147,42 @@ def _from_item(item: dict[str, Any]) -> Reminder:
     )
 
 
-def _decode(raw: bytes) -> tuple[int, dict[int, Reminder], set[str]]:
-    """The next id, what is pending, and the inbox files already taken. Raises one of ``_DAMAGED`` if we did not write it."""
+class _Saved(NamedTuple):
+    next_id: int
+    pending: dict[int, Reminder]
+    taken: set[str]  # the inbox files that are in ``pending`` already
+    lost: int = 0  # how many entries could not be read
+
+
+def _decode(raw: bytes) -> _Saved:
+    """What can be read of the file. Raises one of ``_DAMAGED`` if that is nothing at all."""
     data = json.loads(raw)
-    found = {reminder.id: reminder for reminder in map(_from_item, data["reminders"])}
-    taken = {str(name) for name in data.get("taken", [])}  # not in older files
-    return max(int(data["next_id"]), max(found, default=0) + 1), found, taken
+    items, names = data["reminders"], data.get("taken", [])  # not in older files
+    if not isinstance(items, list):
+        raise ValueError("no list of reminders")
+    found: dict[int, Reminder] = {}
+    lost = 0
+    for item in items:
+        try:
+            reminder = _from_item(item)
+        except _DAMAGED:
+            lost += 1
+        else:
+            found[reminder.id] = reminder
+    try:
+        next_id = int(data["next_id"])
+    except _DAMAGED:
+        next_id, lost = 1, lost + 1
+    taken = {str(name) for name in names} if isinstance(names, list) else set()
+    return _Saved(max(next_id, max(found, default=0) + 1), found, taken, lost)
+
+
+def _write(path: Path, text: str) -> None:
+    """Onto the disk before it gets its name: else a power cut could leave an empty file."""
+    with path.open("w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
 
 
 # --------------------------------------------------------------------- inbox
@@ -200,7 +232,7 @@ def pending_for(memory_dir: Path, user_id: int) -> list[Reminder]:
     except OSError:
         pass
     try:
-        _, saved, taken = _decode((memory_dir / STORE_NAME).read_bytes())
+        _, saved, taken, _ = _decode((memory_dir / STORE_NAME).read_bytes())
     except (OSError, *_DAMAGED):
         saved, taken = {}, set()
     found = [reminder for reminder in saved.values() if _same(reminder) not in cancelled]
@@ -227,13 +259,23 @@ def cancel(memory_dir: Path, reminder: Reminder) -> None:
     _leave(memory_dir, {**_to_item(reminder), "cancel": True})
 
 
+_last_stamp = 0
+
+
+def _stamp() -> int:
+    """The time, but always later than the last one: what is set again right after it was cancelled must sort after that."""
+    global _last_stamp
+    _last_stamp = max(time.time_ns(), _last_stamp + 1)
+    return _last_stamp
+
+
 def _leave(memory_dir: Path, item: dict[str, Any]) -> None:
     inbox = memory_dir / INBOX_DIR
     inbox.mkdir(parents=True, exist_ok=True)
-    path = inbox / f"{time.time_ns()}-{uuid.uuid4().hex}.json"  # sorts by age, and is never used again
+    path = inbox / f"{_stamp()}-{uuid.uuid4().hex}.json"  # sorts by age, and is never used again
     tmp = path.with_suffix(".tmp")
     try:
-        tmp.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+        _write(tmp, json.dumps(item, ensure_ascii=False))
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -256,7 +298,10 @@ class ReminderStore:
         self._clock, self._sleep = clock, sleep
         self._unsaved = False
         self.inbox = path.parent / INBOX_DIR
-        self._next_id, self._pending, self._taken = self._load()
+        self._next_id, self._pending, self._taken, lost = self._load()
+        if lost:
+            self._unsaved = True
+            self.flush()  # if that fails, the damaged file is still there, and it is read again at the next start
 
     def _retry(self, action: Callable[[], Any]) -> Any:
         """On Windows a file that is being copied (the backup) cannot be replaced for a moment."""
@@ -267,19 +312,24 @@ class ReminderStore:
                 self._sleep(FILE_RETRY_S)
         return action()
 
-    def _load(self) -> tuple[int, dict[int, Reminder], set[str]]:
+    def _load(self) -> _Saved:
         """A file that cannot be read at all raises OSError: starting empty would overwrite it later."""
         try:
             raw = self._retry(self.path.read_bytes)
         except FileNotFoundError:
-            return 1, {}, set()
+            return _Saved(1, {}, set())
+        aside = self.path.with_name(f"{self.path.stem}.corrupt-{self._clock():%Y%m%d-%H%M%S-%f}.json")
         try:
-            return _decode(raw)
+            saved = _decode(raw)
         except _DAMAGED as exc:
-            aside = self.path.with_name(f"{self.path.stem}.corrupt-{self._clock():%Y%m%d-%H%M%S-%f}.json")
             self._retry(lambda: os.replace(self.path, aside))
             log.error("%s is damaged (%s): kept as %s, starting empty", self.path.name, type(exc).__name__, aside.name)
-            return 1, {}, set()
+            return _Saved(1, {}, set())
+        if saved.lost:
+            self._retry(lambda: aside.write_bytes(raw))  # before anything is written over the damaged one
+            log.error("%s is damaged: %d entries cannot be read, %d are kept. The file as it was is %s",
+                      self.path.name, saved.lost, len(saved.pending), aside.name)
+        return saved
 
     def _save(self) -> None:
         items = [_to_item(r) for r in self._pending.values()]
@@ -287,7 +337,7 @@ class ReminderStore:
         tmp = self.path.with_suffix(".json.tmp")
         data = {"next_id": self._next_id, "taken": sorted(self._taken), "reminders": items}
         text = json.dumps(data, ensure_ascii=False, indent=1)
-        tmp.write_text(text, encoding="utf-8")
+        _write(tmp, text)
         self._retry(lambda: os.replace(tmp, self.path))
         self._unsaved = False
 

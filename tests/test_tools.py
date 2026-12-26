@@ -601,8 +601,8 @@ async def test_the_model_is_told_what_it_did_already(box: Box) -> None:
     assert "present" not in done and "roll" not in done  # what failed was not done
     elsewhere = box.owner._replace(chat_id="other")
     assert box.tools.already_done(box.guest) == box.tools.already_done(elsewhere) == ""
-    for _ in range(tools.DONE_KEPT + 3):
-        await box.call("flip_coin")
+    for n in range(tools.DONE_KEPT + 3):
+        await box.call("remember", content=f"Fact {n}")
     assert box.tools.already_done(box.owner).count("\n") == tools.DONE_KEPT
     box.ctx.clock = lambda: NOW + tools.DONE_FOR + timedelta(minutes=1)
     assert box.tools.already_done(box.owner) == ""
