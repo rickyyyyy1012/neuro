@@ -20,6 +20,13 @@ describe("blocks", () => {
     expect(parseBlocks("```one line```")).toEqual([{ kind: "text", text: "```one line```" }]);
   });
 
+  it("takes code under a list item, without what only moved it there", () => {
+    expect(parseBlocks("1. run\n    ```\n    a\n\n      b\n    ```\n2. done").slice(1)).toEqual([
+      { kind: "code", text: "a\n\n  b" }, { kind: "list", items: [{ mark: "2.", level: 0, text: "done" }] },
+    ]);
+    expect(parseBlocks("a\n\n    ```\n    b")).toHaveLength(2); // without a list it is no code
+  });
+
   it("reads lists with levels, numbers and lines that go on", () => {
     const item = (mark: string, level: number, text: string) => ({ mark, level, text });
     expect(parseBlocks("Do:\n1. one\n   more\n   - sub\n2) two\n\n* three\nend")).toEqual([

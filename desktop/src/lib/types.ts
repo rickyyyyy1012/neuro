@@ -14,6 +14,8 @@ export interface HistoryMessage {
   /** The roleplay character who said it. */
   as?: string;
   personality?: string;
+  /** "True" if a picture came with it. */
+  image?: string;
 }
 
 export interface Mood {

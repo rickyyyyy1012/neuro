@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  age, type ChatAction, type ChatState, dayLabel, entriesOf, findChat, initialState, plainReaction, problemText, reduce, shownChats, textHash,
+  age, type ChatAction, type ChatState, dayLabel, entriesOf, findChat, initialState, isBeingRead, plainReaction, problemText, reduce, shownChats, textHash,
   unansweredOf,
 } from "./chat";
 import type { ChatInfo, HistoryMessage, ReplyEvent, UserMessageEvent } from "./types";
@@ -238,6 +238,43 @@ describe("a lost connection", () => {
   });
 });
 
+describe("a failed message and the next answer", () => {
+  const failed = start(send("1", "one"), failure("GeminiServerError", "1"));
+  const next = run(failed, send("2", "two", A, NOW + 5000), reply({ request_id: "2", chat_id: A, user_text: "two" }));
+  const both = [message("user", "one", NOW + 9000), message("user", "two", NOW + 9000), message("assistant", "hello", NOW + 9000)];
+
+  it("is loaded again, and shown once if Neuro has read it with the next one", () => {
+    expect(next.reloads).toBeGreaterThan(failed.reloads);
+    const state = run(next, loaded(both, NOW + 9500));
+    expect(state.outgoing).toEqual([]);
+    expect(shown(state)).toEqual(["u: one", "u: two", "n: hello"]);
+  });
+
+  it("cannot be sent again while that is not known", () => {
+    const waitingFor = (state: ChatState) => isBeingRead(state.outgoing[0], unansweredOf(state));
+    expect(waitingFor(failed)).toBe(false);
+    expect(waitingFor(run(failed, send("2", "two")))).toBe(true);
+    expect(waitingFor(next)).toBe(true);
+    expect(waitingFor(run(next, loaded(both.slice(1), NOW + 9500)))).toBe(false);
+  });
+
+  it("can be sent again at once if Neuro never had it", () => {
+    const state = start(send("1", "one"), failure("busy", "1"), send("2", "two"));
+    expect(state.outgoing[0]).toMatchObject({ state: "failed", kept: false });
+    expect(isBeingRead(state.outgoing[0], unansweredOf(state))).toBe(false);
+  });
+
+  it("is checked too when the answer came while another chat was open", () => {
+    const away = run(failed, send("2", "two"), { type: "open", chatId: B }, reply({ request_id: "2", chat_id: A, user_text: "two" }));
+    expect(away.outgoing).toMatchObject([{ requestId: "1", checking: true }]);
+    expect(run(away, { type: "open", chatId: A }, loaded(both, NOW + 9500)).outgoing).toEqual([]);
+  });
+
+  it("is not gone because of the same words said before", () => {
+    expect(run(next, loaded([message("user", "one", NOW - 60_000)], NOW + 9500)).outgoing).toHaveLength(1);
+  });
+});
+
 describe("history and events", () => {
   const turn = [message("user", "hi", NOW - 20), message("assistant", "hello", NOW - 10)];
 
@@ -273,6 +310,13 @@ describe("history and events", () => {
   it("know a message that is only an image", () => {
     const state = start(fromDiscord({ text: "", has_image: true }), loaded([message("user", "[image]", NOW + 1000)], NOW + 2000));
     expect(entriesOf(state)).toMatchObject([{ text: "", image: true, speaker: "Sam" }]);
+  });
+
+  it("know from the history that a picture came with a message", () => {
+    const picture = { ...message("user", "look"), image: "True" };
+    expect(entriesOf(start(loaded([picture, message("user", "[image]"), message("user", "hi")]))))
+      .toMatchObject([{ text: "look", image: true }, { text: "", image: true }, { text: "hi" }]);
+    expect(entriesOf(start(loaded([message("user", "hi")])))[0].image).toBeUndefined();
   });
 
   it("keep the label of a message through any number of reloads", () => {

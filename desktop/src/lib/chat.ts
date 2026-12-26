@@ -3,7 +3,8 @@
  *
  * What the page shows is, in this order: what the service has stored (`history`), what came in since that was loaded
  * (`live`), and what this app sent and has no answer to (`outgoing`). A turn is stored only with its answer, so a message
- * that waits or failed is never in the history.
+ * that waits is never in the history. One that failed can get there: Neuro reads it again with the next message of its chat,
+ * and stores it with that. So after each answer the history is asked for those too.
  */
 import { parseTime } from "./format";
 import type { ChatInfo, ErrorEvent, HistoryMessage, InputSource, ReplyEvent, ServiceEvent, Status, UserMessageEvent } from "./types";
@@ -16,6 +17,9 @@ const MAX_LABELS = 300; // of one chat
 const QUOTE_CHARS = 60;
 const EMPTY_TITLE = "New chat"; // the service's title for a chat without a message
 const IMAGE_ONLY = "[image]"; // what it stores for a message that is only an image
+
+/** With these the brain never got the message, or has thrown it away. After any other error it reads it with the next one. */
+const NOT_KEPT = new Set(["busy", "timeout", "GeminiBlockedError", "PromptBudgetExceeded"]);
 
 const NOT_ANSWERED = "The connection was lost before an answer came.";
 const PROBLEMS: Partial<Record<string, string>> = {
@@ -78,6 +82,10 @@ export interface Outgoing {
   /** "lost": the connection broke while it waited. Whether it was answered shows when the chat is loaded again. */
   state: "waiting" | "lost" | "failed";
   problem?: string;
+  /** Of a failed one: Neuro (probably) still has it, and will read it with the next message of its chat. */
+  kept?: boolean;
+  /** Of a failed one: something was answered in its chat since then. Whether this was read with it shows when the chat is loaded. */
+  checking?: boolean;
 }
 
 export interface ChatState {
@@ -289,9 +297,10 @@ function putLabels(history: Entry[], labels: Label[] = []): void {
 // ------------------------------------------------------------- transcript
 
 function stored(message: HistoryMessage, index: number): Entry {
-  const image = message.role === "user" && message.content === IMAGE_ONLY;
+  const imageOnly = message.role === "user" && message.content === IMAGE_ONLY;
+  const image = imageOnly || !!message.image;
   return {
-    key: `stored-${index}`, role: message.role, text: image ? "" : message.content, at: parseTime(message.ts),
+    key: `stored-${index}`, role: message.role, text: imageOnly ? "" : message.content, at: parseTime(message.ts),
     ...(image && { image }), ...(message.as && { as: message.as }),
   };
 }
@@ -314,10 +323,12 @@ function load(state: ChatState, messages: HistoryMessage[], askedAt: number): Ch
     return false;
   });
   const outgoing = state.outgoing.flatMap((message): Outgoing[] => {
-    if (message.chatId !== state.openId || message.state !== "lost") return [message];
+    if (message.chatId !== state.openId || message.state === "waiting") return [message];
     const answered = history.some((entry) =>
       entry.role === "user" && (entry.at ?? 0) >= message.at - 1000 && `\n${entry.text}\n`.includes(`\n${message.text.trim()}\n`));
-    return answered ? [] : [{ ...message, state: "failed", problem: NOT_ANSWERED }];
+    if (answered) return [];
+    if (message.state === "failed") return [message.checking ? { ...message, checking: false } : message];
+    return [{ ...message, state: "failed", problem: NOT_ANSWERED, kept: true }];
   });
   return { ...state, history, live, outgoing };
 }
@@ -380,6 +391,7 @@ function onError(state: ChatState, event: ErrorEvent): ChatState {
   // They were one turn, so they are one message to try again.
   const failed: Outgoing = {
     ...last, text: mine.map((message) => message.text).join("\n"), state: "failed", problem: problemText(event),
+    kept: !NOT_KEPT.has(event.error),
   };
   return rescued({
     ...state, unread: markUnread(state, last.chatId),
@@ -412,14 +424,26 @@ function onReply(state: ChatState, event: ReplyEvent, at: number): ChatState {
   if (mine.length) {
     const { chatId } = mine[0];
     next = { ...state, outgoing: state.outgoing.filter((message) => !mine.includes(message)), unread: markUnread(state, chatId) };
+    next = checkFailed(next, event, chatId);
     if (chatId !== state.openId) return next; // it is there when that chat is opened
   } else {
     chat = otherChat(state, event.chat_id);
+    next = checkFailed(next, event, chat ? chat.id : (state.openId ?? null));
   }
   next = append(next, turn, chat);
   // An event does not say which roleplay character speaks, only the history does. Before the first answer nobody knows whether it is one.
   const maybeRoleplay = next.history?.some((entry) => entry.as) || !next.history?.some((entry) => entry.role === "assistant");
   return !chat && maybeRoleplay ? { ...next, reloads: next.reloads + 1 } : next;
+}
+
+/** An answer in a chat may also have been to what failed there before: then it is in the history now, and must not be sent again. */
+function checkFailed(state: ChatState, event: ReplyEvent, chatId: string | null): ChatState {
+  const isDue = (message: Outgoing) => message.chatId === chatId && message.state === "failed";
+  if (event.type !== "reply" || chatId === null || !state.outgoing.some(isDue)) return state;
+  return {
+    ...state, reloads: chatId === state.openId ? state.reloads + 1 : state.reloads,
+    outgoing: state.outgoing.map((message) => (isDue(message) ? { ...message, checking: true } : message)),
+  };
 }
 
 /** Whether a "user_message" event has already shown it. Those come only from Discord. */
@@ -449,6 +473,10 @@ export const entriesOf = ({ history, live }: Pick<ChatState, "history" | "live">
 /** What was sent to the open chat and is not answered. */
 export const unansweredOf = ({ outgoing, openId }: Pick<ChatState, "outgoing" | "openId">): Outgoing[] =>
   outgoing.filter((message) => message.chatId === openId);
+
+/** Whether Neuro reads it right now with a later message, or may just have done so. Sent again, it would be answered twice. */
+export const isBeingRead = (message: Outgoing, unanswered: Outgoing[]): boolean =>
+  message.state === "failed" && (!!message.checking || (!!message.kept && unanswered.some(({ state }) => state === "waiting")));
 
 function cut(text: string): string {
   const letters = [...text.trim().replace(/\s+/g, " ")]; // not half an emoji

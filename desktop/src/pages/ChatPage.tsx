@@ -4,7 +4,7 @@ import {
 
 import { ApiError } from "../lib/api";
 import {
-  age, type ChatRef, dayLabel, entriesOf, type Entry, initialState, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
+  age, type ChatRef, dayLabel, entriesOf, type Entry, initialState, isBeingRead, type Outgoing, plainReaction, reduce, shownChats, timeLabel,
   unansweredOf,
 } from "../lib/chat";
 import { parseTime } from "../lib/format";
@@ -169,6 +169,10 @@ export default function ChatPage({ active }: { active: boolean }) {
   }, []);
 
   const closeDialog = useCallback(() => setToDelete(null), []);
+  // The tray can open another page. A modal dialog in a hidden page is not seen, but still blocks everything else.
+  useEffect(() => {
+    if (!active) closeDialog();
+  }, [active, closeDialog]);
   /** Throws a text for the user. */
   const deleteChat = async ({ chat_id: chatId }: ChatInfo) => {
     if (!api) throw new Error(UNREACHABLE);
@@ -202,7 +206,7 @@ export default function ChatPage({ active }: { active: boolean }) {
         chats={chats} openId={openId} outgoing={outgoing} unread={unread} problem={connected ? listProblem : null} loading={!offline}
         onOpen={open} onRetry={refreshChats} onDelete={connected ? setToDelete : undefined}
       />
-      {toDelete && (
+      {active && toDelete && (
         <DeleteDialog
           key={toDelete.chat_id} chat={toDelete} isActive={toDelete.chat_id === state.activeChat?.chat_id}
           onDelete={deleteChat} onClose={closeDialog}
@@ -417,7 +421,7 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
           {empty && <p className="empty">{loading ?? (isNew ? "Say something to start a new chat." : "Nothing was said here yet.")}</p>}
           <Entries entries={first ? entries.slice(first) : entries} onOpen={onOpen} />
           {unanswered.map((message) => (
-            <Unanswered key={message.requestId} message={message} connected={connected} onRetry={onRetry} onDiscard={onDiscard} />
+            <Unanswered key={message.requestId} message={message} connected={connected} beingRead={isBeingRead(message, unanswered)} onRetry={onRetry} onDiscard={onDiscard} />
           ))}
           {unanswered.some((message) => message.state === "waiting") && (
             <p className="thinking">thinking<span aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></p>
@@ -551,11 +555,12 @@ const Message = memo(function Message({ entry }: { entry: Entry }) {
 interface UnansweredProps {
   message: Outgoing;
   connected: boolean;
+  beingRead: boolean;
   onRetry: (message: Outgoing) => void;
   onDiscard: (message: Outgoing) => void;
 }
 
-function Unanswered({ message, connected, onRetry, onDiscard }: UnansweredProps) {
+function Unanswered({ message, connected, beingRead, onRetry, onDiscard }: UnansweredProps) {
   return (
     <article className={`message user ${message.state}`}>
       <span className="visually-hidden">You:</span>
@@ -565,8 +570,15 @@ function Unanswered({ message, connected, onRetry, onDiscard }: UnansweredProps)
         {message.state === "failed" && (
           <>
             <span className="reason">{message.problem}</span>
-            <button className="btn" disabled={!connected} onClick={() => onRetry(message)}>Retry</button>
-            <button className="btn plain" onClick={() => onDiscard(message)}>Discard</button>
+            <button
+              className="btn" disabled={!connected || beingRead} onClick={() => onRetry(message)}
+              title={beingRead ? "Neuro reads it with your next message" : undefined}
+            >
+              Retry
+            </button>
+            {message.kept ? (
+              <button className="btn plain" title="Only hides it: Neuro still reads it with your next message" onClick={() => onDiscard(message)}>Hide</button>
+            ) : <button className="btn plain" onClick={() => onDiscard(message)}>Discard</button>}
           </>
         )}
       </footer>

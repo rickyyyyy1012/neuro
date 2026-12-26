@@ -19,7 +19,7 @@ interface Item {
   text: string;
 }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})[^`]*$/;
+const FENCE = /^(\s*)(`{3,}|~{3,})[^`]*$/;
 const ITEM = /^(\s*)([-*+•]|\d{1,9}[.)])\s+(\S.*)$/;
 
 export function parseBlocks(source: string): Block[] {
@@ -35,12 +35,13 @@ export function parseBlocks(source: string): Block[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const last = text.length ? undefined : blocks.at(-1);
-    const fence = FENCE.exec(line)?.[1];
+    const [, margin = "", mark] = FENCE.exec(line) ?? [];
+    const fence = margin.length <= 3 || last?.kind === "list" ? mark : undefined; // under a list item it is as far in as its text
     const item = fence ? null : ITEM.exec(line);
     if (fence) {
       flush();
       const code: string[] = [];
-      while (++i < lines.length && !closes(lines[i], fence)) code.push(lines[i]);
+      while (++i < lines.length && !closes(lines[i], fence)) code.push(withoutMargin(lines[i], margin.length));
       blocks.push({ kind: "code", text: code.join("\n") });
     } else if (item) {
       const [, indent, mark, content] = item;
@@ -65,6 +66,9 @@ export function parseBlocks(source: string): Block[] {
   flush();
   return blocks;
 }
+
+/** Without the spaces that only put the code under its list item. */
+const withoutMargin = (line: string, width: number) => line.slice(Math.min(width, line.length - line.trimStart().length));
 
 function closes(line: string, fence: string): boolean {
   const mark = line.trim();
