@@ -18,7 +18,8 @@ replaced, never what the owner said, and what the owner made her forget is not c
 and leave out roleplays, slash commands, screen watching and turns with a web search (``CompanionBrain``).
 
 ``memory/reflection.json`` has ``last_run``, ``failed_at`` (see ``_retry.py``) and ``more`` (some exchanges did not fit). If Gemini's filters
-refuse the exchanges again and again, ``blocked`` counts that, and ``at_most`` is how many are sent now, to find the one they do not like. ``logs/reflection.log`` has one
+refuse the exchanges again and again, ``blocked`` counts that, and ``at_most`` is how many are sent now, to find the one they do not like. ``bare``: without
+facts and the forgotten list, which can be to blame too. ``passed``: some of the exchanges got through since. ``logs/reflection.log`` has one
 JSON line per pass, with counts only.
 """
 
@@ -36,7 +37,7 @@ import sys
 from typing import Any
 
 from core.features._registry import FeatureContext
-from core.features._retry import Backoff
+from core.features._retry import Backoff, latest_night
 from core.features.consolidation import CURRENT, is_pinned, read_forgotten
 from core.history import one_line, parse_ts
 from core.learned import IMPRESSION, OWNER, Learned, read_lesson
@@ -143,12 +144,15 @@ def read_owner_facts(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
     ).fetchall()
 
 
-def build_input(conn: sqlite3.Connection, learned: Learned, now: datetime, at_most: int | None = None) -> Material:
-    """The prompt's text. Exchanges that do not fit, or are more than ``at_most``, wait for the next pass; the first one always fits."""
+def build_input(conn: sqlite3.Connection, learned: Learned, now: datetime, at_most: int | None = None, bare: bool = False) -> Material:
+    """The prompt's text. Exchanges that do not fit, or are more than ``at_most``, wait for the next pass; the first one always fits.
+
+    ``bare``: without what she knows and what was forgotten.
+    """
     facts: dict[int, str] = {}
     lines: list[str] = []
     left, left_for_impressions = FACTS_MAX_CHARS, IMPRESSIONS_MAX_CHARS
-    for entry_id, content, ts in read_owner_facts(conn):
+    for entry_id, content, ts in () if bare else read_owner_facts(conn):
         line = f"- id {entry_id} | {ts[:10]} | {_quoted(content, FACT_MAX_CHARS)}\n"
         if str(content).startswith(IMPRESSION):
             left_for_impressions -= len(line)
@@ -161,7 +165,8 @@ def build_input(conn: sqlite3.Connection, learned: Learned, now: datetime, at_mo
         lines.append(line)
     lessons, corrections = learned.lessons(), learned.corrections()
     text = f"Now: {now:%A %Y-%m-%d %H:%M}\n\nFacts about the user:\n{''.join(lines) or '(none)'}\n"
-    text += "\nForgotten on purpose:\n" + ("".join(f"- {_quoted(t, FACT_MAX_CHARS)}\n" for t in read_forgotten(conn)) or "(nothing)\n")
+    forgotten = [] if bare else read_forgotten(conn)
+    text += "\nForgotten on purpose:\n" + ("".join(f"- {_quoted(t, FACT_MAX_CHARS)}\n" for t in forgotten) or "(nothing)\n")
     text += "\nLessons now:\n" + ("".join(
         f"{n}. {lesson}{' (their own words)' if lesson in corrections else ''}\n" for n, lesson in enumerate(lessons, 1)) or "(none)\n")
     text += "\nExchanges, oldest first:\n"
@@ -312,6 +317,7 @@ class Reflection:
         self._more = False
         self._blocked = 0
         self._at_most: int | None = None  # exchanges per pass, while the filters refuse them all together
+        self._bare = self._passed = False  # see _was_blocked
         self._backoff = Backoff()
         self._load_state()
 
@@ -331,14 +337,16 @@ class Reflection:
         last = self._last_run if self._last_run is None or self._last_run <= now else None  # the clock was wrong
         if self._backoff.waiting(now) or (last is not None and now - last < PAUSE):
             return False
-        tonight = now.replace(hour=min(23, max(0, settings.hour_local)), minute=0, second=0, microsecond=0)
-        if not (self._more or (now >= tonight and (last is None or last < tonight))):
+        tonight = latest_night(now, settings.hour_local)
+        if not (self._more or last is None or last < tonight):
             return False
         waiting = memory.learned.waiting_reflection()
+        said = [at for turn in waiting if (at := parse_ts(turn["ts"])) is not None]
+        if last is None and not self._more and said and min(said) >= tonight:
+            return False  # the first one waits for the night
         if len(waiting) < (1 if self._more else max(1, settings.min_exchanges)):
             return False
-        said_at = parse_ts(waiting[-1]["ts"])
-        if said_at is not None and timedelta(0) <= now - said_at < QUIET:
+        if any(timedelta(0) <= now - at < QUIET for at in said):
             return False
         return self.ctx.quota is None or self.ctx.quota.can_proactive(now)
 
@@ -347,7 +355,7 @@ class Reflection:
         learned: Learned = memory.learned
         entry: dict[str, Any] = {"ts": now.isoformat()}
         try:
-            sent = build_input(memory.connection, learned, now, self._at_most)
+            sent = build_input(memory.connection, learned, now, self._at_most, self._bare)
             entry |= {"exchanges": len(sent.exchanges), "facts": len(sent.facts)}
             raw: Any = {}
             if sent.exchanges:
@@ -361,6 +369,8 @@ class Reflection:
                 raise TypeError("not a JSON object")
             if memory.connection is None:
                 raise RuntimeError("the memory was closed")
+            if self._bare:  # she does not know what was forgotten, so she could conclude it again
+                raw = {**raw, "insights": []}
             found = check(raw, sent, read_forgotten(memory.connection, max_chars=None))
             for insight in found.insights:
                 store_insight(memory, insight, now)
@@ -371,8 +381,9 @@ class Reflection:
             learned.reflected(sent.used)
         except Exception as exc:  # noqa: BLE001 - the exchanges are still waiting, and it is tried again later
             if type(exc).__name__ == "GeminiBlockedError":  # by name: core/features does not import the provider
+                lone = len(sent.exchanges) == 1 and not self._passed
                 entry["skipped"] = self._was_blocked(learned, sent)
-                if self._blocked >= MAX_BLOCKED:
+                if self._blocked >= MAX_BLOCKED and not lone:
                     self._backoff.succeeded()  # the next request is another one, so it need not wait longer and longer
             self._backoff.failed(exc, now)
             self._log({**entry, "ok": False, "error": type(exc).__name__})
@@ -382,7 +393,9 @@ class Reflection:
         self._backoff.succeeded()
         self._more = sent.more
         self._at_most = 2 * self._at_most if self._at_most and sent.more else None
-        self._blocked = self._blocked if self._at_most else 0
+        self._passed = self._at_most is not None
+        if not self._passed:
+            self._blocked, self._bare = 0, False
         self._log({
             **entry, "ok": True, "insights": len(found.insights), "replaced": sum(i.replaces is not None for i in found.insights),
             "lessons": len(found.lessons), "dropped": len(found.dropped), "ignored": dict(found.ignored),
@@ -391,16 +404,22 @@ class Reflection:
 
     def _was_blocked(self, learned: Learned, sent: Material) -> int:
         """The same exchanges would be refused for ever, and all later ones wait behind them. So half as many are sent each time, and
-        one that is refused alone is dropped. Returns how many were."""
+        one that is refused alone is dropped if others got through. Before that it can be the facts or the forgotten list that they refuse:
+        then it is tried without those, and if that does not help either, the next one gets its turn. Returns how many were dropped."""
         self._blocked += 1
         if self._blocked < MAX_BLOCKED:
             return 0
         if len(sent.exchanges) > 1:
             self._at_most = len(sent.exchanges) // 2
             return 0
-        learned.reflected(sent.used)
-        self._at_most, self._more = 2, sent.more
-        return 1
+        if self._passed:
+            learned.reflected(sent.used)
+            self._at_most, self._more = 2, sent.more
+            return 1
+        if self._bare:
+            learned.postpone_reflection(sent.used)
+        self._at_most, self._bare = 1, not self._bare
+        return 0
 
     # --------------------------------------------------------------- files
 
@@ -415,11 +434,12 @@ class Reflection:
         blocked, at_most = raw.get("blocked"), raw.get("at_most")
         if type(blocked) is int and blocked > 0:
             self._blocked, self._at_most = blocked, at_most if type(at_most) is int and at_most > 0 else None
+            self._bare, self._passed = raw.get("bare") is True, raw.get("passed") is True
 
     def _save_state(self) -> None:
         state = {"last_run": self._last_run and self._last_run.isoformat(), **self._backoff.state(), "more": self._more}
         if self._blocked:
-            state |= {"blocked": self._blocked, "at_most": self._at_most}
+            state |= {"blocked": self._blocked, "at_most": self._at_most, "bare": self._bare, "passed": self._passed}
         tmp = self.state_path.with_name(self.state_path.name + ".tmp")
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)

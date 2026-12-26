@@ -37,6 +37,12 @@ def is_offline(exc: BaseException) -> bool:
     return False
 
 
+def latest_night(now: datetime, hour: int) -> datetime:
+    """The last time that it was ``hour`` o'clock. A pass that did not come to it before midnight is still due after."""
+    tonight = now.replace(hour=min(23, max(0, hour)), minute=0, second=0, microsecond=0)
+    return tonight if tonight <= now else tonight - timedelta(days=1)
+
+
 @dataclass(slots=True)
 class Backoff:
     """The failures since the last success."""
