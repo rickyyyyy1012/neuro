@@ -113,6 +113,17 @@ class VoiceController:
         if client is not None:
             await client.disconnect(force=True)
 
+    def forget_ended(self) -> bool:
+        """Free what listening needs if Discord ended the call and discord.py is done with it, without a ``leave``. True if so."""
+        client = self.voice_client
+        # While discord.py reconnects, the server still has the client.
+        if client is None or client.is_connected() or client.channel is None or client.channel.guild.voice_client is not None:
+            return False
+        if self.receiver is not None:
+            self.receiver.stop()
+        self.voice_client = None
+        return True
+
     def _stop_playing(self) -> None:
         # On a client that listens, stop() would end the listening too.
         getattr(self.voice_client, "stop_playing", self.voice_client.stop)()

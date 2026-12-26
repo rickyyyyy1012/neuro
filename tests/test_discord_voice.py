@@ -58,7 +58,7 @@ class FakeVoiceClient:
 
 class FakeVoiceChannel:
     def __init__(self, *, connect: bool = True, speak: bool = True, error: Exception | None = None) -> None:
-        self.id, self.name, self.guild = 77, "General", types.SimpleNamespace(me="me")
+        self.id, self.name, self.guild = 77, "General", types.SimpleNamespace(me="me", voice_client=None)
         self.allowed = types.SimpleNamespace(connect=connect, speak=speak)
         self.error = error
         self.connects: list[dict[str, Any]] = []
