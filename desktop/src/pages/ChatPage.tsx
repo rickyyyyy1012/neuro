@@ -8,6 +8,7 @@ import {
   unansweredOf,
 } from "../lib/chat";
 import { parseTime } from "../lib/format";
+import { Icon } from "../lib/icons";
 import { type Drafts, keep, readKept } from "../lib/kept";
 import { CopyButton, Markdown } from "../lib/markdown";
 import { useService } from "../lib/service";
@@ -309,9 +310,7 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
                   className="delete" aria-label={`Delete chat: ${title}`} title="Delete" tabIndex={id === reachable ? 0 : -1}
                   onClick={() => onDelete(chat)}
                 >
-                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                    <path d="M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.6 9h6.8l.6-9M6.7 7v4M9.3 7v4" fill="none" stroke="currentColor" />
-                  </svg>
+                  <Icon name="delete" size={14} />
                 </button>
               )}
             </li>
@@ -612,11 +611,13 @@ function Composer({ ref, text, offline, ready, onChange, onSend }: ComposerProps
       }}
     >
       <div className="measure">
-        <textarea
-          ref={ref} className="input" rows={1} placeholder="Message Neuro" aria-label="Message Neuro" aria-describedby="chat-offline"
-          value={text} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
-        />
-        <button className="btn primary" disabled={!canSend}>Send</button>
+        <div className="field">
+          <textarea
+            ref={ref} rows={1} placeholder="Message Neuro" aria-label="Message Neuro" aria-describedby="chat-offline"
+            value={text} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
+          />
+          <button className="btn primary send" aria-label="Send" title="Send (Enter)" disabled={!canSend}><Icon name="send" /></button>
+        </div>
         <p id="chat-offline" role="status">{offline}</p>
       </div>
     </form>

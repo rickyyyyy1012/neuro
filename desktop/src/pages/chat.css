@@ -23,7 +23,6 @@
 .chat .chats .when { flex: none; color: var(--quiet); font-size: 12px; }
 .chat .chats .unread { flex: none; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-
 /* ------------------------------------------------------------ conversation */
 
 .chat .conversation { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -40,20 +39,22 @@
 .chat .day { display: flex; align-items: center; gap: 12px; margin: 8px 0 16px; color: var(--quiet); font-size: 12px; }
 .chat .day::before, .chat .day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 
-.chat .message { display: flex; flex-direction: column; font-size: 15px; overflow-wrap: anywhere; }
+.chat .message { display: flex; flex-direction: column; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
 .chat .message p { white-space: pre-wrap; }
 .chat .message.user { align-items: flex-end; }
-.chat .message.user .body { max-width: 82%; padding: 8px 14px; background: var(--pressed); border-radius: 12px; }
+.chat .message.user .body { max-width: 82%; padding: 8px 14px; background: var(--pressed); border-radius: var(--radius-bubble) var(--radius-bubble) 4px var(--radius-bubble); transition: background-color var(--base), opacity var(--base); }
+.chat .message.lost .body { opacity: 0.7; }
+.chat .message.failed .body { background: color-mix(in srgb, var(--bad) 12%, var(--raised)); }
 .chat .message .label { margin-bottom: 4px; color: var(--quiet); font-size: 12px; }
 .chat .message .quote { margin-bottom: 4px; color: var(--soft); font-size: 13px; }
-.chat .message footer { display: flex; align-items: center; gap: 10px; min-height: 26px; margin-bottom: 4px; color: var(--quiet); font-size: 12px; }
-.chat .message time, .chat .copy { opacity: 0; }
+.chat .message footer { display: flex; align-items: center; gap: 8px; min-height: 26px; margin-bottom: 6px; line-height: 1.5; color: var(--quiet); font-size: 12px; }
+.chat .message time, .chat .copy { opacity: 0; transition: opacity var(--fast), background-color var(--fast), color var(--fast); }
 .chat .message:hover time, .chat .message:hover .copy, .chat .message:focus-within time, .chat .message:focus-within .copy { opacity: 1; }
-.chat .copy { min-height: 24px; padding: 1px 8px; background: none; border: 0; border-radius: 4px; color: var(--quiet); font-size: 12px; cursor: pointer; }
+.chat .copy { min-height: 24px; padding: 1px 8px; background: none; border: 0; border-radius: var(--radius); color: var(--quiet); font-size: 12px; cursor: pointer; }
 .chat .copy:hover { background: var(--pressed); color: var(--text); }
-.chat .message.failed footer, .chat .message.lost footer { margin: 6px 0 12px; }
+.chat .message.failed footer, .chat .message.lost footer { flex-wrap: wrap; justify-content: flex-end; margin: 6px 0 14px; }
 .chat .message .reason { color: var(--bad); }
-.chat .message footer .btn { padding: 2px 10px; color: var(--text); }
+.chat .message footer .btn { padding: 3px 10px; color: var(--text); }
 
 .chat .other { margin: 4px 0 20px; padding: 10px 16px 0; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); }
 .chat .other .where { margin-bottom: 8px; color: var(--quiet); font-size: 12px; }
@@ -82,9 +83,13 @@
 
 /* ---------------------------------------------------------------- composer */
 
+/* One field, with the button inside. Its edge shows the focus of the text. */
 .chat .composer { padding: 4px 0 0; }
-.chat .composer .measure { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0 8px; }
-.chat .composer textarea { field-sizing: content; max-height: 220px; padding: 9px 12px; resize: none; font-size: 15px; }
-.chat .composer textarea:focus-visible { outline: 0; border-color: var(--accent); }
-.chat .composer .btn { padding: 9px 18px; }
-.chat .composer p { grid-column: 1 / -1; height: 30px; padding-top: 5px; color: var(--quiet); font-size: 13px; } /* its room is kept, so nothing moves */
+.chat .composer .field { display: flex; align-items: flex-end; gap: 6px; padding: 5px; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius-bubble); transition: border-color var(--fast), background-color var(--fast); }
+.chat .composer .field:hover { border-color: var(--quiet); }
+.chat .composer .field:has(textarea:focus-visible) { background: var(--float); border-color: var(--accent); }
+.chat .composer textarea { flex: 1; min-width: 0; field-sizing: content; max-height: min(220px, 34vh); padding: 6px 4px 6px 10px; background: none; border: 0; outline: 0; resize: none; font-size: 15px; line-height: 1.5; }
+.chat .composer textarea::placeholder { color: var(--quiet); }
+.chat .composer .send { display: grid; flex: none; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 9px; }
+.chat .composer .send:disabled { background: var(--pressed); border-color: transparent; color: var(--quiet); opacity: 1; }
+.chat .composer p { height: 30px; padding-top: 5px; color: var(--quiet); font-size: 13px; } /* its room is kept, so nothing moves */
