@@ -65,6 +65,7 @@ class NeuroBot(discord.Client):
         self.service = service
         self.bridge = Bridge(config, service, registry, handled)
         self.bridge.follow.find_owner = self._owner_channel
+        self.bridge.find_channel = self._find_channel
         self.command_log = CommandLog(config, service, self.bridge.roleplays)
         self.exit_code = 0
         self._started = False
@@ -263,6 +264,16 @@ class NeuroBot(discord.Client):
             except NETWORK_ERRORS as exc:
                 log.warning("cannot open a channel yet (%s)", type(exc).__name__)
                 await asyncio.sleep(backoff_delay(attempt))
+
+    async def _find_channel(self, channel_id: int) -> Any | None:
+        """A channel or thread, or None if it is gone or cannot be opened now."""
+        if (channel := self.get_channel(channel_id)) is not None:
+            return channel
+        try:
+            return await self.fetch_channel(channel_id)
+        except (discord.DiscordException, *NETWORK_ERRORS) as exc:
+            log.warning("cannot open the channel of a reply (%s)", type(exc).__name__)
+            return None
 
     async def _service_back(self) -> None:
         await self.bridge.service_back()

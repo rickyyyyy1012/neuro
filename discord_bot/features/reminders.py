@@ -25,7 +25,7 @@ from discord import app_commands
 from core.config import AppConfig
 from core.features.reminders import STORE_NAME, Reminder, ReminderError, ReminderStore
 from core.history import one_line
-from discord_bot.messages import SEND_TIMEOUT_S
+from discord_bot.messages import SEND_TIMEOUT_S, send
 
 log = logging.getLogger("discord_bot.reminders")
 
@@ -34,6 +34,8 @@ PREVIEW_CHARS = 80
 WHEN = "10m, 18:30, tomorrow 9:00, friday 18:00, every weekday 8:30, every 2 hours, every month on the 1st"  # 100 at most
 HERE_INSTEAD = "\n-# I can't post in the channel where you asked for it."
 SERIES_ENDS = "\n-# The channel where you asked for it is gone, so it doesn't come again."
+DAMAGED = ("Some of your reminders could not be read, so they won't come. `/reminders` shows what is left. The damaged file is still "
+           "there: `{name}` in the memory folder.")
 LATE = timedelta(minutes=5)  # the bot was off: say when it was due
 LIST_MAX_CHARS = 1900  # of the 2000 in a message; the rest is for "... and 12 more"
 DM_RETRY_DELAYS = tuple(timedelta(minutes=m) for m in (10, 30, 120, 360, 900))
@@ -71,15 +73,30 @@ class Reminders:
     def __init__(
         self, bot: Any, store: ReminderStore, *, main_channel_id: int = 0,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
-        posted: Callable[[int, int, str], Awaitable[None]] | None = None,
+        posted: Callable[[int, int, str], Awaitable[None]] | None = None, damaged_file: str = "",
     ) -> None:
-        """``posted`` hears of every reminder that was posted in a channel: the channel, the user and the text. Never of a private one."""
+        """``posted`` hears of every reminder that was posted in a channel: the channel, the user and the text. Never of a private one.
+
+        ``damaged_file`` is what the store has just set aside. The owner hears of it once, in the main channel."""
+        self._damaged_file = damaged_file
         self.bot, self.store, self.main_channel_id, self._sleep, self._posted = bot, store, main_channel_id, sleep, posted
 
     async def run(self) -> None:
         while True:
+            await self._say_damaged()
             await self.check()
             await self._sleep(CHECK_INTERVAL_S)
+
+    async def _say_damaged(self) -> None:
+        if not self._damaged_file or not self.main_channel_id:
+            return
+        try:
+            channel = self.bot.get_channel(self.main_channel_id) or await self.bot.fetch_channel(self.main_channel_id)
+        except Exception as exc:  # noqa: BLE001 - the reminders that are left must still come
+            log.warning("could not say that reminders are damaged (%s)", type(exc).__name__)
+            return
+        name, self._damaged_file = self._damaged_file, ""
+        await send(channel, DAMAGED.format(name=name))
 
     async def check(self) -> None:
         """Post what is due. A reminder is done with once it was posted, or if nobody can be reached with it for good."""
@@ -211,10 +228,18 @@ class Reminders:
                       else f"You have no reminder `{reminder_id}`. `/reminders` lists yours.")
 
 
+def _set_aside(path: Path) -> set[str]:
+    """The copies that the store made of a damaged file."""
+    return {file.name for file in path.parent.glob(f"{path.stem}.corrupt-*.json")}
+
+
 def setup(bot: Any, get_config: Callable[[], AppConfig]) -> None:
     config = get_config()
-    store = ReminderStore(Path(config.paths.memory_dir) / STORE_NAME, config.reminders.max_per_user)
-    reminders = Reminders(bot, store, main_channel_id=bot.config.chat_channel_id, posted=bot.command_log.reminded)
+    path = Path(config.paths.memory_dir) / STORE_NAME
+    before = _set_aside(path)
+    store = ReminderStore(path, config.reminders.max_per_user)
+    reminders = Reminders(bot, store, main_channel_id=bot.config.chat_channel_id, posted=bot.command_log.reminded,
+                          damaged_file=max(_set_aside(path) - before, default=""))
     register(bot, reminders, dm_option=config.reminders.dm_option)
 
 

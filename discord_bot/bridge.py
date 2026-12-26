@@ -57,10 +57,11 @@ ERROR_TEXT = {
     "GeminiBlockedError": "Gemini's filters stopped that one. Try putting it another way.",
     "GeminiError": "Gemini isn't answering right now. Try again in a moment.",
     "PromptBudgetExceeded": "That is too much text for me at once. Try a shorter message.",
+    "unknown_chat": "This roleplay is gone: its chat was deleted, or is not in the restored backup. Start a new one with /rp start.",
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
 UNHEARD = ("busy", "timeout")  # errors before or without the brain, which keeps what it could not answer by itself
-HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded")  # the brain does not keep these: the next message would fail too
+HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded", "unknown_chat")  # nobody keeps these: the next message would fail too
 NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
 KEPT = " I kept what you wrote: I'll read it once I can, or together with your next message."
 
@@ -110,6 +111,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         self.handled = handled or Handled()  # channel id -> the owner's last message that needs nothing any more
         self.channel: Any | None = None  # the main channel (chat_channel_id); set once the bot is ready
         self.channels: dict[int, Any] = {}  # the other mapped channels, by id
+        self.find_channel: Callable[[int], Awaitable[Any | None]] | None = None  # any channel or thread by id; NeuroBot sets it
         self.bot_user_id: int | None = None
         self._caught_up: set[int] = set()  # channels in which every message was seen
         self._handled_later: dict[int, int] = {}  # for ``handled``, once it is known what was missed before that message
@@ -306,7 +308,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         for key, turn in sorted(waiting, key=lambda item: item[1].at or now):
             since = turn.at or now
             try:
-                has_it = bool(turn.text) and await self._has_already(turn.extra["chat_id"], turn.text, since, whole=True)
+                has_it = bool(turn.text) and self._has(await self._entries(turn.extra["chat_id"]), turn.text, since, whole=True)
             except ServiceUnavailable:
                 return  # gone again: all of them go on waiting
             if (kept := self._unread.get(key)) is None or kept[0] is not turn:
@@ -384,8 +386,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         A single message is offered to ``feature_takes`` first. Of several, ``read`` tells what is said in the files of each, and
         which of its files are left.
         """
-        messages = [message for message in messages if not message.is_system()]
-        if not messages or await self._was_answered(messages):
+        messages = await self._unanswered([message for message in messages if not message.is_system()])
+        if not messages:
             return
         *earlier, last = messages
         if not earlier and feature_takes is not None and await feature_takes(last):
@@ -403,19 +405,31 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 before += [*own, *described(message)]
         await self.on_message(last, said=said, before=before, own_before=own_before, earlier=earlier, attachments=files)
 
-    async def _was_answered(self, messages: list[Any]) -> bool:
-        """Whether the chat has these already. Then only the answer is missing in the channel, for example because it was deleted."""
-        last = messages[-1]
-        return await self._has_already(self.config.chat_for(last.channel.id) or "", last.clean_content.strip(), last.created_at)
+    async def _unanswered(self, messages: list[Any]) -> list[Any]:
+        """Those that come after the last one that the chat has already. Of that one only the answer is missing in the channel: it was
+        deleted, or the service has kept it for us and sends it by itself."""
+        if not messages:
+            return []
+        entries = await self._entries(self.config.chat_for(messages[-1].channel.id) or "")
+        if self._has(entries, messages[-1].clean_content.strip(), messages[-1].created_at):
+            return []
+        for number in range(len(messages) - 1, 0, -1):
+            text = messages[number - 1].clean_content.strip()
+            if text and self._has(entries, text, messages[number - 1].created_at, whole=True):
+                return messages[number:]
+        return messages
 
-    async def _has_already(self, chat_name: str, text: str, since: datetime, *, whole: bool = False) -> bool:
-        """Whether something with this text of the user is in the chat since then. ``whole``: on lines of its own."""
-        text = f"\n{text}\n" if whole else text
+    async def _entries(self, chat_name: str) -> list[dict[str, Any]]:
+        """The messages of a chat, by its id or title."""
         chat = await self._find_chat(chat_name)
-        entries = await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None
+        return (await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None) or []
+
+    @staticmethod
+    def _has(entries: list[dict[str, Any]], text: str, since: datetime, *, whole: bool = False) -> bool:
+        """Whether something with this text of the user is among them since then. ``whole``: on lines of its own."""
+        text = f"\n{text}\n" if whole else text
         return any(
-            entry["role"] == "user" and text in f"\n{entry['content']}\n" and _is_after(entry["ts"], since)
-            for entry in entries or ()
+            entry["role"] == "user" and text in f"\n{entry['content']}\n" and _is_after(entry["ts"], since) for entry in entries
         )
 
     async def _unarchive(self, thread: Any) -> None:
@@ -512,11 +526,18 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             return True
         return event.get("input_source") == "terminal" and self.config.mirror_terminal
 
-    def _target(self, event: dict[str, Any], source: Any) -> Any:
-        """Where an event is posted: the channel that asked, else the channel its chat is mapped to."""
+    async def _target(self, event: dict[str, Any], source: Any) -> Any:
+        """Where an event is posted: the channel that asked, else the channel its chat is mapped to.
+
+        A reply that no bot was there for says in ``channel_id`` where it was asked: this bot may have started after that.
+        """
         origin = self._pending.get(str(event.get("request_id")))
         if origin is not None:
             return origin
+        if isinstance(asked_in := event.get("channel_id"), int):
+            if self.roleplays.get(asked_in) is not None and self.find_channel is not None:
+                return await self.find_channel(asked_in) or self.channel
+            return self._channel(asked_in)
         if source == "terminal":  # the terminal mirror stays in the main channel, whatever chat is open there
             return self.channel
         return self._channel(self.config.channel_for(event.get("chat_id")))
@@ -548,7 +569,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             if (turn := self._turns.pop(request_id, None)) is not None:
                 asked.append(turn)
         if kind in ("reply", "proactive"):
-            target = self._target(event, event.get("input_source"))
+            target = await self._target(event, event.get("input_source"))
             self._pending.pop(str(event.get("request_id")), None)
             # Before posting: Discord takes a moment for that.
             if event.get("speak") and self.voice.is_connected() and not self.voice.muted:
@@ -573,7 +594,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 return
             prefix = terminal_prefix(self.config.owner_name) if source == "terminal" else f"[{source}] "
             posted: list[Any] = []
-            await send(self._target(event, source), f"{prefix}{event.get('text') or ''}", posted)
+            await send(await self._target(event, source), f"{prefix}{event.get('text') or ''}", posted)
             if posted and event.get("request_id"):
                 self._track(str(event["request_id"]), posted[0])
         elif kind == "error" and event.get("request_id") in self._pending:
