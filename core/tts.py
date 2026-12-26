@@ -21,6 +21,7 @@ from typing import Any
 from core.config import AppConfig
 from core.keys import stored_secret
 from core.emoji import strip_emoji
+from core.speakable import speakable
 from core.telemetry import log_request
 
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
@@ -129,7 +130,7 @@ class FishTTS:
         """
         import aiohttp
 
-        text = strip_emoji(text)
+        text = strip_emoji(speakable(text))  # a typed message can be answered with a list or a link, and is spoken in a call too
 
         key = resolve_fish_key()
         session = await self._get_session()
