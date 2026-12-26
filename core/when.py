@@ -1,5 +1,5 @@
 """Times as people and the model write them. ``parse_due``: when a reminder comes. ``parse_repeat``: when one comes again and again.
-``parse_period``: when something was said.
+``parse_span``: a whole day or evening, to find what is in it. ``parse_period``: when something was said.
 
 All take an aware ``now`` and return times in UTC. A clock time, a day and a week go by the clock on the wall, so "tomorrow 10:00"
 and "1d" stay right when the clocks change; hours and minutes are counted. ``tz`` is for tests: None is the zone of this PC.
@@ -11,6 +11,7 @@ from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 import re
+from typing import NamedTuple
 
 NIGHT_ENDS = timedelta(hours=5)  # what is said at 2:00 still belongs to the day before
 DEFAULT_TIME = time(9)  # of a day without a time
@@ -24,6 +25,18 @@ _MONTH = {"month": 30, "months": 30, "year": 365, "years": 365}
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 _PARTS = {"morning": time(9), "noon": time(12), "afternoon": time(15), "evening": time(19), "night": time(21)}
+_PART_HOURS = {"morning": (5, 12), "afternoon": (12, 18), "evening": (17, 24), "night": (18, 29)}  # noon is a time, not a while
+_SMALL_HOURS = 6  # "tomorrow at 5" is in the afternoon. Who means the morning says so, or writes 5:00
+
+_TO_NINETEEN = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+                "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
+_NUMBERS = {word: number for number, word in enumerate(_TO_NINETEEN, 1)}
+_NUMBER_WORDS = re.compile(rf"\b(?:({'|'.join(_TENS)})(?:[- ]({'|'.join(_TO_NINETEEN[:9])}))?|({'|'.join(_TO_NINETEEN)}))\b")
+_UNIT_WORD = r"(?:second|minute|hour|day|week|month|year)s?\b"
+_OPEN = "o'clock"
+# Not "10 to 5", which may be from ten to five.
+_PAST = re.compile(r"\b(half(?= past)|(?:a )?quarter|\d{1,2} minutes?|\d{1,2}(?= past)) (past|to) (\d{1,2})\b(?![:.]\d)(?: ?(am|pm|o'clock)\b)?")
 
 _AMOUNT = re.compile(r"(\d{1,6}(?:\.\d{1,3})?)\s*([a-z]+)(?:\s*,?\s*(?:and\s+)?|$)")
 _CLOCK = re.compile(r"(?:\bat\s+)?\b(\d{1,2})(?:[:.](\d\d)(?::\d\d)?)?\s*(am|pm|o'clock)?(?![\w:.-])")
@@ -36,40 +49,114 @@ def _name(word: str, names: tuple[str, ...]) -> int | None:
     return found[0] if found else None
 
 
+def _number(match: re.Match[str]) -> str:
+    return str(_NUMBERS[match[3]] if match[3] else _TENS[match[1]] + _NUMBERS.get(match[2], 0))
+
+
+def _past(match: re.Match[str]) -> str:
+    """"half past 5" -> "5:30 o'clock", which is as open as "at 5" about the half of the day."""
+    amount, side, hour, half = match.groups()
+    minute = 30 if amount == "half" else 15 if "quarter" in amount else int(amount.split()[0])
+    hour = int(hour)
+    if not 1 <= minute <= 59 or side == "to" and half in ("am", "pm") and hour == 12:
+        return match[0]
+    if side == "to":
+        hour, minute = (hour - 1 or 12) if hour <= 12 else hour - 1, 60 - minute
+    return f"{hour}:{minute:02} {half or _OPEN}"
+
+
 def _clean(text: str) -> str:
-    text = " ".join(text.lower().replace("a.m.", "am").replace("p.m.", "pm").split()).strip(" .!?")
-    text = re.sub(r"\bhalf an hour\b", "30 minutes", text.removesuffix(" from now"))
-    return re.sub(r"\ban? (?=(?:second|minute|hour|day|week|month|year)\b)", "1 ", text)
+    text = " ".join(text.lower().replace("a.m.", "am").replace("p.m.", "pm").replace("\u2019", "'").split()).strip(" .!?")
+    text = _NUMBER_WORDS.sub(_number, text.removesuffix(" from now"))
+    text = re.sub(r"\bhalf an hour\b", "30 minutes", text)
+    text = re.sub(r"\b(?:a |1 )?quarter (?:of an )?hour\b", "15 minutes", text)
+    text = re.sub(rf"\b(?:a )?couple(?: of)? (?={_UNIT_WORD})", "2 ", text)
+    text = re.sub(r"\ban? (?=(?:second|minute|hour|day|week|month|year)\b)", "1 ", text)
+    text = re.sub(rf"\b(\d+) and a half (?={_UNIT_WORD})", r"\1.5 ", text)
+    text = re.sub(rf"\b(\d+) ({_UNIT_WORD}) and a half\b", r"\1.5 \2", text)
+    return _PAST.sub(_past, text)
 
 
-def _day(text: str, today: date, *, ahead: bool) -> tuple[date, str] | None:
-    """The day that is named in ``text``, and the rest of it. A weekday or a day of a month is the next one, or else the last one."""
+class _Day(NamedTuple):
+    date: date
+    rest: str  # the text without it
+    kind: str  # "weekday", "ordinal" ("the 31st"), "date", or "near" (today, tomorrow)
+
+
+def _dated(day: date, rest: str) -> _Day:
+    """"friday january 1": the weekday has to be right, or else it is not clear which of the two is meant (ValueError)."""
+    for word in re.findall(r"[a-z]+", rest):
+        if (weekday := _name(word, _WEEKDAYS)) is not None:
+            if weekday != day.weekday():
+                raise ValueError("another weekday")
+            rest = re.sub(rf"\b{word}\b", " ", rest)
+    return _Day(day, rest, "date")
+
+
+def _month_day(text: str, today: date, *, ahead: bool) -> _Day | None:
+    """``5 january``, ``jan 5th``, ``january 5, 2027``. Raises ValueError if it could be two days."""
+    for match in re.finditer(r"[a-z]+", text):
+        if (month := _name(match[0], _MONTHS)) is None:
+            continue
+        head, tail = text[: match.start()], text[match.end():]
+        before = re.search(r"(?<![\w:.])(\d{1,2})(st|nd|rd|th)?(?:\s+of)?\s*$", head)
+        after = re.match(r"\s*(\d{1,2})(st|nd|rd|th)?\b(?![:.]\d|\s*(?:[ap]m|o'clock)\b)", tail)
+        if before and after:  # one of them is the time
+            if bool(before[2]) != bool(after[2]):
+                before, after = (before, None) if before[2] else (None, after)
+            elif re.search(r"\bat\s+$", head[: before.start()]):
+                before = None
+            else:
+                raise ValueError("9 jan 5")
+        near = before or after
+        if near is None:
+            continue
+        head, tail = (head[: before.start()], tail) if before else (head, tail[near.end():])
+        if year := re.match(r"\s*,?\s*(20\d\d)\b(?!:)", tail):
+            return _dated(date(int(year[1]), month + 1, int(near[1])), f"{head} {tail[year.end():]}")
+        found = date(today.year, month + 1, int(near[1]))
+        if ahead and found < today:
+            found = date(today.year + 1, month + 1, int(near[1]))
+        elif not ahead and found > today:
+            found = date(today.year - 1, month + 1, int(near[1]))
+        return _dated(found, f"{head} {tail}")
+    return None
+
+
+def _next_with(number: int, first: date) -> date:
+    """The first day from ``first`` on that has this number in its month. ValueError if there is none."""
+    for days in range(62):
+        if (day := first + timedelta(days=days)).day == number:
+            return day
+    raise ValueError("no month has that day")
+
+
+def _day(text: str, today: date, *, ahead: bool, ordinals: bool = False) -> _Day | None:
+    """The day that is named in ``text``. A weekday or a day of a month is the next one, or else the last one.
+
+    ``ordinals``: "the 31st" is a day too, the next one.
+    """
     if match := _ISO.search(text):
-        return date(*map(int, match.groups())), (text[: match.start()] + " " + text[match.end():]).strip(" t,")
+        return _dated(date(*map(int, match.groups())), (text[: match.start()] + " " + text[match.end():]).strip(" t,"))
+    if match := re.search(r"\b(?:the )?day (?:after (?=tomorrow\b)|before (?=yesterday\b))(tomorrow|yesterday)\b", text):
+        return _Day(today + timedelta(days=2 if match[1] == "tomorrow" else -2), text[: match.start()] + " " + text[match.end():], "near")
+    if found := _month_day(text, today, ahead=ahead):
+        return found
     around = {"today": 0, "tonight": 0, "yesterday": -1, "tomorrow": 1, "tmrw": 1, "tmr": 1}
     for match in re.finditer(r"[a-z]+", text):
         word = match[0]
         rest = text[: match.start()] + " " + text[match.end():]
         if word in around:
-            return today + timedelta(days=around[word]), rest + (" night" if word == "tonight" else "")
+            return _Day(today + timedelta(days=around[word]), rest + (" night" if word == "tonight" else ""), "near")
         weekday = _name(word, _WEEKDAYS)
         if weekday is not None:
             away = (weekday - today.weekday()) % 7
             rest = re.sub(r"\b(on|this|next|last|coming)\b", " ", rest)
             if ahead:
-                return today + timedelta(days=away or (7 if re.search(r"\bnext\b", text) else 0)), rest
-            return today - timedelta(days=(7 - away) % 7 or 7), rest
-        month = _name(word, _MONTHS)
-        near = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\b(?![:.]\d)(?:\s+of)?\s*$", text[: match.start()]) or re.match(
-            r"\s*(\d{1,2})(?:st|nd|rd|th)?\b(?![:.]\d|\s*[ap]m)", text[match.end():])
-        if month is not None and near:
-            rest = text[: match.start()].removesuffix(near[0]) + " " + text[match.end():].removeprefix(near[0])
-            found = date(today.year, month + 1, int(near[1]))
-            if ahead and found < today:
-                found = date(today.year + 1, month + 1, int(near[1]))
-            elif not ahead and found > today:
-                found = date(today.year - 1, month + 1, int(near[1]))
-            return found, rest
+                return _Day(today + timedelta(days=away or (7 if re.search(r"\bnext\b", text) else 0)), rest, "weekday")
+            return _Day(today - timedelta(days=(7 - away) % 7 or 7), rest, "weekday")
+    if ordinals and (match := re.search(r"\b(?:on )?(?:the )?(\d{1,2})(?:st|nd|rd|th)\b", text)):
+        return _Day(_next_with(int(match[1]), today), text[: match.start()] + " " + text[match.end():], "ordinal")
     return None
 
 
@@ -111,17 +198,24 @@ def _due(text: str, now: datetime, tz: tzinfo | None) -> datetime | None:
     if re.fullmatch(r"\d{4}-\d\d-\d\d[t ]\d\d:\d\d(:\d\d(\.\d+)?)?(z|[+-]\d\d:?\d\d)?", text):
         exact = datetime.fromisoformat(text.upper())
         return exact.astimezone(timezone.utc) if exact.tzinfo else _utc(exact, tz)
+    if match := re.fullmatch(r"(\d{1,2}) (month|year)s?", text):  # a month without that day has it on its last one
+        year, month = divmod(local.year * 12 + local.month - 1 + int(match[1]) * (12 if match[2] == "year" else 1), 12)
+        return _utc(local.replace(year=year, month=month + 1, day=min(local.day, monthrange(year, month + 1)[1])), tz)
     wall = _wall(text, local, soon=True)
     return _utc(wall, tz) if wall else None
 
 
+def _part_of_day(text: str) -> tuple[str | None, str]:
+    """Which one is named in ``text``, and the rest of it."""
+    part = next((name for name in _PARTS if re.search(rf"\b{name}\b", text)), None)
+    return part, re.sub(rf"\b(in the |this |at )?{part}\b", " ", text) if part else text
+
+
 def _wall(text: str, local: datetime, *, soon: bool = False) -> datetime | None:
     """What the clock on the wall shows at a day, a time or both. ``soon``: "at 5", said at 10:00, is this afternoon."""
-    day, rest = _day(text, local.date(), ahead=True) or (None, text)
-    rest = re.sub(r"\bmidnight\b", "24:00", rest)
-    part = next((name for name in _PARTS if re.search(rf"\b{name}\b", rest)), None)
-    if part:
-        rest = re.sub(rf"\b(in the |this |at )?{part}\b", " ", rest)
+    today = local.date()
+    day, rest, kind = _day(text, today, ahead=True, ordinals=soon) or (None, text, "")
+    part, rest = _part_of_day(re.sub(r"\bmidnight\b", "24:00", rest))
     clock = _CLOCK.search(rest)
     if clock:
         rest = rest[: clock.start()] + rest[clock.end():]
@@ -140,17 +234,42 @@ def _wall(text: str, local: datetime, *, soon: bool = False) -> datetime | None:
         hour = 24
     if part == "night" and hour < 5:  # tonight at 1
         hour += 24
-    due = datetime.combine(day or local.date(), time(0)) + timedelta(hours=hour, minutes=minute)
+    if soon and hour >= 24 and part and local.hour < 5 and kind in ("", "near") and day in (None, today) and (
+            hour - 24, minute) > (local.hour, local.minute):
+        hour -= 24  # said after midnight, tonight is the night that is going on
+    due = datetime.combine(day or today, time(0)) + timedelta(hours=hour, minutes=minute)
     if hour > 28 or (hour > 24 and part != "night") or minute > 59:
         return None
-    bare = clock and not (part or clock[2] or clock[3] in ("am", "pm")) and 1 <= hour < 12
-    if soon and bare and day in (None, local.date()) and due <= local < due + timedelta(hours=12):
+    bare = soon and clock and not part and clock[3] not in ("am", "pm") and (not clock[2] or clock[3]) and 1 <= hour < 12
+    if bare and day in (None, today) and due <= local < due + timedelta(hours=12):
+        return due + timedelta(hours=12)
+    if due <= local:
+        if day is None:
+            due += timedelta(days=1)
+        elif kind == "weekday":
+            due += timedelta(days=7)
+        elif kind == "ordinal":
+            due = datetime.combine(_next_with(day.day, today + timedelta(days=1)), due.time())
+    if bare and day and hour <= _SMALL_HOURS and due.date() != today:
         due += timedelta(hours=12)
-    elif due <= local and day is None:
-        due += timedelta(days=1)
-    elif due <= local and any(_name(word, _WEEKDAYS) is not None for word in re.findall("[a-z]+", text)):
-        due += timedelta(days=7)
     return due
+
+
+def parse_span(text: str, now: datetime, *, tz: tzinfo | None = None) -> tuple[datetime, datetime] | None:
+    """``tomorrow``, ``friday evening``, ``tonight``, ``the 31st``: from when to when. None if it names a time of day, or is none of these."""
+    try:
+        text, local = re.sub(r"^(in|on|for) ", "", _clean(text)), now.astimezone(tz).replace(tzinfo=None)
+        named = _day(text, local.date(), ahead=True, ordinals=True)
+        part, rest = _part_of_day(named.rest if named else text)
+        if not (named or part) or part == "noon" or rest.replace(",", " ").strip() not in ("", "the"):
+            return None
+        first, last = _PART_HOURS[part] if part else (0, 24)
+        start = datetime.combine(named.date if named else local.date(), time(0))
+        if part == "night" and local.hour < 5 and start.date() == local.date():
+            first = 0  # the night that is going on, or the next one
+        return _utc(start + timedelta(hours=first), tz), _utc(start + timedelta(hours=last), tz)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 # ------------------------------------------------------------------- again and again
@@ -161,8 +280,9 @@ _LONGEST = timedelta(days=366)
 _ORDINAL = re.compile(r"\b(?:on )?(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)(?: day)?(?: or last day)?|last day)\b")
 _SAME_WORDS = tuple((re.compile(pattern), words) for pattern, words in (
     (r"^(?:every |from )?mon(?:days?)?(?: (?:to|till|until|through) | ?- ?)fri(?:days?)?\b", "every weekday"),
-    (r"^(?:on )?(?=[a-z]+days\b|weekends\b)", "every "), (r"\beach\b", "every"), (r"\bdaily\b", "every day"), (r"\bhourly\b", "every hour"), (r"\bweekly\b", "every week"),
-    (r"\bmonthly\b", "every month"), (r"\bevery other\b", "every 2"), (r"\bevery half(?: an?)? hour\b", "every 30 minutes"),
+    (r"^(?:on )?(?=[a-z]+days\b|weekends\b)", "every "), (r"\beach\b", "every"), (r"\beveryday\b", "every day"), (r"\bdaily\b", "every day"), (r"\bhourly\b", "every hour"), (r"\bweekly\b", "every week"),
+    (r"\bmonthly\b", "every month"), (r"\bevery other (?=(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:days?)?\b)", "every 2 weeks on "),
+    (r"\bevery other\b", "every 2"), (r"\bevery half(?: an?)? hour\b", "every 30 minutes"),
     (r"\bevery (?=(?:minute|hour|day|week|month)\b)", "every 1 "),
     (rf"\bevery (?=(?:{'|'.join(_PARTS)})\b)", "every 1 day "),
     (r"\bevery ((?:\d{1,2}(?:st|nd|rd|th)|last)(?: day)?) of the month\b", r"every 1 month on the \1"),
