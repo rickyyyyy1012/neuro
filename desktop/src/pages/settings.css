@@ -41,10 +41,10 @@
 .settings table { width: 100%; border-collapse: collapse; color: var(--soft); }
 .settings td { padding: 5px 16px 5px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 
-.settings .switch { appearance: none; position: relative; display: block; width: 38px; height: 22px; margin: 5px 0; background: var(--raised); border: 1px solid var(--quiet); border-radius: 11px; cursor: pointer; transition: background 0.12s; }
-.settings .switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--quiet); transition: transform 0.12s; }
+.settings .switch { appearance: none; position: relative; display: block; width: 42px; height: 24px; margin: 4px 0; background: var(--raised); border: 1px solid var(--quiet); border-radius: 12px; cursor: pointer; transition: background 0.12s; }
+.settings .switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--quiet); transition: transform 0.12s; }
 .settings .switch:checked { background: var(--soft); border-color: transparent; }
-.settings .switch:checked::before { background: #000; transform: translateX(16px); }
+.settings .switch:checked::before { background: #000; transform: translateX(18px); }
 
 .settings .fixed + .btn, .settings .key { margin-top: 6px; }
 .settings .key { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; }

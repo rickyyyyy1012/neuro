@@ -6,6 +6,7 @@
   --accent: #7fd4ff;
   --line: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.18);
+  --edge: rgba(255, 255, 255, 0.36); /* of a field: 3 to 1 against the ground, or it is hard to find */
   --raised: rgba(255, 255, 255, 0.035);
   --pressed: rgba(255, 255, 255, 0.08);
   --soft: rgba(245, 247, 255, 0.74);
@@ -39,14 +40,14 @@ ul { padding: 0; list-style: none; }
 .btn.primary:hover:not(:disabled) { background: #a5e1ff; border-color: #a5e1ff; }
 .btn.plain { background: none; border-color: transparent; color: var(--soft); }
 .btn:disabled { cursor: default; opacity: 0.45; }
-.input { width: 100%; padding: 7px 10px; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; }
-.input:hover:not(:disabled) { border-color: var(--line-strong); }
+.input { width: 100%; padding: 7px 10px; background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; }
+.input:hover:not(:disabled) { border-color: var(--quiet); }
 .input::placeholder { color: var(--quiet); }
 .input:disabled { color: var(--quiet); }
 select.input option { background: #101114; }
 
 /* Two or three buttons of which one is on. */
-.choice { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.choice { display: flex; padding: 2px; border: 1px solid var(--edge); border-radius: 8px; }
 .choice button { padding: 3px 12px; background: none; border: 0; border-radius: 6px; color: var(--soft); font-family: var(--title); cursor: pointer; }
 .choice button:hover { color: var(--text); }
 .choice button[aria-pressed="true"] { background: var(--pressed); color: var(--text); font-weight: 600; }
@@ -68,5 +69,9 @@ select.input option { background: #101114; }
 .toast.bad { border-color: var(--bad); }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  /* Once and at once: an animation without an end would flicker, and one with a delay would come late. */
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; transition-delay: 0s !important;
+  }
 }

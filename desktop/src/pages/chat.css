@@ -58,7 +58,7 @@
 .chat .message footer { display: flex; align-items: center; gap: 10px; min-height: 26px; margin-bottom: 4px; color: var(--quiet); font-size: 12px; }
 .chat .message time, .chat .copy { opacity: 0; }
 .chat .message:hover time, .chat .message:hover .copy, .chat .message:focus-within time, .chat .message:focus-within .copy { opacity: 1; }
-.chat .copy { padding: 1px 6px; background: none; border: 0; border-radius: 4px; color: var(--quiet); font-size: 12px; cursor: pointer; }
+.chat .copy { min-height: 24px; padding: 1px 8px; background: none; border: 0; border-radius: 4px; color: var(--quiet); font-size: 12px; cursor: pointer; }
 .chat .copy:hover { background: var(--pressed); color: var(--text); }
 .chat .message.failed footer, .chat .message.lost footer { margin: 6px 0 12px; }
 .chat .message .reason { color: var(--bad); }
