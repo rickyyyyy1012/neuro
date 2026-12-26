@@ -67,7 +67,7 @@
 
 /* Its room is there at once, but it shows only after a moment: an error often comes quickly. */
 .chat .thinking { display: flex; align-items: center; gap: 5px; height: 24px; margin-bottom: 12px; animation: chat-thinks var(--base) 300ms both; }
-.chat .thinking i { width: 6px; height: 6px; background: var(--accent); border-radius: 50%; animation: chat-thinking 1.2s ease-in-out infinite; }
+.chat .thinking i { width: 6px; height: 6px; background: var(--mood); border-radius: 50%; animation: chat-thinking 1.2s ease-in-out infinite; }
 .chat .thinking i:nth-of-type(2) { animation-delay: 0.15s; }
 .chat .thinking i:nth-of-type(3) { animation-delay: 0.3s; }
 @keyframes chat-thinks { from { opacity: 0; } }

@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { Boundary } from "./lib/boundary";
 import { Icon } from "./lib/icons";
+import { moodColor } from "./lib/mood";
 import { onNavigate } from "./lib/native";
 import { useService } from "./lib/service";
 import { changesOf, store } from "./lib/settings";
@@ -62,7 +63,7 @@ function Outdated() {
 
 export default function App() {
   const [page, setPage] = useState<Page>("chat");
-  const { info, outdated } = useService();
+  const { info, outdated, mood } = useService();
   const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
   useEffect(() => {
     window.addEventListener("contextmenu", onContextMenu);
@@ -71,7 +72,7 @@ export default function App() {
   useEffect(() => onNavigate((to) => to in PAGES && setPage(to as Page)), []);
 
   return (
-    <div className="shell">
+    <div className="shell" style={mood ? { "--mood": moodColor(mood) } as React.CSSProperties : undefined}>
       <aside className="side">
         <Brand />
         <nav aria-label="Pages" style={{ "--at": NAMES.indexOf(page) } as React.CSSProperties}>

@@ -3,7 +3,7 @@ import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, us
 
 import { type Api, createApi, serviceUrl } from "./api";
 import { onServiceChange, type ServiceInfo, serviceInfo } from "./native";
-import type { ServiceEvent } from "./types";
+import type { Mood, ServiceEvent } from "./types";
 
 const RETRY_MS = 1500;
 
@@ -17,6 +17,8 @@ interface Service {
   connected: boolean;
   /** Whether the service that runs is from before this app, and lacks what it needs. */
   outdated: boolean;
+  /** Hers, as last heard. null before that. */
+  mood: Partial<Mood> | null;
   /** false if it could not be sent. The answer comes as an event with the same `request_id`. */
   sendChat: (message: { text: string; chat_id: string | null; request_id: string }) => boolean;
   /** Every event of the service. Returns how to stop. */
@@ -36,6 +38,11 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(false);
   const [attempt, setAttempt] = useState(0); // counts up when the socket is lost
   const [outdated, setOutdated] = useState(false);
+  const [mood, setMood] = useState<Partial<Mood> | null>(null);
+  const hearMood = useCallback(({ energy, mischief }: Partial<Mood> = {}) => {
+    if (energy === undefined && mischief === undefined) return;
+    setMood((old) => (old?.energy === energy && old?.mischief === mischief ? old : { energy, mischief }));
+  }, []);
   const socket = useRef<WebSocket | null>(null);
   const listeners = useRef(new Set<Listener>());
 
@@ -64,11 +71,15 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
     setOutdated(false);
     if (!api) return;
     let current = true;
-    api.status().then((status) => current && setOutdated(!status.service_up), () => {});
+    api.status().then((status) => {
+      if (!current) return;
+      setOutdated(!status.service_up);
+      hearMood(status.mood);
+    }, () => {});
     return () => {
       current = false;
     };
-  }, [api]);
+  }, [api, hearMood]);
 
   useEffect(() => {
     if (state !== "up") return;
@@ -84,6 +95,7 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
       } catch {
         return;
       }
+      if (event.type === "reply" || event.type === "proactive") hearMood(event.mood);
       for (const listener of [...listeners.current]) listener(event);
     };
     ws.onclose = () => {
@@ -98,7 +110,7 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
       setConnected(false);
       if (socket.current === ws) socket.current = null;
     };
-  }, [state, host, port, token, attempt]);
+  }, [state, host, port, token, attempt, hearMood]);
 
   const sendChat = useCallback<Service["sendChat"]>((message) => {
     const ws = socket.current;
@@ -113,7 +125,8 @@ export function ServiceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const service = useMemo(
-    () => ({ info, api, connected, outdated, sendChat, subscribe }), [info, api, connected, outdated, sendChat, subscribe],
+    () => ({ info, api, connected, outdated, mood, sendChat, subscribe }),
+    [info, api, connected, outdated, mood, sendChat, subscribe],
   );
   return <ServiceContext value={service}>{children}</ServiceContext>;
 }

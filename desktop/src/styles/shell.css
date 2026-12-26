@@ -1,8 +1,8 @@
-.shell { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); height: 100%; }
+.shell { --mood: var(--accent); display: grid; grid-template-columns: var(--side) minmax(0, 1fr); height: 100%; }
 .side { display: flex; flex-direction: column; gap: 20px; padding: 24px 12px 18px; background: var(--raised); border-right: 1px solid var(--line); }
 .side .brand { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; font: 600 18px/1 var(--title); letter-spacing: 0.01em; }
 /* Her mark: a ring that is not quite closed. */
-.side .brand svg { flex: none; color: var(--accent); }
+.side .brand svg { flex: none; color: var(--mood); transition: color 600ms; }
 
 /* One mark for the open page, which slides from the old place to the new one. All rows are as high as `--row`. */
 .side nav { --row: 36px; position: relative; display: grid; gap: 2px; }
