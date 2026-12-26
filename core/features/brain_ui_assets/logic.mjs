@@ -46,12 +46,20 @@ export function lastLearned(data) { // the newest fact, or the last nightly pass
   return latest(data.nodes.map((node) => node.created).concat(data.stats.consolidation_last));
 }
 
+export const newestMemory = (nodes) => latest([...nodes].map((node) => node.created));
+
+export function newSince(nodes, seen) { // the ids of what came after `seen`; before the first visit nothing is new
+  const from = Date.parse(seen || "");
+  return Number.isNaN(from) ? [] : [...nodes].filter((node) => createdMs(node) > from).map((node) => node.id);
+}
+
 // Above the map: when the newest memory came, and when a memory or a tidy-up last changed the map. "" without memories.
-export function updateLine(data, now = new Date()) {
-  const memory = formatAgo(latest(data.nodes.map((node) => node.created)), now);
+// `fresh`: how many memories came since the last visit.
+export function updateLine(data, now = new Date(), fresh = 0) {
+  const memory = formatAgo(newestMemory(data.nodes), now);
   const tidied = data.recent_events.filter((event) => event.type === "consolidation").map((event) => event.ts);
   const map = formatAgo(latest(data.nodes.map((node) => node.updated_at).concat(tidied, data.stats.consolidation_last)), now);
-  return [memory && `Last memory ${memory}`, memory && map && `Map updated ${map}`].filter(Boolean).join(" · ");
+  return [memory && `Last memory ${memory}`, memory && map && `Map updated ${map}`, memory && fresh > 0 && `${fresh} new since your last visit`].filter(Boolean).join(" · ");
 }
 
 export function statLine({ facts_total: facts, people, relations }) {

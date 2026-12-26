@@ -2,13 +2,14 @@
 // are only ever set as text.
 import { Cloud } from "./cloud.js";
 import {
-  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, memoryTimes, plural, related,
+  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, memoryTimes, newestMemory, newSince, plural, related,
   replayMs, replayValue, statLine, timeRange, topLayer, undoFor, updateLine,
 } from "./logic.mjs";
 
 const POLL_MS = 5000;
 const TIMEOUT_MS = 10000;
 const TOKEN_KEY = "neuro-brain-token";
+const SEEN_KEY = "neuro-brain-seen"; // when the newest memory of the last visit came
 const TOAST_MS = 4000;
 const UNDO_MS = 12000;
 const DONE = { pin: "Pinned.", boost: "Boosted.", forget: "Forgotten.", restore: "Remembered again." };
@@ -25,6 +26,7 @@ const state = {
   token: "", timer: 0, busy: false, again: false, expired: false,
   acting: false, actions: 0, confirming: false, // actions: how many were done, to know an answer from before one
   group: null, range: null, time: 100, bloomSet: false,
+  visited: false, fresh: new Set(), // fresh: the ids of what came since the last visit
   data: null, nodes: new Map(), people: new Map(), colors: new Map(), known: null,
   tab: "mind", query: "", zoomed: false, selected: null, opener: null, drawn: new Map(),
 };
@@ -196,6 +198,23 @@ async function poll() {
 
 document.addEventListener("visibilitychange", () => (document.hidden ? clearTimeout(state.timer) : poll()));
 
+// The first time that the page is seen: which memories came since the visit before. Returns them that once, to light them up.
+function visit(nodes) {
+  for (const id of state.fresh) if (!state.nodes.has(id)) state.fresh.delete(id); // forgotten, or merged into another one
+  if (document.hidden) return [];
+  let found = [];
+  try {
+    if (!state.visited) found = newSince(nodes, localStorage.getItem(SEEN_KEY));
+    const newest = newestMemory(nodes);
+    if (newest) localStorage.setItem(SEEN_KEY, newest);
+  } catch {
+    // No storage: then nothing counts as new.
+  }
+  if (!state.visited) state.fresh = new Set(found);
+  state.visited = true;
+  return found;
+}
+
 function show(data) {
   state.data = data;
   state.nodes = new Map(data.nodes.map((node) => [node.id, node]));
@@ -206,7 +225,8 @@ function show(data) {
 
   setText("stats", statLine(data.stats));
   setText("learned", formatWhen(lastLearned(data)) || "never");
-  setText("updated", updateLine(data));
+  const fresh = visit(data.nodes);
+  setText("updated", updateLine(data, new Date(), state.fresh.size));
   $("updated").hidden = !$("updated").textContent;
   setText("requests", `${data.stats.requests_today} of ${data.stats.requests_limit}`);
   for (const name of ["energy", "mischief"]) {
@@ -216,6 +236,7 @@ function show(data) {
   if (cloud) {
     cloud.setData(data.nodes, data.edges, state.colors, changes.added);
     cloud.recall(changes.retrieved);
+    if (fresh.length) setTimeout(() => cloud.recall(fresh), 900); // once the map has settled
   }
   if (state.selected && !state.nodes.has(state.selected)) closeDrawer(); // merged into another one, or forgotten
   if (state.group && !state.colors.has(state.group)) setGroup(null);

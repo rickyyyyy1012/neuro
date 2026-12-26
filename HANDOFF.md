@@ -241,6 +241,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   (deterministic); page: `brain_ui_assets/`, with its pure helpers in `logic.mjs`, tested by `test_logic.mjs` (run by pytest if Node is installed).
 - It can pin, boost and forget a fact, with an undo of 12 seconds and no unpin. Forgetting hides the fact only; the messages it came from
   can still be recalled.
+- Memories that came since the last visit light up when the page opens, and are counted above the map. The browser keeps when that was (`localStorage`).
 - "Replay" runs the timeline from the first memory to now, one memory after the other (`replayValue`), without a request.
 - The line above the map (`updateLine` in `logic.mjs`) says when the newest memory came and when the map last changed. Only a new memory or a tidy-up
   counts for that, not a pin, a boost or a forget.

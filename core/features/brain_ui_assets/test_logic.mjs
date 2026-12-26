@@ -57,6 +57,17 @@ test("the replay goes from memory to memory", () => {
   assert.deepEqual([logic.replayMs(2), logic.replayMs(20), logic.replayMs(600)], [4000, 7000, 20000]);
 });
 
+test("what is new since the last visit", () => {
+  const nodes = [node("a", { created: "2026-12-01T10:00:00Z" }), node("b", { created: "2026-12-02T10:00:00+02:00" }), node("undated")];
+  assert.equal(logic.newestMemory(nodes), "2026-12-02T10:00:00+02:00");
+  assert.deepEqual(logic.newSince(nodes, "2026-12-01T10:00:00Z"), ["b"]);
+  assert.deepEqual(logic.newSince(nodes, "2026-12-02T08:00:00Z"), []);
+  assert.deepEqual([logic.newSince(nodes, null), logic.newSince(nodes, "junk")], [[], []]);
+  const now = new Date("2026-12-02T08:05:00Z");
+  const line = logic.updateLine({ nodes, recent_events: [], stats: { consolidation_last: null } }, now, 1);
+  assert.equal(line, "Last memory 5 min ago · 1 new since your last visit");
+});
+
 test("the last update", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   const ago = (minutes) => new Date(now - minutes * 60000).toISOString();
