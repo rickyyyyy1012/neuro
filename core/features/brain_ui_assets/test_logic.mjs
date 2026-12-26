@@ -46,6 +46,20 @@ test("related memories come once, relations first", () => {
   assert.deepEqual(logic.related("a", edges, nodes).map(({ node: n, how }) => [n.id, how]), [["b", "leads to"], ["c", "nearby"]]);
 });
 
+test("the last update", () => {
+  const now = new Date(2026, 11, 23, 12, 0);
+  const ago = (minutes) => new Date(now - minutes * 60000).toISOString();
+  const data = (events, last = null) => ({
+    nodes: [node("a", { created: ago(5), updated_at: ago(4) }), node("b", { created: ago(600), updated_at: ago(500) })],
+    recent_events: events, stats: { consolidation_last: last },
+  });
+  assert.equal(logic.updateLine(data([]), now), "Last memory 5 min ago · Map updated 4 min ago");
+  assert.equal(logic.updateLine(data([{ type: "consolidation", ts: ago(0) }, { type: "retrieval", ts: ago(1) }]), now),
+    "Last memory 5 min ago · Map updated just now");
+  assert.equal(logic.updateLine(data([{ type: "retrieval", ts: ago(0) }], ago(2)), now), "Last memory 5 min ago · Map updated 2 min ago");
+  assert.equal(logic.updateLine({ nodes: [], recent_events: [], stats: { consolidation_last: ago(2) } }, now), "");
+});
+
 test("words", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   const at = new Date(2026, 11, 23, 3, 0).toISOString();
@@ -56,6 +70,8 @@ test("words", () => {
   assert.equal(logic.lastLearned({ nodes: [], stats: { consolidation_last: null } }), null);
   assert.equal(logic.formatWhen(new Date(2026, 10, 2, 9, 5).toISOString(), now), "2 Nov, 09:05");
   assert.equal(logic.formatWhen("nonsense"), "");
+  assert.equal(logic.formatAgo("nonsense", now), "");
+  assert.equal(logic.formatAgo(at, now), "03:00");
   assert.equal(logic.displayName("123456789", "123456789"), "guest …6789");
   assert.equal(logic.displayName("owner", "ricky"), "ricky");
   assert.equal(logic.cut("a  b\nc", 80), "a b c");

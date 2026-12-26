@@ -2,7 +2,7 @@
 // are only ever set as text.
 import { Cloud } from "./cloud.js";
 import {
-  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, plural, related,
+  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, plural, related, updateLine,
   statLine, timeRange, topLayer, undoFor,
 } from "./logic.mjs";
 
@@ -134,7 +134,7 @@ function placeCloud() { // in the middle of what is free
   const open = $("drawer").classList.contains("open");
   const alone = document.body.classList.contains("focus");
   document.body.classList.toggle("reading", open);
-  $("panel").style.setProperty("--bar", `${$("side").offsetHeight}px`);
+  document.body.style.setProperty("--bar", `${$("side").offsetHeight}px`);
   if (!cloud) return;
   if (window.innerWidth < NARROW_PX) cloud.setStage(0, 0, alone ? 0 : $("tools").offsetHeight - $("side").offsetHeight);
   else cloud.setStage(alone ? 0 : $("side").offsetWidth, open ? $("drawer").offsetWidth : 0, alone ? 0 : 56);
@@ -206,6 +206,8 @@ function show(data) {
 
   setText("stats", statLine(data.stats));
   setText("learned", formatWhen(lastLearned(data)) || "never");
+  setText("updated", updateLine(data));
+  $("updated").hidden = !$("updated").textContent;
   setText("requests", `${data.stats.requests_today} of ${data.stats.requests_limit}`);
   for (const name of ["energy", "mischief"]) {
     const share = Math.round(data.mood[name] * 100);

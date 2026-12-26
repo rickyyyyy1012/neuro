@@ -33,10 +33,25 @@ export function formatWhen(iso, now = new Date()) { // "14:03" today, "22 Dec, 1
   return at.getFullYear() === now.getFullYear() ? `${day}, ${time}` : `${day} ${at.getFullYear()}`;
 }
 
+export function formatAgo(iso, now = new Date()) { // "just now", "5 min ago", and after an hour as formatWhen
+  const minutes = Math.floor((now - Date.parse(iso || "")) / 60000);
+  if (!(minutes < 60)) return formatWhen(iso, now);
+  return minutes < 1 ? "just now" : `${minutes} min ago`;
+}
+
+const latest = (times) => times.filter((iso) => !Number.isNaN(Date.parse(iso || "")))
+  .reduce((last, iso) => (last && Date.parse(last) >= Date.parse(iso) ? last : iso), null);
+
 export function lastLearned(data) { // the newest fact, or the last nightly pass if that was later
-  const times = data.nodes.map((node) => node.created).concat(data.stats.consolidation_last)
-    .filter((iso) => !Number.isNaN(Date.parse(iso || "")));
-  return times.reduce((last, iso) => (last && Date.parse(last) >= Date.parse(iso) ? last : iso), null);
+  return latest(data.nodes.map((node) => node.created).concat(data.stats.consolidation_last));
+}
+
+// Above the map: when the newest memory came, and when a memory or a tidy-up last changed the map. "" without memories.
+export function updateLine(data, now = new Date()) {
+  const memory = formatAgo(latest(data.nodes.map((node) => node.created)), now);
+  const tidied = data.recent_events.filter((event) => event.type === "consolidation").map((event) => event.ts);
+  const map = formatAgo(latest(data.nodes.map((node) => node.updated_at).concat(tidied, data.stats.consolidation_last)), now);
+  return [memory && `Last memory ${memory}`, memory && map && `Map updated ${map}`].filter(Boolean).join(" · ");
 }
 
 export function statLine({ facts_total: facts, people, relations }) {

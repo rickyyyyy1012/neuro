@@ -240,6 +240,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   (deterministic); page: `brain_ui_assets/`, with its pure helpers in `logic.mjs`, tested by `test_logic.mjs` (run by pytest if Node is installed).
 - It can pin, boost and forget a fact, with an undo of 12 seconds and no unpin. Forgetting hides the fact only; the messages it came from
   can still be recalled.
+- The line above the map (`updateLine` in `logic.mjs`) says when the newest memory came and when the map last changed. Only a new memory or a tidy-up
+  counts for that, not a pin, a boost or a forget.
 - After a restart of the service an open page says "link expired": the token is new. The layout is computed in a thread (0.4 s for 600 facts).
 
 ## Desktop app
