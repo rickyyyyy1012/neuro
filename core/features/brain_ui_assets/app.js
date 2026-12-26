@@ -10,6 +10,7 @@ const POLL_MS = 5000;
 const TIMEOUT_MS = 10000;
 const TOKEN_KEY = "neuro-brain-token";
 const SEEN_KEY = "neuro-brain-seen"; // when the newest memory of the last visit came
+const SAME_VISIT_MS = 10 * 60 * 1000;
 const TOAST_MS = 4000;
 const UNDO_MS = 12000;
 const DONE = { pin: "Pinned.", boost: "Boosted.", forget: "Forgotten.", restore: "Remembered again." };
@@ -26,7 +27,7 @@ const state = {
   token: "", timer: 0, busy: false, again: false, expired: false,
   acting: false, actions: 0, confirming: false, // actions: how many were done, to know an answer from before one
   group: null, range: null, time: 100, bloomSet: false,
-  visited: false, fresh: new Set(), // fresh: the ids of what came since the last visit
+  visited: false, leftAt: 0, fresh: new Set(), // fresh: the ids of what came since the last visit
   data: null, nodes: new Map(), people: new Map(), colors: new Map(), known: null,
   tab: "mind", query: "", zoomed: false, selected: null, opener: null, drawn: new Map(),
 };
@@ -196,9 +197,17 @@ async function poll() {
   }
 }
 
-document.addEventListener("visibilitychange", () => (document.hidden ? clearTimeout(state.timer) : poll()));
+document.addEventListener("visibilitychange", () => { // the desktop app never closes the page, it only hides it
+  if (document.hidden) {
+    clearTimeout(state.timer);
+    state.leftAt = Date.now();
+    return;
+  }
+  state.visited = false;
+  poll();
+});
 
-// The first time that the page is seen: which memories came since the visit before. Returns them that once, to light them up.
+// Each time that the page comes into view: which memories came since the visit before. Returns them that once, to light them up.
 function visit(nodes) {
   for (const id of state.fresh) if (!state.nodes.has(id)) state.fresh.delete(id); // forgotten, or merged into another one
   if (document.hidden) return [];
@@ -210,7 +219,10 @@ function visit(nodes) {
   } catch {
     // No storage: then nothing counts as new.
   }
-  if (!state.visited) state.fresh = new Set(found);
+  if (!state.visited) { // back after a moment: what was new still is
+    const keep = Date.now() - state.leftAt < SAME_VISIT_MS ? state.fresh : [];
+    state.fresh = new Set([...keep, ...found]);
+  }
   state.visited = true;
   return found;
 }
