@@ -372,6 +372,20 @@ SECTIONS: tuple[str, ...] = tuple(dict.fromkeys(setting.section for setting in S
 # --------------------------------------------------------------------- values
 
 
+def unread(raw: Mapping[str, Any], inside: str = "") -> list[str]:
+    """The names in ``config.toml`` that nothing reads: a typing mistake, or a setting that has another name now. Never the values."""
+    found = []
+    for key, value in raw.items():
+        name = f"{inside}{key}"
+        if name in SETTINGS:
+            continue
+        if isinstance(value, Mapping) and any(known.startswith(f"{name}.") for known in SETTINGS):
+            found += unread(value, f"{name}.")
+        else:
+            found.append(name)
+    return found
+
+
 def _part(config: AppConfig, section: str) -> Any:
     return reduce(getattr, section.split("."), config)
 
