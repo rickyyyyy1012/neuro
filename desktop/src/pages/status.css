@@ -5,7 +5,7 @@
 /* ------------------------------------------------------------------ tiles */
 
 .status .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: var(--wide); }
-.status .card { display: flex; flex-direction: column; background-image: radial-gradient(260px circle at var(--x, 50%) var(--y, 0), color-mix(in srgb, var(--mood) var(--light, 0%), transparent), transparent), linear-gradient(155deg, var(--tint), var(--raised) 62%); font-size: 13px; color: var(--soft); transition: translate var(--base) var(--out), border-color var(--base), box-shadow var(--slow), --light var(--slow); }
+.status .card { display: flex; flex-direction: column; background-image: radial-gradient(260px circle at var(--x, 50%) var(--y, 0), color-mix(in srgb, var(--mood) var(--shine), transparent), transparent), linear-gradient(155deg, var(--tint), var(--raised) 62%); font-size: 13px; color: var(--soft); transition: translate var(--base) var(--out), border-color var(--base), box-shadow var(--slow), --shine var(--slow); }
 .status .card:hover { translate: 0 -2px; border-color: color-mix(in srgb, var(--mood, var(--accent)) 45%, var(--line)); box-shadow: var(--glow); }
 .status .wide { grid-row: span 2; grid-column: span 2; } /* two small ones stand next to it */
 .status .trouble { color: var(--bad); overflow-wrap: anywhere; }
@@ -16,7 +16,8 @@
 .status .value.name::first-letter { text-transform: none; }
 .status .state { display: flex; align-items: baseline; gap: 9px; }
 .status .state::before { content: ""; flex: none; width: 8px; height: 8px; border: 1.5px solid var(--quiet); border-radius: 50%; transform: translateY(-2px); }
-.status .state[data-live]::before { background: var(--good); border-color: var(--good); animation: status-pulse 2.8s ease-in-out infinite; }
+/* Three times when it goes live, then it rests: without an end it would draw the page anew in every frame. */
+.status .state[data-live]::before { background: var(--good); border-color: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 24%, transparent); animation: status-pulse 2.8s ease-in-out 3; }
 @keyframes status-pulse {
   0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 24%, transparent); }
   50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--good) 8%, transparent); }

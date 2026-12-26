@@ -6,12 +6,12 @@ import {
   ago, count, dateTime, factLabels, type FactSort, number, parseTime, searchFacts, searchTalks, shorten, sortFacts,
 } from "../lib/format";
 import { Loading } from "../lib/loading";
-import { fadeIn, fadeOut } from "../lib/motion";
+import { fadeIn, fadeOut, useEntering } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import { commonTopics, countTopics, hueOf, withTopic } from "../lib/topics";
 import type { Fact, FactAction, FactList, Talk } from "../lib/types";
-import MemoryTalks, { useEntering } from "./MemoryTalks";
+import MemoryTalks from "./MemoryTalks";
 import "./memory.css";
 
 const UNDO_MS = 12_000; // as on the brain page

@@ -249,7 +249,7 @@ function show(data) {
   if (cloud) {
     cloud.setData(data.nodes, data.edges, state.colors, changes.added);
     cloud.recall(changes.retrieved);
-    if (fresh.length) setTimeout(() => cloud.recall(fresh), 900); // once the map has settled
+    if (fresh.length) setTimeout(() => cloud.recall(fresh), Math.max(900, cloud.settledAt - performance.now())); // once the map has settled
   }
   if (state.selected && !state.nodes.has(state.selected)) closeDrawer(); // merged into another one, or forgotten
   if (state.group && !state.colors.has(state.group)) setGroup(null);
@@ -424,6 +424,7 @@ function openTab(name) {
   $("panel").hidden = name === "mind";
   $("panel").scrollTop = 0;
   $("empty").hidden = name !== "mind" || !state.data || state.data.nodes.length > 0;
+  if (cloud) cloud.setShown(name === "mind");
   placeCloud();
 }
 

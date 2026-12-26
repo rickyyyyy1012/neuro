@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { type Api, ApiError, readProblem } from "../lib/api";
 import { ago, count, dateTime, number, parseTime, searchTalks, shorten, withForgotten } from "../lib/format";
 import { Loading } from "../lib/loading";
+import { useEntering } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { Talk, TalkList } from "../lib/types";
@@ -19,19 +20,6 @@ const UNREADABLE: Record<string, string> = {
 };
 
 const conversations = (value: number) => count(value, "conversation");
-
-const ENTER_MS = 1000; // the last row has risen by then
-
-/** A class for a list that has just come: its rows rise once. Not again for a search, another order or a refresh. */
-export function useEntering(there: boolean): string {
-  const [entering, setEntering] = useState(true);
-  useEffect(() => {
-    if (!there) return;
-    const timer = window.setTimeout(() => setEntering(false), ENTER_MS);
-    return () => window.clearTimeout(timer);
-  }, [there]);
-  return entering ? "entering" : "";
-}
 
 let lastList: TalkList | null = null; // to begin with, when the list is opened again
 

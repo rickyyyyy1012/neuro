@@ -5,7 +5,7 @@
  * Nothing waits for these, neither the focus nor what is removed. The styles cannot switch them off for somebody who wants less motion,
  * so it is asked for here.
  */
-import { type RefObject, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const OUT = "cubic-bezier(0.2, 0.8, 0.2, 1)"; // --out in base.css
 const SPRING = "linear(0, 0.36 12%, 0.86 28%, 1.05 42%, 1.025 56%, 0.996 74%, 1)"; // --spring in base.css
@@ -42,6 +42,21 @@ export function arrive(element: Element, { key, at, role }: { key: string; at: n
   play(element, [{ opacity: 0, transform: "translateX(-14px)" }, { opacity: 1, offset: 0.4 }, { opacity: 1, transform: "none" }], 520, { easing: SPRING });
   // The light behind it is in chat.css, and is not seen at any other time.
   play(element, [{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 0 }], 1600, { easing: "ease-out", pseudoElement: "::before" });
+}
+
+// ----------------------------------------------------------------- entrances
+
+const ENTER_MS = 1000; // the last row has risen by then
+
+/** A class for something that has just come: its rows rise once. Not again for a search, another order or a refresh. */
+export function useEntering(there: boolean): string {
+  const [entering, setEntering] = useState(true);
+  useEffect(() => {
+    if (!there) return;
+    const timer = window.setTimeout(() => setEntering(false), ENTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [there]);
+  return entering ? "entering" : "";
 }
 
 // ------------------------------------------------------------------ her eyes

@@ -282,6 +282,7 @@ export class Cloud {
     this.goal = { ...HOME };
     this.flight = null;
     this.arrived = false; // whether there was data before
+    this.settledAt = 0; // when the last memory has appeared after that
     this.touched = false; // somebody took hold of it: it does not turn by itself any more
     this.spin = 0;
     this.pointers = new Map();
@@ -366,6 +367,7 @@ export class Cloud {
 
   arrivals(nodes, now) { // when each one appears after the page was opened: from the middle outwards
     const step = Math.min(ARRIVE_STEP_MS, ARRIVE_ALL_MS / Math.max(1, nodes.length));
+    this.settledAt = now + nodes.length * step + ARRIVE_MS;
     const ordered = [...nodes].sort((a, b) => Math.hypot(...a.pos) - Math.hypot(...b.pos));
     return new Map(ordered.map((node, order) => [node.id, now + order * step]));
   }
@@ -435,6 +437,11 @@ export class Cloud {
   }
 
   setLabels(on) { this.showLabels = on; }
+
+  setShown(on) { // nothing is drawn while another tab covers the map
+    if (!on) this.hover(null);
+    this.renderer.setAnimationLoop(on ? (now) => this.frame(now) : null);
+  }
 
   zoom(factor) { this.goal.distance = clamp(this.goal.distance * factor, DISTANCE.min, DISTANCE.max); }
 

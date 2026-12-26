@@ -124,7 +124,7 @@ export default function ChatPage({ active }: { active: boolean }) {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (!event.ctrlKey || event.shiftKey || event.altKey || event.key.toLowerCase() !== "n") return;
       event.preventDefault();
-      if (!event.repeat) open(null);
+      if (!event.repeat && !document.querySelector("dialog[open]")) open(null); // not behind a question or the search
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

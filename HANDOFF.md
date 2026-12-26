@@ -261,7 +261,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Messages are animated by `lib/motion.ts`, once per key, so a message must keep its key from sending to reload. No `transform` on what the brain page is in: its webview
   would stay in the wrong place. Under 960 px the sidebar has only icons.
 - **Its light** is `--mood` (`lib/mood.ts`), a registered property, so it glides when her mood changes. `--glow`, `--tint`, `--spring` and the class `rise` (one after the
-  other, by `--i`) are in `base.css`. Nothing moves for ever except what waits or is live, and her blink, which is one short movement each time (`blinkNowAndThen`): an app in the tray must not cost anything.
+  other, by `--i`) are in `base.css`. Nothing moves for ever except what waits, and her blink, which is one short movement each time (`blinkNowAndThen`): an app in the tray must not cost anything.
 - **Ctrl+K** (`lib/palette.ts`, `lib/paletteDialog.tsx`) opens pages and finds memories. While it is open the brain page is taken away, or its webview would cover it.
 - The start screen (`lib/splash.tsx`) is there once per start, until the service is connected. It never holds up what is wrong: with the service down it goes at once.
 - "Starts again" on the Status page is midnight in Los Angeles (`lib/quota.ts`), as in `core/telemetry.py`.

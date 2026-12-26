@@ -6,6 +6,7 @@ import {
 
 import type { Api } from "../lib/api";
 import { Loading } from "../lib/loading";
+import { useEntering } from "../lib/motion";
 import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
 import {
@@ -140,6 +141,8 @@ export default function SettingsPage() {
   };
 
   useSaveKey(save);
+  // Here and not with the sections: those go while a search finds nothing, and would come in again after it.
+  const opening = useEntering(!!settings) !== "";
 
   if (!settings) {
     return (
@@ -225,7 +228,7 @@ export default function SettingsPage() {
       {refused && !refused.id && <p className="notice bad" role="alert"><span>Not saved. {refused.text}</span></p>}
       <RestartNote restarts={restarts} />
 
-      {groups.length > 0 ? <Sections groups={groups} view={onlyChanged ? `changed ${query}` : query.trim()} />
+      {groups.length > 0 ? <Sections groups={groups} opening={opening} view={onlyChanged ? `changed ${query}` : query.trim()} />
         : <p className="empty">{onlyChanged ? "No unsaved changes." : "No setting matches."}</p>}
     </div>
   );
@@ -262,19 +265,12 @@ interface Group {
   content: ReactNode;
 }
 
-/** All sections below each other, and the list of them, which follows the scrolling. `view`: what is searched for, "" for all. */
-function Sections({ groups, view }: { groups: Group[]; view: string }) {
+/** All sections below each other, and the list of them, which follows the scrolling. `view`: what is searched for, "" for all. `opening`: they come in. */
+function Sections({ groups, opening, view }: { groups: Group[]; opening: boolean; view: string }) {
   const room = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLElement>(null);
   const [current, setCurrent] = useState(groups[0].name);
-  const [opening, setOpening] = useState(true);
   const here = groups.some(({ name }) => name === current) ? current : groups[0].name;
-
-  // The sections come in when the page opens, not each time that a search brings one back.
-  useEffect(() => {
-    const timer = window.setTimeout(() => setOpening(false), 1000);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   useEffect(() => {
     room.current!.scrollTop = 0;

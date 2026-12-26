@@ -95,7 +95,7 @@ body.reading #tools { right: var(--drawer); }
 #replay:hover { background: var(--pressed); color: var(--text); }
 #timeline label { white-space: nowrap; }
 #time-text { min-width: 92px; color: var(--soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
-#time { flex: 1; min-width: 0; height: 24px; appearance: none; cursor: pointer; }
+#time { flex: 1; min-width: 110px; height: 24px; appearance: none; cursor: pointer; }
 #time::-webkit-slider-runnable-track { height: 4px; background: var(--line); border-radius: 2px; }
 #time::-moz-range-track { height: 4px; background: var(--line); border-radius: 2px; }
 #time::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--text); }
