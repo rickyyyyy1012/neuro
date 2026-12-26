@@ -11,6 +11,7 @@ import { parseTime } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { type Drafts, keep, readKept } from "../lib/kept";
 import { CopyButton, Markdown } from "../lib/markdown";
+import { arrive, useReorder } from "../lib/motion";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { ChatInfo } from "../lib/types";
@@ -261,6 +262,9 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
   const shown = useMemo(() => shownChats({ chats, openId, outgoing }, query), [chats, openId, outgoing, query]);
   const reachable = shown.some((chat) => chat.chat_id === openId) ? openId : shown[0]?.chat_id; // with Tab; the arrow keys reach the rest
 
+  const list = useRef<HTMLUListElement>(null);
+  useReorder(list, shown.map((chat) => chat.chat_id).join(" "), query !== "");
+
   const onArrow = (event: KeyboardEvent<HTMLUListElement>) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!step) return;
@@ -291,11 +295,11 @@ const ChatList = memo(function ChatList(props: ChatListProps) {
         </p>
       )}
       {note && <p className="empty">{note}</p>}
-      <ul aria-label="Chats" onKeyDown={onArrow}>
+      <ul ref={list} aria-label="Chats" onKeyDown={onArrow}>
         {shown.map((chat) => {
           const { chat_id: id, title, updated_at } = chat;
           return (
-            <li key={id}>
+            <li key={id} data-id={id}>
               <button
                 className="open" aria-current={id === openId ? "true" : undefined} tabIndex={id === reachable ? 0 : -1} title={title}
                 onClick={() => onOpen(id)}
@@ -421,7 +425,7 @@ const Transcript = memo(function Transcript(props: TranscriptProps) {
           {empty && <p className="empty">{loading ?? (isNew ? "Say something to start a new chat." : "Nothing was said here yet.")}</p>}
           <Entries entries={shown} {...{ unanswered, connected, onRetry, onDiscard, onOpen }} />
           {unanswered.some((message) => message.state === "waiting") && (
-            <p className="thinking">thinking<span aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></p>
+            <p className="thinking"><span className="visually-hidden">Neuro is thinking</span><i /><i /><i /></p>
           )}
         </div>
       </div>
@@ -530,8 +534,10 @@ const Entries = memo(function Entries({ entries, unanswered, connected, onRetry,
 const Message = memo(function Message({ entry, state = "", children }: { entry: Entry; state?: Outgoing["state"] | ""; children?: ReactNode }) {
   const { role, text, at, via, speaker, quote, image } = entry;
   const label = [entry.as, via, speaker, image && "Image"].filter(Boolean).join(" · ");
+  const element = useRef<HTMLElement>(null);
+  useLayoutEffect(() => arrive(element.current!, entry), []); // only what is new at the time
   return (
-    <article className={`message ${role === "user" ? "user" : "neuro"} ${state}`}>
+    <article ref={element} className={`message ${role === "user" ? "user" : "neuro"} ${state}`}>
       <span className="visually-hidden">{role === "user" ? "You:" : "Neuro:"}</span>
       {label && <p className="label">{label}</p>}
       {(text || quote) && (
