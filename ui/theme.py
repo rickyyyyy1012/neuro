@@ -92,10 +92,6 @@ def next_theme_name(current: str) -> str:
     return THEME_NAMES[(index + 1) % len(THEME_NAMES)]
 
 
-def get_theme(name: str) -> Theme:
-    return _THEMES_BY_NAME[resolve_theme_name(name)]
-
-
 @dataclass(frozen=True, slots=True)
 class Icons:
     """Glyphs used by the chat UI for one icon set."""

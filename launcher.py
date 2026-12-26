@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, BinaryIO
 
 from core.config import AppConfig, load_config
 from core.process_control import console_python
@@ -28,7 +28,7 @@ BOT_PYTHON = ROOT / "discord_bot" / ".venv" / "Scripts" / "python.exe"
 SERVICE_START_TIMEOUT_S = 60.0
 STOP_TIMEOUT_S = 10.0
 POLL_S = 0.2
-MAX_LOG_BYTES = 1024 * 1024  # a log larger than this is started over
+MAX_LOG_BYTES = 1024 * 1024  # a log larger than this is put aside, see open_log
 
 log = logging.getLogger("launcher")
 
@@ -44,6 +44,23 @@ def default_service_command() -> tuple[str, ...]:
     return (python, "-m", "core.companion_service")
 
 
+def open_log(path: Path) -> BinaryIO:
+    """The file to append to. One that is too long becomes ``<name>.old.log`` first: the reason of a crash may be in it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = path.with_name(f"{path.stem}.old{path.suffix}")
+    moved = False
+    try:
+        if path.exists() and path.stat().st_size > MAX_LOG_BYTES:
+            path.replace(old)
+            moved = True
+    except OSError:  # another process still writes to it: go on in the same file
+        pass
+    file = path.open("ab")
+    if moved:
+        file.write(f"--- what was here before is in {old.name}\n".encode())
+    return file
+
+
 class Background:
     """One hidden process. It shares our console, so closing the window stops it too."""
 
@@ -52,9 +69,7 @@ class Background:
 
     def __init__(self, name: str, command: Sequence[str], log_path: Path) -> None:
         self.name, self.log_path = name, log_path
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        too_long = log_path.exists() and log_path.stat().st_size > MAX_LOG_BYTES
-        with log_path.open("wb" if too_long else "ab") as log:
+        with open_log(log_path) as log:
             log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} started by {self.started_by}\n".encode())
             log.flush()
             # stdout is dropped: the service prints its access token there.

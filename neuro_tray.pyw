@@ -34,6 +34,7 @@ HEALTH_TIMEOUT_S = 1.0
 STATUS_TIMEOUT_S = 5.0
 WATCH_INTERVAL_S = 2.0
 ICON_SIZE = 64
+LOCK_SLACK_S = 60.0  # the clock may be set while Windows starts
 SERVICE, BOT = "service", "bot"
 NAMES = {SERVICE: "The companion service", BOT: "The Discord bot"}
 BOT_COMMAND = (str(BOT_PYTHON), "-m", "discord_bot.bot")
@@ -60,6 +61,43 @@ def get_json(url: str, timeout_s: float, token: str | None = None) -> Any | None
             return json.load(response)
     except (OSError, HTTPException, ValueError):  # refused, timed out, not a 200, not JSON
         return None
+
+
+def created_at(pid: int) -> float | None:
+    """When the process was created, in seconds like ``time.time()``. None if Windows does not say."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        created, *others = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), *map(ctypes.byref, others)):
+            return None
+    finally:
+        kernel32.CloseHandle(handle)
+    ticks = created.dwHighDateTime << 32 | created.dwLowDateTime  # 100 ns each, since 1601
+    return ticks / 10_000_000 - 11_644_473_600
+
+
+def bot_runs(lock: Path) -> bool:
+    """Whether the bot that wrote ``lock`` still runs. A process that is younger than the file only got the same pid."""
+    pid = live_pid(lock)
+    if pid is None:
+        return False
+    created = created_at(pid)
+    try:
+        return created is None or created <= lock.stat().st_mtime + LOCK_SLACK_S
+    except OSError:  # it has just ended
+        return False
 
 
 def discord_url(discord: DiscordConfig) -> str | None:
@@ -92,7 +130,7 @@ class Tray:
         return isinstance(health, dict) and health.get("ok") is True
 
     def bot_is_up(self) -> bool:
-        return live_pid(Path(self.config.paths.memory_dir) / BOT_LOCK_NAME) is not None
+        return bot_runs(Path(self.config.paths.memory_dir) / BOT_LOCK_NAME)
 
     def _spawn(self, name: str) -> Background | None:
         """Call with the lock held. None (and the user is told) if it cannot be started."""

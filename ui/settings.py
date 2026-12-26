@@ -29,9 +29,6 @@ KEYRING_USERNAME = "api_key"
 THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH")
 PROVIDERS: tuple[str, ...] = ("fake", "gemini")
 
-#: Fields that only take effect after restarting the app. Everything else hot-reloads.
-RESTART_REQUIRED_FIELDS: frozenset[str] = frozenset({"app.provider", "memory.embedding_model"})
-
 # Integer inputs: widget id -> (config key used in messages, minimum value)
 _INT_FIELDS: dict[str, tuple[str, int]] = {
     "max-prompt-tokens-input": ("max_prompt_tokens", 1),
