@@ -67,8 +67,8 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
 - **Sorted at once** (2026-12-26): a new memory gets its topics and links on the brain page within about a minute instead of the next night.
 - **Light and motion** (2026-12-26): a new icon; the brain page says when it was updated and what is new since the last visit, and can replay how the memory grew;
   the desktop app has light in the colour of her mood, springy motion, and her face as its mark.
-- **Minimalist sidebar and palette** (2026-12-27): replaced the glowing left edge on the active sidebar item and `Ctrl+K` search palette row with a pale-blue
-  (`#cfe8ff`) rounded rectangle and faint glow, dropped the double backdrop blur and spring animations in the palette, and added a smooth fade in/out.
+- **Minimalist sidebar and palette** (2026-12-27): replaced the glowing left edge on the active sidebar item, `Ctrl+K` search palette row, Settings section, and Chat row with a pale-blue
+  (`#cfe8ff`) rounded rectangle and faint glow, dropped the double backdrop blur and spring animations in the palette with a smooth fade in/out, and hid the Brain page's 3D canvas behind non-Mind tabs.
 
 There were no phases 12b, 18 and 19 in the documents.
 
