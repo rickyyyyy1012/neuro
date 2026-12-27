@@ -11,16 +11,18 @@
 .side .brand ellipse { transform-box: fill-box; transform-origin: center; }
 
 /* One mark for the open page, which slides from the old place to the new one. All rows are as high as `--row`. */
-.side nav { --row: 36px; position: relative; display: grid; gap: 2px; }
+.side nav { --row: 36px; --nav-active: #cfe8ff; position: relative; display: grid; gap: 2px; }
 .side nav::before {
-  content: ""; position: absolute; top: 0; right: 0; left: 0; height: var(--row); border-radius: var(--radius);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--mood) 20%, var(--pressed)), var(--pressed) 75%);
-  box-shadow: inset 2px 0 0 var(--mood), -6px 0 18px -8px var(--mood);
+  content: ""; position: absolute; top: 0; right: 0; left: 0; height: var(--row);
+  border: 1px solid color-mix(in srgb, var(--nav-active) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--nav-active) 9%, var(--raised));
+  box-shadow: 0 0 12px -4px color-mix(in srgb, var(--nav-active) 26%, transparent);
   transform: translateY(calc(var(--at) * (var(--row) + 2px))); transition: transform 460ms var(--spring);
 }
 .side nav button {
   position: relative; display: flex; align-items: center; gap: 12px; height: var(--row); padding: 0 11px; background: none; border: 0;
-  border-radius: var(--radius); color: var(--soft); font-family: var(--title); text-align: left; cursor: pointer;
+  border-radius: 8px; color: var(--soft); font-family: var(--title); text-align: left; cursor: pointer;
   transition: color var(--fast), background-color var(--fast);
 }
 .side nav button:hover { background: var(--hover); color: var(--text); }
@@ -28,7 +30,7 @@
 .side nav .icon { flex: none; color: var(--quiet); transition: color var(--fast), scale 380ms var(--spring); }
 .side nav button:hover .icon { scale: 1.16; }
 .side nav button:active .icon { scale: 0.9; }
-.side nav button[aria-current="page"] .icon { color: var(--mood); }
+.side nav button[aria-current="page"] .icon { color: var(--nav-active); }
 .side nav button:not([aria-current="page"]):hover .icon { color: inherit; }
 .side nav .dot { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--accent); }
 .side nav .dot.bad { background: var(--bad); }
