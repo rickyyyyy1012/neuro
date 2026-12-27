@@ -1,5 +1,5 @@
 /** The command palette (Ctrl+K): a few letters and Enter open a page, or find a memory. */
-import { type CSSProperties, type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Icon } from "./icons";
 import { findMemories, findPages, MIN_LETTERS, type Row, step } from "./palette";
@@ -25,17 +25,25 @@ interface PaletteProps<Page extends string> {
   onClose: () => void;
 }
 
+const FADE_OUT_MS = 140;
+
 export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>({ pages, onOpen, onClose }: PaletteProps<Page>) {
   const { api } = useService();
   const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<number | null>(null);
+  const closingRef = useRef(false);
   const listId = useId();
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
+  const [closing, setClosing] = useState(false);
   const [facts, setFacts] = useState<Fact[] | null>(null); // null: not here yet
 
   useEffect(() => {
     dialog.current?.showModal();
+    return () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    };
   }, []);
   useEffect(() => {
     if (!api) return;
@@ -59,10 +67,20 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
     else row.scrollIntoView({ block: "nearest" });
   }, [chosen, rows]);
 
+  const dismiss = (after?: () => void) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      dialog.current?.close();
+      after?.();
+      onClose();
+    }, FADE_OUT_MS);
+  };
   const open = (row: Row | undefined) => {
     if (!row) return;
-    dialog.current?.close(); // first: behind an open dialog the page could not take the focus
-    onOpen(row.page as Page);
+    dismiss(() => onOpen(row.page as Page));
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return; // these keys belong to the input method
@@ -76,7 +94,10 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
   const nothing = letters < MIN_LETTERS ? "One more letter finds memories too."
     : api && !facts ? "Looking through the memories…" : `Nothing found for “${query.trim()}”.`;
   return (
-    <dialog ref={dialog} className="palette" aria-label="Search" closedby="any" onClose={onClose}>
+    <dialog ref={dialog} className={closing ? "palette closing" : "palette"} aria-label="Search"
+      onCancel={(event) => { event.preventDefault(); dismiss(); }}
+      onMouseDown={(event) => { if (event.target === dialog.current) dismiss(); }}
+      onClose={() => { if (!closingRef.current) onClose(); }}>
       <div className="ask">
         <SearchIcon size={18} />
         <input type="text" role="combobox" aria-label="Go to a page, or find a memory" aria-autocomplete="list" aria-expanded={rows.length > 0}
@@ -93,8 +114,8 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
             <div key={kind} role="group" aria-label={GROUPS[kind]}>
               <p className="title" aria-hidden="true">{GROUPS[kind]}</p>
               {rows.map((row, i) => row.kind === kind && (
-                <div key={row.id} id={idOf(row)} className="row rise" role="option" aria-selected={i === chosen} title={kind === "memory" ? row.text : undefined}
-                  style={{ "--i": i } as CSSProperties} onClick={() => open(row)}
+                <div key={row.id} id={idOf(row)} className="row" role="option" aria-selected={i === chosen} title={kind === "memory" ? row.text : undefined}
+                  onClick={() => open(row)}
                   // Only a pointer that really moves chooses: the list also scrolls away under a still one.
                   onPointerMove={({ movementX, movementY }) => (movementX || movementY) && setAt(i)}>
                   <Icon name={row.page as Page} />

@@ -31,21 +31,20 @@ Windows, and you need to be comfortable with pasting commands into PowerShell an
 - Joins your voice calls. She follows you in, listens to you and nobody else, answers out loud, and stops when you talk over her.
 - Looks at your screen when you ask her to ("what's on my screen?").
 - Runs roleplays in threads of their own, where each character can have a voice.
-- Has 34 slash commands: reminders, a diary, web search with sources, questions about your documents, and more.
+- Has 35 slash commands: reminders, a diary, web search with sources, questions about your documents, and more.
 
 **By herself**
 
 - Takes notes on every conversation, so that she still knows next week what you talked about today.
-- Saves facts about you and finds them again by meaning. Once a day, or after ten new ones, she merges duplicates and retires what
-  is out of date.
+- Saves facts about you and finds them again by meaning. New facts are sorted within a minute (topics, links and duplicates), and once a day, or after ten new ones, she tidies her memory and retires what is out of date.
 - Takes corrections to heart: "stop ending every message with a question" holds from then on.
 - Uses tools while she answers: sets a reminder, also one that repeats ("every weekday at 8:30"), looks something up, forgets something, rolls dice.
 - Has moods that drift as you talk, and can speak up by herself soon after you go quiet. That is off until you set `[idle] proactive_max_per_hour`.
 
 **On your PC**
 
-- A terminal chat, a tray icon, and a desktop app with pages for chat, memory, backups, settings and status.
-- A 3D map of her memories in the browser, where you can pin, boost or forget them. The desktop app also lists her notes on your conversations.
+- A terminal chat, a tray icon, and a desktop app with pages for chat, memory (with topic filters), backups, settings and status, plus `Ctrl+K` to jump to pages and search memories.
+- A 3D map of her memories in the browser, where you can pin, boost or forget them, replay how her memory grew, see what is new since your last visit, and follow her mood over the last 24 hours. The desktop app also lists her notes on your conversations.
 - Hourly backups of her memory and your chats, and a command that puts one back.
 
 ## How it fits together
@@ -69,7 +68,7 @@ to it. She remembers the same things everywhere, and you can go on with your Dis
 in the terminal).
 
 For each message, except in roleplays, the service builds a prompt from her character and mood, a running summary, notes on your last
-conversations, up to eight memories that match, and the last 30 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
+conversations, up to eight memories that match, and the last 60 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
 
 ## What you need
 
@@ -295,7 +294,7 @@ folder that opens when you press Win+R and enter `shell:startup`.
 **The map of her memories:** choose **Open Brain** in the tray icon's menu, or open the Brain page in the desktop app.
 
 <details>
-<summary><b>All 34 slash commands on Discord</b></summary>
+<summary><b>All 35 slash commands on Discord</b></summary>
 
 Commands with a \* work only for you, the owner. `[ ]` marks what you can leave out.
 
@@ -382,7 +381,7 @@ This is what leaves your PC:
 
 | It goes to | What | When |
 |---|---|---|
-| Google (Gemini) | your message and picture, the last 30 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, and when she speaks up by herself |
+| Google (Gemini) | your message and picture, the last 60 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, and when she speaks up by herself |
 | Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
 | Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, her notes on each conversation, the diary, the daily brief, sorting new memories, the nightly tidying and reflection, `/doc ask` and `/search` |
 | Fish Audio | the text that she speaks | in calls and with `/say` |
