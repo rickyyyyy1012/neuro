@@ -1,20 +1,19 @@
 # Neuro
 
-Neuro is an AI companion that lives on your own Windows PC. You talk to her on Discord, by text or in a voice call, or in a window
-on your desktop. She remembers what you tell her, has moods and a character of her own, and can speak up by herself if you want. She
-runs on free plans: Google's Gemini does the thinking, and her memory is stored on your PC.
+Neuro is a local AI assistant for Windows. You can chat with it on Discord (text or voice), in a desktop app, or in the terminal.
+It keeps persistent memory on your PC, supports configurable personas and moods, and can run on free tiers using Google's Gemini API.
 
-This is a personal project, built by one person for their own PC and shared so that you can set up a Neuro of your own. It is for
-Windows, and you need to be comfortable with pasting commands into PowerShell and editing a text file.
+This is a personal project shared so that others can set up their own instance. It targets Windows and assumes you are comfortable
+running commands in PowerShell and editing a TOML config file.
 
-- [What she can do](#what-she-can-do)
+- [What it can do](#what-it-can-do)
 - [How it fits together](#how-it-fits-together)
 - [What you need](#what-you-need)
-- [Set her up](#set-her-up)
+- [Setup](#setup)
 - [Connect Discord](#connect-discord)
 - [Optional extras](#optional-extras): voice, web search, desktop app
 - [Everyday use](#everyday-use)
-- [Make her yours](#make-her-yours)
+- [Customization](#customization)
 - [Privacy](#privacy)
 - [Free limits](#free-limits)
 - [Backups, updates and starting over](#backups-updates-and-starting-over)
@@ -22,30 +21,29 @@ Windows, and you need to be comfortable with pasting commands into PowerShell an
 - [For developers](#for-developers)
 - [Status and licence](#status-and-licence)
 
-## What she can do
+## What it can do
 
 **On Discord**
 
-- Chats in the channels you choose. She sees a picture you attach (one per message), understands replies and emoji reactions, and
-  listens to voice notes.
-- Joins your voice calls. She follows you in, listens to you and nobody else, answers out loud, and stops when you talk over her.
-- Looks at your screen when you ask her to ("what's on my screen?").
-- Runs roleplays in threads of their own, where each character can have a voice.
-- Has 35 slash commands: reminders, a diary, web search with sources, questions about your documents, and more.
+- Chats in the channels you choose. Handles attached images (one per message), replies, emoji reactions, and voice notes.
+- Joins voice calls. Automatically follows you in, listens only to you, replies out loud, and stops when you interrupt.
+- Captures and reads your screen when you ask ("what's on my screen?").
+- Runs roleplay sessions in dedicated threads, with optional per-character voices.
+- Includes 35 slash commands: reminders, diary, web search with sources, document Q&A, and more.
 
-**By herself**
+**Automation & memory**
 
-- Takes notes on every conversation, so that she still knows next week what you talked about today.
-- Saves facts about you and finds them again by meaning. New facts are sorted within a minute (topics, links and duplicates), and once a day, or after ten new ones, she tidies her memory and retires what is out of date.
-- Takes corrections to heart: "stop ending every message with a question" holds from then on.
-- Uses tools while she answers: sets a reminder, also one that repeats ("every weekday at 8:30"), looks something up, forgets something, rolls dice.
-- Has moods that drift as you talk, and can speak up by herself soon after you go quiet. That is off until you set `[idle] proactive_max_per_hour`.
+- Summarizes each conversation into dated episode notes for future context.
+- Stores facts about you and retrieves them by semantic similarity. New facts are sorted within a minute (topics, links, and duplicates), and once a day (or after ten new ones) memory consolidation merges duplicates and retires outdated entries.
+- Saves behavioral corrections immediately (for example, "stop ending every message with a question").
+- Uses tool calling during replies: setting reminders (including recurring ones like "every weekday at 8:30"), searching the web, forgetting facts, and rolling dice.
+- Tracks mood values that drift over time, with optional proactive check-ins when idle (disabled until you set `[idle] proactive_max_per_hour`).
 
 **On your PC**
 
-- A terminal chat, a tray icon, and a desktop app with pages for chat, memory (with topic filters), backups, settings and status, plus `Ctrl+K` to jump to pages and search memories.
-- A 3D map of her memories in the browser, where you can pin, boost or forget them, replay how her memory grew, see what is new since your last visit, and follow her mood over the last 24 hours. The desktop app also lists her notes on your conversations.
-- Hourly backups of her memory and your chats, and a command that puts one back.
+- A terminal chat, a system tray icon, and a desktop app with pages for chat, memory (with topic filters), backups, settings, and status, plus `Ctrl+K` to jump to pages and search memories.
+- A 3D memory map in the browser where you can pin, boost, or forget facts, replay how memory grew over time, highlight new entries since your last visit, and view mood history over the last 24 hours. The desktop app also displays episode notes.
+- Hourly backups of memory and chat history, plus a CLI restore command.
 
 ## How it fits together
 
@@ -59,16 +57,16 @@ flowchart LR
     app --> svc
     svc["Companion service<br/>on your PC"] --> data[("Memory and chats<br/>on your PC")]
     svc --> gemini["Gemini"]
-    svc -. optional .-> fish["Fish Audio<br/>her voice"]
+    svc -. optional .-> fish["Fish Audio<br/>voice (TTS)"]
     svc -. optional .-> lang["LangSearch<br/>web search"]
 ```
 
-One local service holds her character, memory and chat history. The Discord bot, the terminal chat and the desktop app only connect
-to it. She remembers the same things everywhere, and you can go on with your Discord chat on the PC: it is called `Companion` (press F4
-in the terminal).
+One local service manages persona, memory, and chat history. The Discord bot, terminal chat, and desktop app all connect to it.
+Memory is shared across every client, and you can continue your Discord chat on the PC under `Companion` (press F4 in the terminal).
 
-For each message, except in roleplays, the service builds a prompt from her character and mood, a running summary, notes on your last
-conversations, up to eight memories that match, and the last 60 messages of that chat. That costs one Gemini request, or up to four when she uses tools.
+For each message (except in roleplay chats), the service builds a prompt from the persona and mood, a running summary, recent
+conversation notes, up to eight matching memories, and the last 60 messages of that chat. That costs one Gemini request, or up to
+four when tools are used.
 
 ## What you need
 
@@ -77,20 +75,20 @@ conversations, up to eight memories that match, and the last 60 messages of that
 | Windows 11, 64-bit | everything | |
 | Python 3.12 and Git | everything | free |
 | A Gemini API key | everything | free tier |
-| A Discord account and a server of your own (the **+** on the left in Discord) | Discord | free |
-| A Fish Audio key and ffmpeg | her voice | free model, within fair-use limits |
+| A Discord account and a private server (the **+** on the left in Discord) | Discord | free |
+| A Fish Audio key and ffmpeg | voice (TTS) | free model, within fair-use limits |
 | A LangSearch key | web search | free plan |
 | Node.js, Rust and Visual Studio Build Tools | building the desktop app | free, but several GB |
 
-Without the desktop app, count on about 1 GB of disk space, or 1.7 GB with ffmpeg.
+Without the desktop app, expect about 1 GB of disk space, or 1.7 GB with ffmpeg.
 
-## Set her up
+## Setup
 
-Six steps to a Neuro that answers you in the terminal. Discord, her voice and the rest come after that, and all of it is optional.
+Six steps to get Neuro running in the terminal. Discord, voice, and the desktop app are optional and come afterward.
 
 ### 1. Install Python and Git
 
-In PowerShell, one line at a time. If winget asks whether you agree to its terms, type `Y` and press Enter.
+In PowerShell, run one line at a time. If winget asks to accept its terms, type `Y` and press Enter.
 
 ```powershell
 winget install --id Python.Python.3.12 -e
@@ -98,171 +96,166 @@ winget install --id Git.Git -e
 winget install --id Microsoft.VCRedist.2015+.x64 -e
 ```
 
-The last one is a Microsoft runtime that her memory and speech recognition need. Many PCs have it already.
+The last package is the Microsoft C++ runtime required by the memory and speech recognition libraries. Many PCs already have it.
 
-Then close PowerShell and open it again, so that it finds them. `py -3.12 --version` should answer `Python 3.12` and something, and
-`python --version` 3.12 or higher.
+Close and reopen PowerShell so the updated PATH is loaded. `py -3.12 --version` should report `Python 3.12.x`, and
+`python --version` should report 3.12 or higher.
 
-### 2. Download Neuro
+### 2. Clone the repository
 
 ```powershell
 git clone https://github.com/rickyyyyy1012/neuro.git
 cd neuro
 ```
 
-This makes the folder `neuro`, normally in `C:\Users\<you>`. Run all the commands below from it: in a new PowerShell window, type
-`cd neuro` first.
+This creates the `neuro` folder, normally in `C:\Users\<you>`. Run all remaining commands from inside it (`cd neuro`).
 
-### 3. Install her parts
+### 3. Install dependencies
 
-First the packages for the terminal chat and the tray icon:
+First install the packages for the terminal chat and tray icon:
 
 ```powershell
 python -m pip install -e ".[gemini,memory]"
 ```
 
-Then the service. This makes a Python environment of its own in `service\.venv` and downloads the model for her memory (about 90 MB):
+Then set up the companion service. This creates a dedicated virtual environment in `service\.venv` and downloads the local embedding
+model (about 90 MB):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File service\setup.ps1
 ```
 
-It takes a few minutes and is silent for most of them. A warning about `HF_TOKEN` is harmless. It is done when it says
+This takes a few minutes and is silent for most of them. Any warning about `HF_TOKEN` is harmless. It finishes with
 `service venv ready`.
 
-### 4. Give her a Gemini key
+### 4. Store your Gemini API key
 
-Create a key at <https://aistudio.google.com/apikey>. You need a Google account and have to be 18 or older. Then store it:
+Create a key at <https://aistudio.google.com/apikey> (requires a Google account, 18+). Store it in the Windows credential store:
 
 ```powershell
 service\.venv\Scripts\python -m keyring set neuro-chat api_key
 ```
 
-Paste the key when it asks for a password (right-click if Ctrl+V does not work) and press Enter. Nothing shows while you paste, and no
-message means that it worked. The key goes into the Windows credential store, not into a file.
+Paste the key when prompted (right-click if Ctrl+V does not work) and press Enter. Input is hidden, and no output means it succeeded.
+Keys are never saved in `config.toml`.
 
-### 5. Tell her your name
+### 5. Set your name
 
-Type `notepad config.toml`, look for `owner_name = "ricky"`, and put your own name between the quotes. It is in the `[discord]` section,
-but it is for the PC: on Discord she uses your display name there.
+Run `notepad config.toml`, find `owner_name = "ricky"`, and replace the value with your name. It lives under `[discord]`, and is used
+for PC clients (on Discord, your Discord display name is used instead).
 
-### 6. Say hi
+### 6. Start Neuro
 
-Double-click `neuro.cmd` in the folder (Explorer may show it as `neuro`), or type `.\neuro.cmd`. The terminal chat opens. When it says
-`Service: attached`, type something and press Enter. **Ctrl+Q** closes it and stops everything that it started.
+Double-click `neuro.cmd` in the folder, or run `.\neuro.cmd`. The terminal chat opens. Once it shows `Service: attached`, type a
+message and press Enter. Press **Ctrl+Q** to exit and stop the processes it started.
 
-When you close it, it says that the Discord bot is not set up. That is right for now: the next part does that.
+When you close it, it may note that the Discord bot is not configured yet—that is covered in the next section.
 
 ## Connect Discord
 
-You make a bot of your own on Discord. Neuro logs in as that bot.
+Create a Discord bot application that connects to the local companion service.
 
-> **Use a server with only you and the bot in it.** Everyone who can write in her channel can use up your Gemini requests. What
-> you ask for with a command is visible to the whole channel, such as your diary, the list of your chats, or a chat that you replay with
-> `/import`.
+> **Use a private server with only you and the bot in it.** Anyone who can post in the configured channel can consume your Gemini
+> quota. Slash command output is visible in the channel, including diary entries, chat lists, and `/import` replays.
 
-1. **Install the bot's part.** It has a Python environment of its own as well:
+1. **Install the bot's environment.** It uses its own Python 3.12 virtual environment:
 
    ```powershell
    py -3.12 -m venv discord_bot\.venv
    discord_bot\.venv\Scripts\python -m pip install -r discord_bot\requirements.txt
    ```
 
-2. **Create the bot.** Open <https://discord.com/developers/applications>, choose **New Application** and give it a name. Then, on
-   the **Bot** page:
-   - under **Privileged Gateway Intents**, turn on **Message Content Intent** and save;
-   - choose **Reset Token** and copy the token. Discord shows it only once.
+2. **Create the bot.** Open <https://discord.com/developers/applications>, select **New Application**, and give it a name. On the
+   **Bot** page:
+   - under **Privileged Gateway Intents**, enable **Message Content Intent** and save;
+   - click **Reset Token** and copy the token (Discord displays it only once).
 
-3. **Store the token**, in the same way as the Gemini key:
+3. **Store the bot token:**
 
    ```powershell
    service\.venv\Scripts\python -m keyring set discord token
    ```
 
-4. **Invite the bot.** Copy the **Application ID** from the **General Information** page, put it into this address, open that in a browser,
-   and pick your server:
+4. **Invite the bot.** Copy the **Application ID** from **General Information**, substitute it into the URL below, open it in a
+   browser, and select your server:
 
    ```
    https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot+applications.commands&permissions=309240892480
    ```
 
-   The number stands for these permissions: View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Read
-   Message History, Attach Files, Add Reactions, Connect and Speak. If her channel is private, add the bot to it under
-   **Edit Channel > Permissions**.
+   This requests: View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Read Message History, Attach Files,
+   Add Reactions, Connect, and Speak. If the target channel is private, grant the bot access under **Edit Channel > Permissions**.
 
-5. **Copy three ids.** In Discord, turn on **User Settings > Advanced > Developer Mode**. Now a right-click on your server, on the text
-   channel for Neuro and on your own name shows **Copy Server ID**, **Copy Channel ID** and **Copy User ID**. These three
-   lines are already in `config.toml`, under `[discord]`, each with a `0`. Replace only the zeros, without quotes, so that they look
-   like this:
+5. **Add your three Discord IDs.** In Discord, enable **User Settings > Advanced > Developer Mode**. Right-click your server, the
+   target text channel, and your profile to copy each ID. In `config.toml` under `[discord]`, replace the `0` placeholders (no quotes):
 
    ```toml
    guild_id = 123456789012345678         # your server
    chat_channel_id = 234567890123456789  # the text channel
-   owner_user_id = 345678901234567890    # you, a few lines further down
+   owner_user_id = 345678901234567890    # your user id
    ```
 
-   Set `owner_user_id` before your first chat on Discord. Without it she treats you as a guest, and what she learns about you until
-   then is not carried over. The ids are not secret like a key, but if you publish your copy,
-   [keep them out of it](#backups-updates-and-starting-over).
+   Set `owner_user_id` before chatting on Discord. Otherwise the bot treats you as a guest, and memories saved under a guest ID are
+   not merged into the owner profile. If you publish your repository, [keep these IDs out of git](#backups-updates-and-starting-over).
 
-6. **Start Neuro again** with `neuro.cmd`, and write something in the channel. If she does not answer, look in
-   `logs\discord_bot.log` and under [When something goes wrong](#when-something-goes-wrong).
+6. **Restart Neuro** with `neuro.cmd` and send a message in the channel. If there is no reply, check `logs\discord_bot.log` and
+   [When something goes wrong](#when-something-goes-wrong).
 
-Two defaults that may surprise you, both in the `[discord]` section:
+Two defaults under `[discord]` that are easy to change:
 
-- What you type in the terminal or the desktop app is also posted in her Discord channel. `mirror_terminal = false` stops that.
-- She joins you in voice channels on that server (not in the AFK channel or on a stage), and posts what you say there as text.
-  `auto_voice = false` and `log_voice_transcripts = false` stop that.
+- Messages typed in the terminal or desktop app are mirrored to the Discord channel. Set `mirror_terminal = false` to disable this.
+- The bot automatically follows you into voice channels (excluding AFK and Stage channels) and posts transcripts as text. Set
+  `auto_voice = false` and `log_voice_transcripts = false` to disable these.
 
-[`discord_bot/README.md`](discord_bot/README.md) has everything else: several channels, roleplays, screenshots, voice notes, the daily
-brief, and each command in detail.
+See [`discord_bot/README.md`](discord_bot/README.md) for multi-channel setup, roleplay threads, screenshots, voice notes, the daily
+brief, and full command details.
 
 ## Optional extras
 
-### Her voice
+### Voice
 
-She speaks in Discord calls and with `/say`.
+Enables spoken replies in Discord voice calls and MP3 output via `/say`.
 
-1. Create a key at <https://fish.audio/app/api-keys> and store it:
+1. Create an API key at <https://fish.audio/app/api-keys> and store it:
 
    ```powershell
    service\.venv\Scripts\python -m keyring set fish-audio api_key
    ```
 
-2. Install ffmpeg, which plays her voice in calls:
+2. Install ffmpeg (used to stream audio into calls):
 
    ```powershell
    winget install --id Gyan.FFmpeg -e
    ```
 
-3. Close Neuro and start it again.
+3. Restart Neuro.
 
-Join a voice channel and she follows you, or use `/join`. Just talk: a short pause ends your sentence. What you say is turned into text
-on your own PC, in English only. The first call downloads the speech model (about 150 MB), so give her a moment.
+Join a voice channel and the bot follows you in (or use `/join`). A short pause ends your utterance. Speech-to-text runs locally on
+your PC (English only). The first call downloads the Whisper model (about 150 MB).
 
-`config.toml` is set to the free model, `s3-pro-free`. If you ever change that name, copy it exactly: Fish Audio bills an unknown name
-as its paid model.
+`config.toml` defaults to the free Fish Audio model, `s3-pro-free`. If you change it, copy the name exactly—Fish Audio bills unknown
+model names to the paid model.
 
 ### Web search
 
-Create a key in the [LangSearch dashboard](https://langsearch.com/dashboard), under **API keys**, and store it:
+Create an API key in the [LangSearch dashboard](https://langsearch.com/dashboard) under **API keys** and store it:
 
 ```powershell
 service\.venv\Scripts\python -m keyring set langsearch api_key
 ```
 
-Then `/search` works, and she can look things up by herself while she answers you.
+This enables `/search` and allows tool-driven web lookups during chat.
 
 ### Desktop app
 
-A window with her chat, memories, settings and status, plus an icon next to the clock. You build it once. You need:
+A native window for chat, memory, backups, settings, and status, plus a system tray icon. Requires:
 
 - Node.js 22.12 or newer: `winget install --id OpenJS.NodeJS.LTS -e`
 - Rust: `winget install --id Rustlang.Rustup -e`
-- [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the workload **Desktop development
-  with C++**
+- [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++**
+  workload
 
-Then open a new PowerShell window, type `cd neuro`, and build it:
+Open a new PowerShell window, navigate to `neuro`, and build:
 
 ```powershell
 cd desktop
@@ -271,68 +264,68 @@ npm.cmd run tauri build
 cd ..
 ```
 
-The first build takes several minutes and about 2 GB. (It is `npm.cmd` because PowerShell blocks plain `npm` on a fresh Windows.)
+The first build takes several minutes and about 2 GB. (`npm.cmd` is used because PowerShell's execution policy can block plain `npm`.)
 
-Start `desktop\src-tauri\target\release\neuro.exe`, or make a shortcut to it. It starts the service and the bot as well, so you do not
-need `neuro.cmd` next to it. More in [`desktop/README.md`](desktop/README.md).
+Run `desktop\src-tauri\target\release\neuro.exe` (or create a shortcut to it). It starts the service and bot automatically, so you do
+not need `neuro.cmd` running alongside it. See [`desktop/README.md`](desktop/README.md) for more details.
 
-To delete a chat, point at it in the list and click the bin. In the terminal chat, press F4, then D twice.
+To delete a chat in the desktop app, hover over it in the list and click the trash icon. In the terminal chat, press F4, then D twice.
 
 ## Everyday use
 
-| Start her with | You get | Stop her with |
+| Launch with | What starts | Stop with |
 |---|---|---|
-| `neuro.cmd` | the terminal chat, with the service and the Discord bot behind it | Ctrl+Q |
-| `neuro-tray.cmd` | the service and the bot, behind an icon next to the clock | right-click the icon, **Quit Neuro** |
-| `neuro.exe` | the desktop app, with the service and the bot | right-click its icon, **Quit Neuro** (closing the window only hides it) |
+| `neuro.cmd` | terminal chat, companion service, and Discord bot | Ctrl+Q |
+| `neuro-tray.cmd` | companion service and Discord bot behind a tray icon | right-click the icon, **Quit Neuro** |
+| `neuro.exe` | desktop app, companion service, and Discord bot | right-click its tray icon, **Quit Neuro** (closing the window hides it) |
 
-She answers only while one of them runs. To start her with Windows, put a shortcut to `neuro-tray.cmd` or to `neuro.exe` into the
-folder that opens when you press Win+R and enter `shell:startup`.
+Neuro responds only while one of these is running. To launch at login, place a shortcut to `neuro-tray.cmd` or `neuro.exe` in the
+folder opened by `Win+R` → `shell:startup`.
 
-**Keys in the terminal chat:** F1 settings, F2 copy the last reply, F3 theme, F4 earlier chats, Ctrl+N new chat, Ctrl+Q quit.
+**Terminal shortcuts:** F1 settings, F2 copy last reply, F3 theme, F4 chat history, Ctrl+N new chat, Ctrl+Q quit.
 
-**The map of her memories:** choose **Open Brain** in the tray icon's menu, or open the Brain page in the desktop app.
+**Memory map:** select **Open Brain** from the tray menu, or open the **Brain** page in the desktop app.
 
 <details>
 <summary><b>All 35 slash commands on Discord</b></summary>
 
-Commands with a \* work only for you, the owner. `[ ]` marks what you can leave out.
+Commands marked with \* are owner-only. `[ ]` denotes optional arguments.
 
 | Command | What it does |
 |---|---|
-| **Neuro herself** | |
-| `/status` | today's requests, the model that answers now, her mood |
-| `/mood` | her energy and mischief |
-| `/personality <name>` \* | changes how she talks to you |
-| `/note add <text>` \*, `/note list` \*, `/note remove <number>` \* | standing instructions on how she should behave |
+| **Assistant** | |
+| `/status` | today's request count, active model, and current mood |
+| `/mood` | current energy and mischief values |
+| `/personality <name>` \* | switches the active persona |
+| `/note add <text>` \*, `/note list` \*, `/note remove <number>` \* | standing behavioral instructions |
 | **Reminders, diary, web, documents** | |
-| `/remind in <10m> <text> [private]` | reminds you, from 10 seconds to a year ahead, or again and again; `private` sends a direct message |
-| `/reminders`, `/unremind <id>` | your reminders, and cancelling one |
-| `/diary today` \*, `/diary list` \*, `/diary show <day>` \* | her diary; `today` writes the entry if there is none yet |
-| `/search <query>` \* | an answer from the web, with its sources |
-| `/doc add <file>` \*, `/doc remove <name>` \*, `/doc list` | the .txt and .md files that she can answer from |
-| `/doc ask <question>` | an answer from those files |
+| `/remind in <10m> <text> [private]` | schedules a reminder (10s to 1 year, one-off or recurring); `private` sends a DM |
+| `/reminders`, `/unremind <id>` | lists or cancels reminders |
+| `/diary today` \*, `/diary list` \*, `/diary show <day>` \* | views diary entries; `today` generates one if missing |
+| `/search <query>` \* | searches the web and returns sources |
+| `/doc add <file>` \*, `/doc remove <name>` \*, `/doc list` | manages `.txt` and `.md` documents for Q&A |
+| `/doc ask <question>` | answers questions against indexed documents |
 | **Voice and screen** | |
 | `/join <channel>`, `/leave` | joins or leaves a voice channel |
-| `/vmute`, `/vcstatus` | turns her voice off or on; shows where she is |
-| `/autovoice on` \*, `/autovoice off` \* | whether she follows you into calls, until the bot restarts |
-| `/say <text>` \* | the text in her voice, as an MP3 |
-| `/screenshot [text]` \* | shows her your main monitor |
-| `/watch on` \*, `/watch off` \*, `/watch status` | shows her your screen every 10 minutes, and she comments |
+| `/vmute`, `/vcstatus` | toggles voice output; shows current voice channel |
+| `/autovoice on` \*, `/autovoice off` \* | toggles auto-follow until the bot restarts |
+| `/say <text>` \* | synthesizes text as an MP3 attachment |
+| `/screenshot [text]` \* | sends the primary monitor to the model |
+| `/watch on` \*, `/watch off` \*, `/watch status` | periodically captures the screen every 10 minutes |
 | **Roleplay** | |
 | `/rp start <scenario> [title]` \* | starts a roleplay in a new thread |
-| `/rp rename <title>` \*, `/rp end` \* | in its thread: renames or ends it |
-| `/rp status`, `/rp list` \* | which roleplay this is; all that are running |
+| `/rp rename <title>` \*, `/rp end` \* | renames or ends the roleplay in the current thread |
+| `/rp status`, `/rp list` \* | shows the current or all active roleplays |
 | **Chats** | |
-| `/chats` \* | the 15 newest chats with their ids |
+| `/chats` \* | lists the 15 most recent chats with their IDs |
 | `/import <chat>` \* | replays a saved chat into a new public thread |
 
 </details>
 
-## Make her yours
+## Customization
 
-- **Her character.** She is dry and teasing, and warm underneath. You can write other characters and switch with
-  `/personality`. Put them in a new file, `memory\personalities.toml`, and restart her. That file is yours alone: git ignores it.
+- **Persona.** You can define alternate personas and switch between them with `/personality`. Create `memory\personalities.toml`
+  (gitignored) and restart Neuro:
 
   ```toml
   [pirate]
@@ -343,98 +336,95 @@ Commands with a \* work only for you, the owner. `[ ]` marks what you can leave 
   switched = "Arr, back on deck."
   ```
 
-  `who` goes on after "You are Neuro, ", `manner` is a list of how she talks, and `switched` is her answer when you pick it.
-- **Small corrections.** `/note add stop ending every message with a question` stays in force until you remove it with
-  `/note remove <number>` (the number is in `/note list`). She keeps the last 40.
-- **Her voice.** Put the id of another voice from [Fish Audio](https://fish.audio) into `voice_id`, under `[tts]`.
-- **Her name.** There is no setting for it. It is written into the prompts in `core/persona.py` and in six files in `core/features/`:
-  `diary.py`, `daily_brief.py`, `guest_summary.py`, `episodes.py`, `consolidation.py` and `reflection.py`.
+  `who` follows `"You are Neuro, "`, `manner` lists style rules, and `switched` is the reply when switching to it.
+- **Behavioral notes.** `/note add stop ending every message with a question` remains active until removed with
+  `/note remove <number>` (see `/note list`). Up to 40 notes are kept.
+- **Voice.** Set `voice_id` under `[tts]` to any voice ID from [Fish Audio](https://fish.audio).
+- **Name.** There is no config key for it. It is embedded in prompts in `core/persona.py` and six files in `core/features/`:
+  `diary.py`, `daily_brief.py`, `guest_summary.py`, `episodes.py`, `consolidation.py`, and `reflection.py`.
 
-All settings are in [`config.toml`](config.toml), with a comment where the name does not say enough. Restart Neuro after a change. The
-desktop app has a page that explains them all; a few, such as the Discord ids, can only be changed in the file.
+All settings live in [`config.toml`](config.toml) with inline comments. Restart Neuro after editing. The desktop app's **Settings**
+page explains each option; a few (such as Discord IDs) can only be edited in the file.
 
-These are the ones people tend to look for:
+Common settings:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `[discord] owner_name` | `"ricky"` | what she calls you when you write from the PC |
-| `[discord] mirror_terminal` | `true` | posts what you type on the PC in her Discord channel |
-| `[discord] auto_voice` | `true` | she joins and leaves voice calls with you |
-| `[discord] voice_listen` | `"owner"` | `"off"`: she speaks in calls but does not listen |
-| `[discord] barge_in` | `true` | you can interrupt her by talking. If she keeps interrupting herself, use headphones or turn this off |
-| `[discord] log_voice_transcripts` | `true` | posts what you said in a call as text |
-| `[discord] channels` | `{}` | more channels, each with a chat of its own. List the main one too, or she stops answering there |
-| `[companion] max_reply_chars` | `1800` | the longest reply to something you typed; spoken ones have at most 800, roleplays their own limit |
-| `[idle] proactive_max_per_hour` | `0` | how often she may speak up by herself, without an answer from you. `0` = never |
-| `[brief] enabled` | `false` | a message every morning: yesterday, today's reminders, something she remembered, a bit of her diary |
-| `[tools] enabled` | `true` | she may set reminders, search the web and forget things by herself. She saves facts even without it |
-| `[search] owner_only` | `true` | only you can make her search the web |
-| `[quota] daily_limit` | `500` | see [Free limits](#free-limits) |
+| `[discord] owner_name` | `"ricky"` | name used for PC-typed messages |
+| `[discord] mirror_terminal` | `true` | mirrors PC-typed messages into the Discord channel |
+| `[discord] auto_voice` | `true` | follows you into and out of voice channels |
+| `[discord] voice_listen` | `"owner"` | `"off"` enables voice output without listening |
+| `[discord] barge_in` | `true` | allows interrupting spoken replies by talking (use headphones or disable if it self-triggers) |
+| `[discord] log_voice_transcripts` | `true` | posts voice call transcripts to the text channel |
+| `[discord] channels` | `{}` | maps extra channel IDs to separate chats; include the main channel or it stops listening there |
+| `[companion] max_reply_chars` | `1800` | max length for typed replies (spoken replies cap at 800; roleplay has its own limit) |
+| `[idle] proactive_max_per_hour` | `0` | max proactive messages per hour (`0` disables them) |
+| `[brief] enabled` | `false` | sends a daily morning summary (yesterday, reminders, recalled memory, diary snippet) |
+| `[tools] enabled` | `true` | enables tool calling for reminders, web search, and forgetting facts |
+| `[search] owner_only` | `true` | restricts web search to the owner |
+| `[quota] daily_limit` | `500` | daily request limit per model (see [Free limits](#free-limits)) |
 
 ## Privacy
 
-Her memory, your chats, documents and backups are files on your PC. Turning your speech into text and searching her memory happen
-there as well. The service gives data only to programs on your own PC that have its token, which is new at each start. Keys are in the
-Windows credential store.
+Memory, chats, documents, and backups stay on your PC. Speech-to-text and semantic search run locally as well. The companion service
+binds to loopback only and requires a per-start random token. API keys are stored in the Windows credential store.
 
-This is what leaves your PC:
+Data sent externally:
 
-| It goes to | What | When |
+| Destination | What | When |
 |---|---|---|
-| Google (Gemini) | your message and picture, the last 60 messages of the chat (slash commands and their answers too), what she knows about you, your name, the time | each message, and when she speaks up by herself |
-| Google (Gemini) | a picture of your main monitor | when you ask for it, or while `/watch` is on |
-| Google (Gemini) | parts of your chats, memories and documents, or web pages | for summaries, her notes on each conversation, the diary, the daily brief, sorting new memories, the nightly tidying and reflection, `/doc ask` and `/search` |
-| Fish Audio | the text that she speaks | in calls and with `/say` |
-| LangSearch | the words she searches for | web search |
-| Discord | everything you write to her, on the PC too unless `mirror_terminal = false`, files you give her, her answers, and the sound of the call | while the bot runs |
+| Google (Gemini) | your message and image, the last 60 messages of the chat (including slash commands and answers), recalled facts, your name, and the current time | every turn and proactive message |
+| Google (Gemini) | a screenshot of your primary monitor | on `/screenshot`, screen trigger phrases, or while `/watch` is enabled |
+| Google (Gemini) | relevant chat excerpts, memories, documents, or web results | summaries, episode notes, diary, daily brief, fact sorting, nightly consolidation and reflection, `/doc ask`, and `/search` |
+| Fish Audio | text to synthesize | voice calls and `/say` |
+| LangSearch | search query | web search |
+| Discord | messages you send (and PC messages unless `mirror_terminal = false`), attached files, replies, and voice audio | while the bot runs |
 
-Good to know:
+Important notes:
 
-- **On the free tier Google may use what you send to improve its products, and people may read it.** The
-  [Gemini API terms](https://aistudio.google.com/docs/terms) say not to send personal, sensitive or confidential things that way. In the EEA,
-  Switzerland and the UK the stricter rules for paid use apply to the free tier too, but if you let other people there use your Neuro,
-  the terms ask for a paid plan.
-- **Asking her to look at your screen sends a picture of it to Google.** On Discord, plain words are enough, such as "what's on my
-  screen?", "look at my screen" or "take a screenshot". Only mentioning a screen is not meant to count, but she goes by the wording and can
-  get it wrong. With `screen_trigger_phrases = []` under `[discord]` she looks only on `/screenshot` and `/watch`. Screenshots are never
-  saved or posted, but her answer is posted in the channel.
-- **Forgetting only hides a memory,** and the chat that it came from stays. Deleting a chat removes its messages for good, but not what
-  she remembers from it, nor the copies in your backups. To clear your PC, see
-  [Backups, updates and starting over](#backups-updates-and-starting-over). What is on Discord you delete there.
+- **On Gemini's free tier, Google may use submitted content to improve its products, and human reviewers may read it.** Per the
+  [Gemini API terms](https://aistudio.google.com/docs/terms), do not send personal, sensitive, or confidential information. In the EEA,
+  Switzerland, and the UK, stricter paid-tier rules apply to the free tier, though multi-user setups require a paid plan.
+- **Screen requests send a capture of your main monitor to Google.** Phrases such as "what's on my screen?", "look at my screen", or
+  "take a screenshot" trigger it automatically. Simply mentioning a screen is not meant to trigger it, though intent detection can be
+  imperfect. Set `screen_trigger_phrases = []` under `[discord]` to restrict captures to `/screenshot` and `/watch`. Screenshots are
+  never saved to disk or posted to Discord.
+- **Forgetting only hides a memory**; the source chat remains. Deleting a chat removes its messages permanently, but not extracted
+  facts or older backups. See [Backups, updates and starting over](#backups-updates-and-starting-over) to wipe local data. Discord
+  messages must be deleted in Discord.
 
 ## Free limits
 
-Google limits how many requests your project gets in a day, for each model. Neuro has two models and is set up for 500 requests to each.
-After 450 to the usual one, the second takes over until midnight in Los Angeles, when the count starts again. When 900 of the 1,000 are used,
-she stops speaking up by herself, so that the rest is for you. `/status` shows where you are.
+Google enforces daily request limits per model. Neuro is configured with two models at 500 requests each. Once the default model hits
+450 requests, the fallback takes over until midnight Pacific time (Los Angeles), when counters reset. At 900 of 1,000 total requests,
+proactive/background tasks pause to preserve quota for interactive turns. Check `/status` for current usage.
 
-Your limit may be different. Look it up in [Google AI Studio](https://aistudio.google.com), then change `[quota]` in `config.toml`:
+If your quota differs, check [Google AI Studio](https://aistudio.google.com) and adjust `[quota]` in `config.toml`:
 
-- `daily_limit`: your limit for one model
-- `switch_model_at`: a bit lower. If it is above your real limit, the second model never takes over
-- `reserve_for_user`: what is kept for you, a small part of the limit. If it is too high, she never speaks up or tidies her memory
+- `daily_limit`: daily cap for a single model
+- `switch_model_at`: threshold to switch to the fallback (must be below your real cap)
+- `reserve_for_user`: quota held back for interactive turns (setting this too high disables background tasks)
 
 ## Backups, updates and starting over
 
-**Backups.** The service copies her memory and your chats to `backups\` every hour while it runs, in a folder for each day.
-All copies of today stay, and of each day before only the last one, for 14 days. Days and times are in UTC. Change `every_hours` and
-`keep` (the days) under `[backup]` in `config.toml`, or on the desktop app's Settings page.
+**Backups.** While running, the service copies memory and chat history to `backups\` every hour, grouped by day (UTC). All backups from
+today are kept, plus the last backup of each previous day for 14 days. Adjust `every_hours` and `keep` under `[backup]` in
+`config.toml` or via the desktop app's **Settings** page.
 
-To go back to a copy, quit Neuro, list them, then name the one you want:
+To restore a backup, quit Neuro, list available copies, and restore the one you want:
 
 ```powershell
 python -m core.restore
 python -m core.restore 2026-12-22-2015
 ```
 
-Her memory and your chats are then as they were at that moment, and reminders from back then can come again. What was there before the
-restore is moved to a `before-restore-...` folder in `backups\`. Restore that one in the same way to undo it, and delete it when you no
-longer need it. `config.toml` is never changed.
+Memory and chats revert to that snapshot (old reminders may fire again). Current data is moved to a `before-restore-...` folder inside
+`backups\`, which can be restored in the same way to undo. `config.toml` is never modified.
 
-The desktop app's **Backups** page shows the chats, memories and files in each copy, and what restoring it would add, overwrite or remove.
-It only looks: restoring is done with the command.
+The desktop app's **Backups** page previews the contents of each backup and shows what a restore would add, overwrite, or remove.
+Restores are performed only via the CLI command.
 
-**Updates.** Quit Neuro first. Your own `config.toml` gets in the way of `git pull`, so set it aside for a moment:
+**Updates.** Quit Neuro first. Because local edits to `config.toml` conflict with `git pull`, back it up temporarily:
 
 ```powershell
 copy config.toml config.local.bak
@@ -443,18 +433,17 @@ git pull
 copy config.local.bak config.toml
 ```
 
-If you changed other files too, such as `core/persona.py`, run `git stash` before `git pull` and `git stash pop` after it. Then repeat
-step 3 of the setup, and step 1 of the Discord part if you use it, in case the update needs new packages. Build the desktop app again if
-you use that.
+If you modified other tracked files (such as `core/persona.py`), run `git stash` before `git pull` and `git stash pop` after. Re-run
+step 3 of Setup (and step 1 of Connect Discord if used) in case dependencies changed, and rebuild the desktop app if you use it.
 
-**Another PC.** Set her up there, then copy `memory\`, `history\`, `config.toml` and `discord_bot\thread_registry.json` (her roleplay
-threads) over. Store the keys again: they do not come along.
+**Moving to another PC.** Complete setup on the new machine, then copy `memory\`, `history\`, `config.toml`, and
+`discord_bot\thread_registry.json`. Re-store all API keys in the credential store.
 
-**Starting over.** Quit Neuro and delete `memory\`, `history\` and `discord_bot\thread_registry.json`. Delete `backups\` too if the copies
-should go, and `logs\`, which can hold bits of what was said.
+**Starting over.** Quit Neuro and delete `memory\`, `history\`, and `discord_bot\thread_registry.json`. Delete `backups\` and `logs\`
+as well if you want a completely clean slate.
 
-**If you publish your copy,** keep your ids out of it. After this command git leaves your `config.toml` alone. Undo it with
-`--no-skip-worktree` before an update, and run it again after:
+**Keeping Discord IDs out of git.** If you fork or publish your copy, run this so git ignores local changes to `config.toml`. Undo
+with `--no-skip-worktree` before pulling updates, then re-apply it afterward:
 
 ```powershell
 git update-index --skip-worktree config.toml
@@ -462,70 +451,68 @@ git update-index --skip-worktree config.toml
 
 ## When something goes wrong
 
-The reason is usually in `logs\service.log` or `logs\discord_bot.log`.
+Check `logs\service.log` or `logs\discord_bot.log` first.
 
-| What you see | What to do |
+| Symptom | Fix |
 |---|---|
-| `python` is not found, or opens the Microsoft Store | open a new PowerShell window. If the Store still opens, turn off `python.exe` under Settings > Apps > Advanced app settings > App execution aliases |
-| `Python 3.12 was not found` | install it as in step 1, also if you have a newer Python |
-| `ModuleNotFoundError` when `neuro.cmd` starts | run the first command of step 3 again. It has to be the same `python` that `neuro.cmd` uses: the first one on your PATH |
-| `No Gemini key ... yet` | step 4 of the setup |
-| `Companion error: GeminiError` | the key is wrong, or there is no internet connection. Do step 4 of the setup again, then restart Neuro |
-| `Service: attached` never appears | her service is not running, and what answers is a plain assistant instead of Neuro (on Python 3.15 only the message `memory needs fastembed`; do not install anything for it). Press Ctrl+Q and look for the reason in `logs\service.log`. If it says `No module named`, run the second command of step 3 again |
-| `Rate limited by Gemini` | wait a minute. If it stays, you have used up the day: see [Free limits](#free-limits) |
-| `cannot listen on port 8765` in `service.log` | something else uses that port. Pick another number for `port` under `[service]` |
-| `TOMLDecodeError ... (at line ...)` | that line of `config.toml` has a typo or is in the file twice. If it is line 1, column 1: save the file as **UTF-8**, not as **UTF-8 with BOM**. `git checkout -- config.toml` brings back the original, without your changes |
-| `set guild_id and chat_channel_id` | step 5 of the Discord part |
-| `turn on Message Content Intent` | step 2 of the Discord part |
-| `cannot open chat_channel_id` | the id is wrong, or the bot cannot see that channel |
-| The bot is online but ignores you | write in the channel that `chat_channel_id` belongs to |
-| `Only my owner ...`, although it is you | `owner_user_id` is wrong or still 0 |
-| No slash commands | check `guild_id`, and invite the bot again with the address from step 4 of the Discord part |
-| She is in the call but says nothing | the Fish Audio key, or ffmpeg: see [Her voice](#her-voice) |
-| She is in the call but does not hear you | set `owner_user_id`, then restart Neuro |
+| `python` is not found or opens the Microsoft Store | open a new PowerShell window; if the Store still opens, disable `python.exe` under Settings > Apps > Advanced app settings > App execution aliases |
+| `Python 3.12 was not found` | install Python 3.12 as in Setup step 1, even if a newer version is installed |
+| `ModuleNotFoundError` when running `neuro.cmd` | re-run the first command in Setup step 3 using the same `python` that appears first on your `PATH` |
+| `No Gemini key ... yet` | complete Setup step 4 |
+| `Companion error: GeminiError` | verify the API key and internet connection, re-run Setup step 4, then restart Neuro |
+| `Service: attached` never appears | the service failed to start (on Python 3.15 the fallback only reports `memory needs fastembed`; do not install it there). Quit and inspect `logs\service.log`; if a module is missing, re-run the second command in Setup step 3 |
+| `Rate limited by Gemini` | wait a minute; if it persists, see [Free limits](#free-limits) |
+| `cannot listen on port 8765` in `service.log` | another process is using that port; change `port` under `[service]` |
+| `TOMLDecodeError ... (at line ...)` | syntax error or duplicate key in `config.toml`. If at line 1 column 1, re-save as **UTF-8** (without BOM). `git checkout -- config.toml` resets the file |
+| `set guild_id and chat_channel_id` | complete Connect Discord step 5 |
+| `turn on Message Content Intent` | complete Connect Discord step 2 |
+| `cannot open chat_channel_id` | verify the channel ID and bot permissions |
+| Bot is online but ignores messages | verify you are posting in the configured `chat_channel_id` |
+| `Only my owner ...` when using your account | check `owner_user_id` is set correctly (not `0`) |
+| No slash commands appear | check `guild_id` and re-invite using the URL in Connect Discord step 4 |
+| Bot joins voice but produces no audio | verify the Fish Audio key and ffmpeg (see [Voice](#voice)) |
+| Bot joins voice but does not hear you | set `owner_user_id` and restart Neuro |
 
-[`discord_bot/README.md`](discord_bot/README.md#problems) explains more of the bot's messages.
+See [`discord_bot/README.md`](discord_bot/README.md#problems) for additional bot-specific troubleshooting.
 
 ## For developers
 
-| Folder | What is in it |
+| Folder | Contents |
 |---|---|
-| `core/` | the service: brain, character, memory, history, tools, voice |
-| `core/features/` | plug-ins of the service: diary, search, documents, brain page, nightly tidying and reflection |
-| `discord_bot/` | the Discord bot, with its own plug-ins in `features/` |
-| `providers/` | the connection to Gemini, and a fake model for tests |
-| `ui/`, `app.py` | the terminal chat (Textual) |
-| `desktop/` | the desktop app (Tauri 2, React, Rust) |
-| `launcher.py`, `neuro_tray.pyw` | start everything |
-| `tests/` | tests that need no network and no keys |
+| `core/` | companion service: brain, persona, memory, history, tools, TTS |
+| `core/features/` | service plug-ins: diary, web search, documents, brain page, consolidation, reflection |
+| `discord_bot/` | Discord bot and its plug-ins under `features/` |
+| `providers/` | Gemini client and fake provider for tests |
+| `ui/`, `app.py` | terminal chat (Textual) |
+| `desktop/` | desktop app (Tauri 2, React, Rust) |
+| `launcher.py`, `neuro_tray.pyw` | process launchers |
+| `tests/` | offline test suite |
 
-Run the tests from the project folder:
+Run tests from the repository root:
 
 ```powershell
 python -m pip install pytest pytest-asyncio discord.py numpy
 python -m pytest
 ```
 
-To try something without keys, start the service with a fake brain, then the terminal chat (`python -m app`) in a second window:
+To run locally without API keys, start the service with the fake provider and launch the terminal chat (`python -m app`) in a second
+window:
 
 ```powershell
 service\.venv\Scripts\python -m core.companion_service --fake --service-file memory\service.json
 ```
 
-A new feature is one module with a `setup()` function, plus its name in a list:
-[`core/features/_registry.py`](core/features/_registry.py) for the service, or
-[`discord_bot/features/_registry.py`](discord_bot/features/_registry.py) for slash commands. Both files explain what a plug-in can do.
+Plug-in features are modules with a `setup()` function registered in [`core/features/_registry.py`](core/features/_registry.py)
+(service) or [`discord_bot/features/_registry.py`](discord_bot/features/_registry.py) (Discord commands).
 
-[`HANDOFF.md`](HANDOFF.md) describes how everything works and why, [`AGENTS.md`](AGENTS.md) has the rules for changing it (written for
-coding agents, useful for people too), and [`docs/history.md`](docs/history.md) tells how it got here.
+See [`HANDOFF.md`](HANDOFF.md) for architecture details and design decisions, [`AGENTS.md`](AGENTS.md) for repository rules, and
+[`docs/history.md`](docs/history.md) for project history.
 
 ## Status and licence
 
-Text chat and voice calls on Discord have been used for real. Much of the rest is new and has had tests but little real use, such as
-reminders, roleplays, the diary, documents, the daily brief and the desktop app. Expect rough edges.
+Text chat and voice calls on Discord have been used regularly. Newer features—reminders, roleplay, diary, documents, the daily brief,
+and the desktop app—are tested offline but have less real-world usage, so expect rough edges.
 
-It is made for Windows. The Python parts might run on other systems if you start them by hand, but that is untested, and the desktop app
-does not build anywhere else.
+Targets Windows only. The Python components may run elsewhere if launched manually (untested); the desktop app builds on Windows only.
 
-Neuro is under the [MIT licence](LICENSE): you may use it, change it and pass it on, as long as the licence text stays with it. It comes
-without any warranty. [three.js](https://threejs.org), which draws the memory map, is under the MIT licence too.
+Licensed under the [MIT License](LICENSE). [three.js](https://threejs.org), used for the 3D memory map, is also MIT-licensed.
