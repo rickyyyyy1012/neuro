@@ -1,13 +1,22 @@
-/** The command palette (Ctrl+K): a few letters and Enter open a page, or find a memory. */
+/** The command palette (Ctrl+K): jump to pages, actions, chats, settings, and memories. */
 import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Icon } from "./icons";
-import { findMemories, findPages, MIN_LETTERS, type Row, step } from "./palette";
+import { findActions, findChats, findMemories, findPages, findSettings, MIN_LETTERS, type Row, type RowKind, step } from "./palette";
 import { useService } from "./service";
-import type { Fact } from "./types";
+import { store } from "./settings";
+import type { ChatInfo, Fact, SettingSection } from "./types";
 import "../styles/palette.css";
 
-const GROUPS = { page: "Pages", memory: "Memories" } as const;
+const ORDER: readonly RowKind[] = ["page", "action", "chat", "setting", "memory"];
+const GROUPS: Record<RowKind, string> = {
+  page: "Pages",
+  action: "Quick actions",
+  chat: "Chats",
+  setting: "Settings",
+  memory: "Memories",
+};
+const FADE_OUT_MS = 140;
 
 /** Drawn like those in icons.tsx. */
 export function SearchIcon({ size = 16 }: { size?: number }) {
@@ -21,11 +30,9 @@ export function SearchIcon({ size = 16 }: { size?: number }) {
 
 interface PaletteProps<Page extends string> {
   pages: Record<Page, string>;
-  onOpen: (page: NoInfer<Page>) => void; // `pages` alone says which there are
+  onOpen: (row: Row) => void;
   onClose: () => void;
 }
-
-const FADE_OUT_MS = 140;
 
 export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>({ pages, onOpen, onClose }: PaletteProps<Page>) {
   const { api } = useService();
@@ -37,7 +44,9 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
   const [closing, setClosing] = useState(false);
-  const [facts, setFacts] = useState<Fact[] | null>(null); // null: not here yet
+  const [facts, setFacts] = useState<Fact[] | null>(null);
+  const [chats, setChats] = useState<ChatInfo[] | null>(null);
+  const [sections, setSections] = useState<SettingSection[]>(() => store.get().settings?.sections ?? []);
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -48,17 +57,33 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
   useEffect(() => {
     if (!api) return;
     let current = true;
-    api.facts("all", false).then((all) => current && setFacts(all.facts), () => current && setFacts([])); // the pages still work
+    api.facts("all", false).then((all) => current && setFacts(all.facts), () => current && setFacts([]));
+    api.chats().then((all) => current && setChats(all), () => current && setChats([]));
+    if (!store.get().settings) {
+      api.settings().then((loaded) => {
+        if (!current) return;
+        store.set(() => ({ settings: loaded }));
+        setSections(loaded.sections);
+      }, () => {});
+    }
     return () => {
       current = false;
     };
   }, [api]);
 
-  const rows = useMemo(() => [...findPages(pages, query), ...findMemories(facts ?? [], query)], [pages, facts, query]);
+  const rows = useMemo(
+    () => [
+      ...findPages(pages, query),
+      ...findActions(query),
+      ...findChats(chats ?? [], query),
+      ...findSettings(sections, query),
+      ...findMemories(facts ?? [], query),
+    ],
+    [pages, chats, sections, facts, query],
+  );
   const chosen = Math.min(at, rows.length - 1); // -1: there is none
   const idOf = (row: Row) => `${listId}-${row.id}`;
 
-  // The light behind the chosen row slides to it. Before the next picture, or it would be a step behind.
   useLayoutEffect(() => {
     const row = list.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!row) return;
@@ -80,7 +105,7 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
   };
   const open = (row: Row | undefined) => {
     if (!row) return;
-    dismiss(() => onOpen(row.page as Page));
+    dismiss(() => onOpen(row));
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return; // these keys belong to the input method
@@ -91,8 +116,9 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
   };
 
   const letters = query.trim().length;
-  const nothing = letters < MIN_LETTERS ? "One more letter finds memories too."
-    : api && !facts ? "Looking through the memories…" : `Nothing found for “${query.trim()}”.`;
+  const loading = api && (!facts || !chats);
+  const nothing = letters < MIN_LETTERS ? "Type two letters to search chats, settings, and memories."
+    : loading ? "Searching…" : `Nothing found for “${query.trim()}”.`;
   return (
     <dialog ref={dialog} className={closing ? "palette closing" : "palette"} aria-label="Search"
       onCancel={(event) => { event.preventDefault(); dismiss(); }}
@@ -100,17 +126,17 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
       onClose={() => { if (!closingRef.current) onClose(); }}>
       <div className="ask">
         <SearchIcon size={18} />
-        <input type="text" role="combobox" aria-label="Go to a page, or find a memory" aria-autocomplete="list" aria-expanded={rows.length > 0}
+        <input type="text" role="combobox" aria-label="Search pages, chats, settings, and memories" aria-autocomplete="list" aria-expanded={rows.length > 0}
           aria-controls={rows.length ? listId : undefined} aria-activedescendant={rows[chosen] && idOf(rows[chosen])}
-          placeholder="Go to a page, or find a memory" autoComplete="off" spellCheck={false}
+          placeholder="Search pages, chats, settings, or memories…" autoComplete="off" spellCheck={false}
           value={query} onChange={(event) => { setQuery(event.target.value); setAt(0); }} onKeyDown={onKeyDown} />
         <kbd aria-hidden="true">Esc</kbd>
       </div>
       {rows.length > 0 ? (
         // The input keeps the focus, also when a row is pressed.
-        <div ref={list} id={listId} className="found" role="listbox" aria-label="Pages and memories" tabIndex={-1}
+        <div ref={list} id={listId} className="found" role="listbox" aria-label="Search results" tabIndex={-1}
           onMouseDown={(event) => event.preventDefault()}>
-          {(["page", "memory"] as const).map((kind) => rows.some((row) => row.kind === kind) && (
+          {ORDER.map((kind) => rows.some((row) => row.kind === kind) && (
             <div key={kind} role="group" aria-label={GROUPS[kind]}>
               <p className="title" aria-hidden="true">{GROUPS[kind]}</p>
               {rows.map((row, i) => row.kind === kind && (
@@ -120,6 +146,7 @@ export default function Palette<Page extends Parameters<typeof Icon>[0]["name"]>
                   onPointerMove={({ movementX, movementY }) => (movementX || movementY) && setAt(i)}>
                   <Icon name={row.page as Page} />
                   <span className="text">{row.text}</span>
+                  {row.hint && <span className="hint">{row.hint}</span>}
                   <kbd aria-hidden="true">Enter</kbd>
                 </div>
               ))}

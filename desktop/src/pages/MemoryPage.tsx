@@ -31,7 +31,7 @@ const lastLists = new Map<boolean, FactList>(); // by whether it is that of the 
 
 const memories = (value: number) => count(value, "memory", "memories");
 
-export default function MemoryPage() {
+export default function MemoryPage({ jump = null }: { jump?: { target: string; seq: number } | null }) {
   const { info, api, connected } = useService();
   const toast = useToast();
   const [talks, setTalks] = useState(false); // her notes on conversations, instead of the memories
@@ -91,6 +91,11 @@ export default function MemoryPage() {
     setUndoable(new Map());
     setHeld(new Map());
   };
+  useEffect(() => {
+    if (!jump) return;
+    if (jump.target === "talks") setTalks(true);
+    else if (jump.target === "forgotten") show(true);
+  }, [jump?.seq]);
 
   const act = async (action: FactAction, fact: Fact) => {
     const id = fact.node_id;
@@ -214,8 +219,10 @@ export default function MemoryPage() {
       <div className="page memory">
         {header}
         {tools}
-        <MemoryTalks query={searched} onClear={clear}
-          also={searching && !forgotten && hits > 0 && also(memories(hits), () => show(false))} />
+        <div className="tab-enter" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+          <MemoryTalks key="talks" query={searched} onClear={clear}
+            also={searching && !forgotten && hits > 0 && also(memories(hits), () => show(false))} />
+        </div>
       </div>
     );
   }
@@ -247,7 +254,7 @@ export default function MemoryPage() {
         </p>
       )}
 
-      <div className="scroll">
+      <div className="scroll tab-enter" key={`${forgotten ? "forgotten" : "active"}-${topic}`}>
         {shown.length > 0 ? (
           <ul ref={rows} className={still ? "" : entering} aria-label={forgotten ? "Forgotten memories" : "Memories"}>
             {shown.map((fact) => (

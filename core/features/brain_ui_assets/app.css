@@ -115,7 +115,9 @@ body.focus #hint { animation: hint 4s ease-out; }
 @keyframes hint { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 
 /* ---- the other tabs ---- */
-#panel { position: fixed; z-index: 1; left: var(--side); right: 0; top: 0; bottom: 0; padding: 24px 40px 48px; overflow-y: auto; background: var(--ground); scrollbar-width: thin; scrollbar-color: var(--line) transparent; transition: right 220ms ease-out; }
+#panel { position: fixed; z-index: 1; left: var(--side); right: 0; top: 0; bottom: 0; padding: 24px 40px 48px; overflow-y: auto; background: var(--ground); scrollbar-width: thin; scrollbar-color: var(--line) transparent; transition: right 220ms ease-out; animation: panel-in 200ms ease-out both; }
+#panel > section:not([hidden]) { animation: panel-in 200ms ease-out both; }
+@keyframes panel-in { from { opacity: 0; transform: translateY(6px); } }
 body.reading #panel { right: var(--drawer); }
 #panel section { max-width: 760px; }
 #panel h1 { margin-bottom: 16px; }

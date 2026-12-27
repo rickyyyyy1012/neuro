@@ -68,6 +68,12 @@ ul { padding: 0; list-style: none; }
 .rise { animation: rise 420ms var(--out) both; animation-delay: calc(min(var(--i, 0), 12) * 35ms); }
 @keyframes rise { from { opacity: 0; transform: translateY(12px) scale(0.985); } }
 
+/* Smooth fade and subtle lift whenever a tab, section, or revealed panel swaps in. */
+.tab-enter { animation: tab-in 220ms var(--out) both; }
+@keyframes tab-in { from { opacity: 0; transform: translateY(6px); } }
+details[open] > :not(summary) { animation: details-in 180ms var(--out) both; }
+@keyframes details-in { from { opacity: 0; transform: translateY(-4px); } }
+
 /* ---------------------------------------------------------------- controls */
 
 .btn { padding: 6px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); font-family: var(--title); cursor: pointer; transition: background-color var(--fast), border-color var(--fast), color var(--fast), opacity var(--fast), box-shadow var(--base), scale 320ms var(--spring); }

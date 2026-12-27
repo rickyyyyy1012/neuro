@@ -5,6 +5,7 @@ import { Icon } from "./lib/icons";
 import { moodColor } from "./lib/mood";
 import { blinkNowAndThen } from "./lib/motion";
 import { onNavigate } from "./lib/native";
+import type { Row } from "./lib/palette";
 import Palette, { SearchIcon } from "./lib/paletteDialog";
 import { useService } from "./lib/service";
 import { changesOf, store } from "./lib/settings";
@@ -84,6 +85,13 @@ function Outdated() {
 export default function App() {
   const [page, setPage] = useState<Page>("chat");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [jump, setJump] = useState<{ page: Page; target: string; seq: number } | null>(null);
+  const jumpSeq = useRef(0);
+  const openFromPalette = (row: Row) => {
+    const next = row.page as Page;
+    setPage(next);
+    if (row.target) setJump({ page: next, target: row.target, seq: ++jumpSeq.current });
+  };
   const { info, outdated, mood } = useService();
   const unsaved = useSyncExternalStore(store.subscribe, hasDraft);
   useEffect(() => {
@@ -130,17 +138,17 @@ export default function App() {
         {outdated ? <div><Outdated /></div> : (
           <>
             {/* The chat stays: it keeps the draft, and goes on receiving. */}
-            <div hidden={page !== "chat"}><Boundary><ChatPage active={page === "chat"} /></Boundary></div>
+            <div hidden={page !== "chat"}><Boundary><ChatPage active={page === "chat"} jump={jump?.page === "chat" ? jump : null} /></Boundary></div>
             {/* The brain page is a window that lies over ours, so it would hide the palette. */}
             {page === "brain" && !paletteOpen && <div className="still"><Boundary><BrainPage /></Boundary></div>}
-            {page === "memory" && <div><Boundary><MemoryPage /></Boundary></div>}
+            {page === "memory" && <div><Boundary><MemoryPage jump={jump?.page === "memory" ? jump : null} /></Boundary></div>}
             {page === "backups" && <div><Boundary><BackupsPage /></Boundary></div>}
-            {page === "settings" && <div><Boundary><SettingsPage /></Boundary></div>}
+            {page === "settings" && <div><Boundary><SettingsPage jump={jump?.page === "settings" ? jump : null} /></Boundary></div>}
             {page === "status" && <div><Boundary><StatusPage /></Boundary></div>}
           </>
         )}
       </main>
-      {paletteOpen && <Palette<Page> pages={PAGES} onOpen={setPage} onClose={() => setPaletteOpen(false)} />}
+      {paletteOpen && <Palette<Page> pages={PAGES} onOpen={openFromPalette} onClose={() => setPaletteOpen(false)} />}
     </div>
   );
 }

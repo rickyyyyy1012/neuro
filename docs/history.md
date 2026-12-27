@@ -69,6 +69,7 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   the desktop app has light in the colour of her mood, springy motion, and her face as its mark.
 - **Minimalist sidebar and palette** (2026-12-27): replaced the glowing left edge on the active sidebar item, `Ctrl+K` search palette row, Settings section, and Chat row with a pale-blue
   (`#cfe8ff`) rounded rectangle and faint glow, dropped the double backdrop blur and spring animations in the palette with a smooth fade in/out, and hid the Brain page's 3D canvas behind non-Mind tabs.
+- **Expanded search and transitions** (2026-12-27): `Ctrl+K` now searches quick actions, chats, settings (jumping straight to the field), and up to 8 memories with hints; added `.tab-enter` / `details-in` transitions across Memory, Backups, Chat, Status, and Brain tabs.
 
 There were no phases 12b, 18 and 19 in the documents.
 

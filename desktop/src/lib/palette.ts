@@ -1,17 +1,26 @@
-/** What the command palette finds: pages by their name, and memories by their words. */
+/** What the command palette finds: pages, quick actions, chats, settings, and memories. */
 import { searchFacts, sortFacts } from "./format";
-import type { Fact } from "./types";
+import { idOf, search as searchSettings } from "./settings";
+import type { ChatInfo, Fact, SettingSection } from "./types";
 
 export const MIN_LETTERS = 2; // one letter is in nearly every memory
-export const MAX_MEMORIES = 6;
+export const MAX_MEMORIES = 8;
+export const MAX_CHATS = 5;
+export const MAX_SETTINGS = 6;
+
+export type RowKind = "page" | "action" | "chat" | "setting" | "memory";
 
 export interface Row {
   /** The same for as long as the row is there, whatever its place. */
   id: string;
-  kind: "page" | "memory";
+  kind: RowKind;
   /** The page that opens. */
   page: string;
   text: string;
+  /** Optional short metadata shown on the right. */
+  hint?: string;
+  /** Optional sub-target inside the page (chat id, setting id, or sub-view). */
+  target?: string;
 }
 
 const LETTER = /[\p{L}\p{N}]/u;
@@ -24,6 +33,12 @@ function beginsWord(text: string, start: string): boolean {
   return false;
 }
 
+const ACTIONS: readonly Row[] = [
+  { id: "action-new-chat", kind: "action", page: "chat", text: "New chat", hint: "Chat", target: "new" },
+  { id: "action-forgotten", kind: "action", page: "memory", text: "Forgotten memories", hint: "Memory", target: "forgotten" },
+  { id: "action-talks", kind: "action", page: "memory", text: "Conversation notes", hint: "Memory", target: "talks" },
+];
+
 /** All of them without a query. Those that begin with it come first. */
 export function findPages(pages: Readonly<Record<string, string>>, query: string): Row[] {
   const wanted = query.trim().toLowerCase();
@@ -32,6 +47,66 @@ export function findPages(pages: Readonly<Record<string, string>>, query: string
     .filter(([, name]) => place(name) >= 0)
     .sort(([, a], [, b]) => Number(place(a) > 0) - Number(place(b) > 0))
     .map(([page, name]) => ({ id: `page-${page}`, kind: "page", page, text: name }));
+}
+
+/** Quick actions that jump to common states. */
+export function findActions(query: string): Row[] {
+  const wanted = query.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!wanted) return [...ACTIONS];
+  const words = wanted.split(" ");
+  return ACTIONS.filter(({ text, hint = "" }) => {
+    const hay = `${text} ${hint}`.toLowerCase();
+    return words.every((word) => hay.includes(word));
+  });
+}
+
+/** Past chats matched by title, word-start matches first. */
+export function findChats(chats: ChatInfo[], query: string): Row[] {
+  const wanted = query.trim().replace(/\s+/g, " ").toLowerCase();
+  if (wanted.length < MIN_LETTERS) return [];
+  const words = wanted.split(" ");
+  const rank = (title: string) => {
+    const text = title.replace(/\s+/g, " ").toLowerCase();
+    if (beginsWord(text, wanted)) return 0;
+    return words.every((word) => beginsWord(text, word)) ? 1 : 2;
+  };
+  return chats
+    .filter(({ title }) => {
+      const text = title.toLowerCase();
+      return words.every((word) => text.includes(word));
+    })
+    .map((chat) => ({ chat, rank: rank(chat.title) }))
+    .sort((a, b) => a.rank - b.rank || (b.chat.updated_at ?? "").localeCompare(a.chat.updated_at ?? ""))
+    .slice(0, MAX_CHATS)
+    .map(({ chat }) => ({
+      id: `chat-${chat.chat_id}`,
+      kind: "chat",
+      page: "chat",
+      text: chat.title.replace(/\s+/g, " ").trim(),
+      hint: `${chat.message_count} ${chat.message_count === 1 ? "msg" : "msgs"}`,
+      target: chat.chat_id,
+    }));
+}
+
+/** Matching settings across all sections, jumping straight to the control. */
+export function findSettings(sections: SettingSection[], query: string): Row[] {
+  const wanted = query.trim().replace(/\s+/g, " ").toLowerCase();
+  if (wanted.length < MIN_LETTERS) return [];
+  const found: Row[] = [];
+  for (const section of searchSettings(sections, wanted)) {
+    for (const field of section.fields) {
+      found.push({
+        id: `setting-${idOf(section.name, field.key)}`,
+        kind: "setting",
+        page: "settings",
+        text: field.label,
+        hint: section.title,
+        target: idOf(section.name, field.key),
+      });
+      if (found.length >= MAX_SETTINGS) return found;
+    }
+  }
+  return found;
 }
 
 /** The best few: first with the query as it was typed, then with its words, then the rest ("cat" is in "education" too). */
@@ -47,7 +122,13 @@ export function findMemories(facts: Fact[], query: string): Row[] {
     .map((fact) => ({ fact, rank: rank(fact) }))
     .sort((a, b) => a.rank - b.rank) // equal ones stay in the order of their importance
     .slice(0, MAX_MEMORIES)
-    .map(({ fact }) => ({ id: `memory-${fact.node_id}`, kind: "memory", page: "memory", text: fact.content.replace(/\s+/g, " ").trim() }));
+    .map(({ fact }) => ({
+      id: `memory-${fact.node_id}`,
+      kind: "memory",
+      page: "memory",
+      text: fact.content.replace(/\s+/g, " ").trim(),
+      hint: fact.category ?? fact.topics[0] ?? undefined,
+    }));
 }
 
 /** The next row up or down. After the last one comes the first. */

@@ -26,7 +26,7 @@ const textOf = (problem: unknown) => (problem instanceof Error ? problem.message
 let latest = 0; // counts the requests for the settings: only the answer of the last one is used
 let served: Api | null = null; // the service that this page last talked to
 
-export default function SettingsPage() {
+export default function SettingsPage({ jump = null }: { jump?: { target: string; seq: number } | null }) {
   const { info, api } = useService();
   const toast = useToast();
   const { settings, draft, restarts } = useSyncExternalStore(store.subscribe, store.get);
@@ -84,6 +84,10 @@ export default function SettingsPage() {
     control?.focus({ preventScroll: true });
     setTarget(null);
   }, [target]);
+  useEffect(() => {
+    if (!jump) return;
+    show(jump.target);
+  }, [jump?.seq]);
 
   const edit = useCallback((id: string, raw: Raw, loaded: SettingValue) => {
     store.set((old) => ({ draft: edited(old.draft, id, raw, loaded) }));
