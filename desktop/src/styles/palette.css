@@ -1,39 +1,51 @@
-/* The command palette (Ctrl+K): a sheet of glass near the top, in the light of her mood. */
+/* The command palette (Ctrl+K): minimalist pale-blue highlight with a smooth fade in/out. */
 
 .palette {
+  --nav-active: #cfe8ff;
   width: 580px; max-width: calc(100vw - 48px); max-height: none; margin: 13vh auto auto; padding: 0; overflow: hidden;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--mood) 13%, transparent), transparent 160px), color-mix(in srgb, var(--float) 80%, transparent);
-  backdrop-filter: blur(24px) saturate(1.5); border: 1px solid color-mix(in srgb, var(--mood) 26%, var(--line-strong)); border-radius: var(--radius-bubble);
-  box-shadow: var(--shadow-float), 0 0 70px -14px color-mix(in srgb, var(--mood) 60%, transparent), inset 0 1px 0 var(--line);
-  color: var(--text); transition: opacity var(--base) var(--out), scale 480ms var(--spring), translate 480ms var(--spring);
+  background: color-mix(in srgb, var(--float) 96%, transparent);
+  border: 1px solid color-mix(in srgb, var(--nav-active) 28%, var(--line-strong));
+  border-radius: var(--radius-bubble);
+  box-shadow: var(--shadow-float), 0 0 18px -6px color-mix(in srgb, var(--nav-active) 22%, transparent);
+  color: var(--text);
+  will-change: opacity;
+  animation: palette-fade-in 160ms ease-out both;
 }
-.palette::backdrop { background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(4px); transition: background-color var(--base); }
-@starting-style {
-  .palette[open] { opacity: 0; scale: 0.93; translate: 0 -22px; }
-  .palette[open]::backdrop { background: transparent; }
+.palette::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+  animation: palette-backdrop-in 160ms ease-out both;
 }
+.palette.closing { animation: palette-fade-out 140ms ease-in both; pointer-events: none; }
+.palette.closing::backdrop { animation: palette-backdrop-out 140ms ease-in both; }
+
+@keyframes palette-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes palette-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes palette-backdrop-in { from { background: transparent; } to { background: rgba(0, 0, 0, 0.52); } }
+@keyframes palette-backdrop-out { from { background: rgba(0, 0, 0, 0.52); } to { background: transparent; } }
 
 .palette .ask { display: flex; align-items: center; gap: 13px; padding: 0 16px 0 18px; border-bottom: 1px solid var(--line); }
-.palette .ask .icon { flex: none; color: var(--mood); filter: drop-shadow(0 0 7px color-mix(in srgb, var(--mood) 70%, transparent)); }
-.palette input { flex: 1; min-width: 0; height: 56px; padding: 0; background: none; border: 0; outline: 0; font: 400 18px/1.3 var(--title); caret-color: var(--mood); }
+.palette .ask .icon { flex: none; color: var(--nav-active); }
+.palette input { flex: 1; min-width: 0; height: 56px; padding: 0; background: none; border: 0; outline: 0; font: 400 18px/1.3 var(--title); caret-color: var(--nav-active); }
 .palette input::placeholder { color: var(--quiet); }
 .palette kbd { flex: none; padding: 1px 7px; background: var(--hover); border: 1px solid var(--line); border-radius: 5px; color: var(--quiet); font: 12px/1.5 var(--title); }
 
-/* One light for the chosen row, which slides to the next one. paletteDialog.tsx measures its place, `--at`: titles stand between the rows. */
+/* Rounded pale-blue highlight for the chosen row, matching the sidebar. paletteDialog.tsx measures `--at`. */
 .palette .found { --row: 40px; position: relative; max-height: min(56vh, 460px); padding: 6px 8px 8px; overflow-y: auto; }
 .palette .found::before {
-  content: ""; position: absolute; top: 0; right: 8px; left: 8px; height: var(--row); border-radius: var(--radius);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--mood) 24%, transparent), var(--hover) 80%);
-  box-shadow: inset 2px 0 0 var(--mood), -6px 0 20px -8px var(--mood);
-  transform: translateY(var(--at, 34px)); transition: transform 320ms var(--spring);
+  content: ""; position: absolute; top: 0; right: 8px; left: 8px; height: var(--row);
+  border: 1px solid color-mix(in srgb, var(--nav-active) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--nav-active) 9%, var(--raised));
+  box-shadow: 0 0 12px -4px color-mix(in srgb, var(--nav-active) 26%, transparent);
+  transform: translateY(var(--at, 34px));
+  pointer-events: none;
 }
 .palette .title { padding: 6px 12px 4px; color: var(--quiet); font: 12px/18px var(--title); }
-.palette .row { position: relative; display: flex; align-items: center; gap: 13px; height: var(--row); padding: 0 12px; border-radius: var(--radius); color: var(--soft); cursor: pointer; transition: color var(--fast); }
-.palette .row.rise { animation-duration: 300ms; animation-delay: calc(min(var(--i, 0), 12) * 18ms); } /* quicker than on a page: somebody is typing */
-.palette .row .icon { flex: none; color: var(--quiet); transition: color var(--fast), scale 380ms var(--spring); }
+.palette .row { position: relative; display: flex; align-items: center; gap: 13px; height: var(--row); padding: 0 12px; border-radius: 8px; color: var(--soft); cursor: pointer; }
+.palette .row .icon { flex: none; color: var(--quiet); }
 .palette .row .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette .row kbd { opacity: 0; transition: opacity var(--fast); }
+.palette .row kbd { opacity: 0; }
 .palette .row[aria-selected="true"] { color: var(--text); }
-.palette .row[aria-selected="true"] .icon { color: var(--mood); scale: 1.14; }
+.palette .row[aria-selected="true"] .icon { color: var(--nav-active); }
 .palette .row[aria-selected="true"] kbd { opacity: 1; }
 .palette .nothing { padding: 26px 18px; color: var(--quiet); text-align: center; overflow-wrap: anywhere; }
