@@ -14,13 +14,11 @@
 
 /* The list of the sections, and all of them below each other. */
 .settings .body { display: grid; flex: 1; grid-template-columns: 172px minmax(0, 1fr); gap: 36px; min-height: 0; }
-.settings nav { padding: 2px 8px 24px 2px; overflow-y: auto; scrollbar-gutter: stable; }
-.settings nav button { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 5px 10px; background: none; border: 0; border-radius: var(--radius); color: var(--quiet); text-align: left; cursor: pointer; transition: background-color var(--base), color var(--fast); }
-.settings nav button::before { content: ""; position: absolute; top: 7px; bottom: 7px; left: 0; width: 3px; border-radius: 3px; background: var(--mood, var(--accent)); box-shadow: var(--glow); opacity: 0; transform: scaleY(0); transition: transform var(--slow) var(--spring), opacity var(--fast); }
-.settings nav button[aria-current]::before { opacity: 1; transform: none; }
+.settings nav { --nav-active: #cfe8ff; padding: 2px 8px 24px 2px; overflow-y: auto; scrollbar-gutter: stable; }
+.settings nav button { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 4px 9px; background: none; border: 1px solid transparent; border-radius: 8px; color: var(--quiet); text-align: left; cursor: pointer; transition: background-color var(--base), border-color var(--base), color var(--fast), box-shadow var(--base); }
 .settings nav .apart { margin-top: 12px; }
 .settings nav button:hover { background: var(--hover); color: var(--text); }
-.settings nav button[aria-current] { background: color-mix(in srgb, var(--mood, var(--accent)) 14%, var(--raised)); color: var(--text); }
+.settings nav button[aria-current] { background: color-mix(in srgb, var(--nav-active) 9%, var(--raised)); border-color: color-mix(in srgb, var(--nav-active) 55%, transparent); box-shadow: 0 0 12px -4px color-mix(in srgb, var(--nav-active) 26%, transparent); color: var(--text); }
 .settings nav button:focus-visible { outline-offset: -2px; }
 .settings .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 
