@@ -26,7 +26,7 @@ const AT_END_PX = 48;
 
 const textOf = (error: unknown) => (error instanceof Error && error.message ? error.message : UNREACHABLE);
 
-export default function ChatPage({ active }: { active: boolean }) {
+export default function ChatPage({ active, jump = null }: { active: boolean; jump?: { target: string; seq: number } | null }) {
   const { info, api, connected, sendChat, subscribe } = useService();
   const [kept] = useState(readKept);
   const [state, dispatch] = useReducer(reduce, kept, initialState);
@@ -118,6 +118,10 @@ export default function ChatPage({ active }: { active: boolean }) {
     dispatch({ type: "open", chatId });
     composer.current?.focus();
   }, []);
+  useEffect(() => {
+    if (!jump) return;
+    open(jump.target === "new" ? null : jump.target);
+  }, [jump?.seq, open]);
 
   useEffect(() => {
     if (!active) return;
@@ -224,7 +228,7 @@ export default function ChatPage({ active }: { active: boolean }) {
         />
       )}
       <section className="conversation" aria-label={title || "Chat"}>
-        <header><h2 className="measure" title={title}>{title}</h2></header>
+        <header><h2 key={state.view} className="measure tab-enter" title={title}>{title}</h2></header>
         {loadProblem && (
           <p className="notice bad" role="alert">
             <span>The messages could not be loaded. {loadProblem}</span>

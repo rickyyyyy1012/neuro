@@ -340,7 +340,7 @@ function Log() {
         </span>
       </div>
       {lines && lines.length > 0 ? (
-        <pre ref={block} tabIndex={0} role="region" aria-label={LOGS[name]}>{lines.join("\n")}</pre>
+        <pre key={name} className="tab-enter" ref={block} tabIndex={0} role="region" aria-label={LOGS[name]}>{lines.join("\n")}</pre>
       ) : (
         <div className="none">{lines ? <p className="empty">Nothing in this log.</p> : <Loading />}</div>
       )}

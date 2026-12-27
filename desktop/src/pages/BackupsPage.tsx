@@ -137,7 +137,7 @@ function Backup({ backup, tab, onTab: setTab }: { backup: BackupInfo; tab: Tab; 
   const found = contents.data;
 
   return (
-    <section className="backup" aria-label={`Backup from ${nameOf(backup)}`}>
+    <section className="backup tab-enter" aria-label={`Backup from ${nameOf(backup)}`}>
       <div className="bar">
         <div className="choice" role="group" aria-label="What to show">
           {(Object.keys(TABS) as Tab[]).map((one) => (
@@ -151,12 +151,14 @@ function Backup({ backup, tab, onTab: setTab }: { backup: BackupInfo; tab: Tab; 
       {!!backup.missing?.length && (
         <p className="notice bad"><span>This backup is incomplete: {backup.missing.join(" and ")} could not be read when it was made.</span></p>
       )}
-      {tab === "changes" && (changes.data
-        ? <Changes name={name} changes={changes.data} onOpen={openFile} onRefresh={changes.retry} /> : <Waiting of={changes} />)}
-      {tab === "chats" && (found ? <Chats name={name} chats={found.chats} /> : <Waiting of={contents} />)}
-      {tab === "memories" && (found ? <Memories facts={found.facts} speakers={found.speakers} /> : <Waiting of={contents} />)}
-      {tab === "files" && (found
-        ? <Files name={name} files={found.files} changes={changes.data} path={path} onOpen={setPath} /> : <Waiting of={contents} />)}
+      <div key={tab} className="tab-view tab-enter">
+        {tab === "changes" && (changes.data
+          ? <Changes name={name} changes={changes.data} onOpen={openFile} onRefresh={changes.retry} /> : <Waiting of={changes} />)}
+        {tab === "chats" && (found ? <Chats name={name} chats={found.chats} /> : <Waiting of={contents} />)}
+        {tab === "memories" && (found ? <Memories facts={found.facts} speakers={found.speakers} /> : <Waiting of={contents} />)}
+        {tab === "files" && (found
+          ? <Files name={name} files={found.files} changes={changes.data} path={path} onOpen={setPath} /> : <Waiting of={contents} />)}
+      </div>
     </section>
   );
 }
@@ -248,7 +250,7 @@ function Chats({ name, chats }: { name: string; chats: BackupContents["chats"] }
         ))}
       </nav>
       {!chat.data ? <Waiting of={chat} /> : (
-        <ol className="messages scroll" key={chosen} aria-label="Messages" tabIndex={0}>
+        <ol className="messages scroll tab-enter" key={chosen} aria-label="Messages" tabIndex={0}>
           {chat.data.messages.map((message, index) => (
             <li key={index} data-role={message.role}>
               <p className="who"><b>{message.role === "user" ? "You" : message.as ?? "Neuro"}</b> <span className="quiet">{when(message.ts)}</span></p>
@@ -342,7 +344,7 @@ function Viewer({ name, path, file, action }: {
   const both = file !== undefined && (action === "overwrite" || action === "same");
   const data = opened.data;
   return (
-    <section className="viewer" aria-label={path}>
+    <section className="viewer tab-enter" aria-label={path}>
       <div className="about">
         <h2>{path}</h2>
         {both ? (
@@ -358,9 +360,9 @@ function Viewer({ name, path, file, action }: {
       </div>
       {!data ? <Waiting of={opened} />
         : data.kind === "text" ? (
-          <pre className="scroll" tabIndex={0}>{data.text || "(empty)"}{data.truncated && "\n\n… The file goes on. Only its beginning is shown."}</pre>
+          <pre key={side} className="scroll tab-enter" tabIndex={0}>{data.text || "(empty)"}{data.truncated && "\n\n… The file goes on. Only its beginning is shown."}</pre>
         ) : data.kind === "database" ? (
-          <div className="scroll">
+          <div key={side} className="scroll tab-enter">
             <p>A database. Her memories in it are on the Memories tab, if this is vectors.db.</p>
             <table><thead><tr><th>Table</th><th>Rows</th></tr></thead>
               <tbody>{data.tables.map((table) => <tr key={table.name}><td>{table.name}</td><td>{number(table.rows)}</td></tr>)}</tbody></table>

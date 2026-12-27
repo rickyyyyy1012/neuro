@@ -44,6 +44,7 @@
 .palette .row { position: relative; display: flex; align-items: center; gap: 13px; height: var(--row); padding: 0 12px; border-radius: 8px; color: var(--soft); cursor: pointer; }
 .palette .row .icon { flex: none; color: var(--quiet); }
 .palette .row .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette .row .hint { flex: none; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); font-size: 12px; }
 .palette .row kbd { opacity: 0; }
 .palette .row[aria-selected="true"] { color: var(--text); }
 .palette .row[aria-selected="true"] .icon { color: var(--nav-active); }

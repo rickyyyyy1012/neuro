@@ -38,7 +38,7 @@
 .chat .conversation > header { padding: 24px 0 12px; }
 .chat .conversation h2 { height: 36px; font-size: 18px; line-height: 36px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat .conversation > .notice { flex: none; margin: 0 34px 8px; }
-.chat .transcript { position: relative; flex: 1; min-height: 0; }
+.chat .transcript { position: relative; flex: 1; min-height: 0; animation: tab-in 220ms var(--out) both; }
 .chat .scroll { height: 100%; padding: 8px 0 12px; overflow-y: auto; scrollbar-gutter: stable both-edges; }
 .chat .scroll:focus-visible { outline-offset: -2px; }
 .chat .earlier { display: block; margin: 0 auto 16px; font-size: 13px; }
