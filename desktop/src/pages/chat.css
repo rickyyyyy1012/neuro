@@ -10,16 +10,13 @@
 .chat .chats .input { width: auto; }
 .chat .chats .empty { min-height: 0; padding: 24px 0; }
 .chat .chats .loading { width: auto; padding: 10px; }
-.chat .chats ul { flex: 1; min-height: 0; padding-bottom: 16px; overflow-y: auto; scrollbar-gutter: stable; }
+.chat .chats ul { --nav-active: #cfe8ff; flex: 1; min-height: 0; padding: 0 2px 16px; overflow-y: auto; scrollbar-gutter: stable; }
 .chat .chats > header .btn { transition: background-color var(--fast), border-color var(--base), box-shadow var(--base), scale var(--fast) var(--out); }
 .chat .chats > header .btn:hover { border-color: color-mix(in srgb, var(--light) 60%, transparent); box-shadow: var(--glow); }
-.chat .chats .open { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: var(--radius); color: var(--soft); text-align: left; cursor: pointer; transition: background-color var(--base), color var(--base); }
+.chat .chats .open { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 9px; background: none; border: 1px solid transparent; border-radius: 8px; color: var(--soft); text-align: left; cursor: pointer; transition: background-color var(--base), border-color var(--base), color var(--base), box-shadow var(--base); }
 .chat .chats .open:focus-visible { outline-offset: -2px; }
 .chat .chats .open:hover { background: var(--hover); color: var(--text); }
-.chat .chats .open[aria-current], .chat .chats li:hover .open[aria-current] { background: color-mix(in srgb, var(--light) 13%, var(--pressed)); color: var(--text); }
-/* The mark of the open chat grows out of its middle, and goes the same way. */
-.chat .chats .open::before { content: ""; position: absolute; top: 8px; bottom: 8px; left: 0; width: 3px; border-radius: 3px; background: var(--light); box-shadow: 0 0 10px color-mix(in srgb, var(--light) 70%, transparent); opacity: 0; scale: 1 0; transition: opacity var(--base), scale 380ms var(--spring); }
-.chat .chats .open[aria-current]::before { opacity: 1; scale: 1; }
+.chat .chats .open[aria-current], .chat .chats li:hover .open[aria-current] { background: color-mix(in srgb, var(--nav-active) 9%, var(--raised)); border-color: color-mix(in srgb, var(--nav-active) 55%, transparent); box-shadow: 0 0 12px -4px color-mix(in srgb, var(--nav-active) 26%, transparent); color: var(--text); }
 .chat .chats li { position: relative; }
 .chat .chats .group { padding: 14px 10px 4px; color: var(--quiet); font: 12px/1.5 var(--title); cursor: default; user-select: none; }
 .chat .chats .group:first-child { padding-top: 0; }
@@ -28,8 +25,7 @@
 .chat .chats li:hover .delete, .chat .chats .delete:focus-visible { opacity: 1; }
 .chat .chats .delete:hover { background: var(--pressed); color: var(--bad); }
 .chat .chats li:has(.delete):hover .when, .chat .chats li:has(.delete:focus-visible) .when { visibility: hidden; } /* the button is there */
-.chat .chats .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: translate 260ms var(--out); }
-.chat .chats li:hover .title, .chat .chats .open[aria-current] .title { translate: 3px 0; }
+.chat .chats .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat .chats .when { flex: none; color: var(--quiet); font-size: 12px; }
 .chat .chats .unread { position: relative; flex: none; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--light); box-shadow: 0 0 8px var(--light); }
 .chat .chats .unread::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--light); animation: chat-ripple 2s var(--out) infinite; }
