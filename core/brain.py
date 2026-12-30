@@ -892,7 +892,11 @@ class CompanionBrain:
         self.can_start_over = True
         chat_id = chat_id if chat_id and self.history.exists(chat_id) else self.companion_chat_id()
         now = self._clock()
-        mood = MoodState.load(self.mood_path)
+        try:
+            mood, mood_known = MoodState.read(self.mood_path), True
+        except OSError as exc:  # then this turn has a neutral one, which must not be saved over the real one
+            print(f"brain warning: could not read the mood ({type(exc).__name__})", file=sys.stderr)
+            mood, mood_known = MoodState(), False
         mood.decay(now)
 
         history_messages = self._load_messages(chat_id)
@@ -1030,7 +1034,8 @@ class CompanionBrain:
                 )
             mood.apply_delta(result.mood_delta)
             try:
-                mood.save(self.mood_path)
+                if mood_known:
+                    mood.save(self.mood_path)
             except OSError as exc:  # somebody reads the file at this moment
                 print(f"brain warning: could not save the mood ({type(exc).__name__})", file=sys.stderr)
         result.mood = mood.to_dict()

@@ -8,9 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 from typing import Any, Mapping
+
+from core.files import read_if_there, replace_text
 
 DEFAULT_MOOD_PATH = Path("memory/mood.json")
 NEUTRAL = 0.5
@@ -45,9 +46,18 @@ class MoodState:
 
     @classmethod
     def load(cls, path: Path | str = DEFAULT_MOOD_PATH) -> "MoodState":
-        """Load from JSON; a missing or corrupt file gives a neutral mood."""
+        """``read``, to show the mood: a file that cannot be read now gives a neutral one too. Never save what comes of it."""
         try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            return cls.read(path)
+        except OSError:
+            return cls()
+
+    @classmethod
+    def read(cls, path: Path | str = DEFAULT_MOOD_PATH) -> "MoodState":
+        """Load from JSON; a missing or corrupt file gives a neutral mood. Raises OSError for one that cannot be read now."""
+        text = read_if_there(Path(path), errors="replace")
+        try:
+            raw = json.loads(text or "")
             updated = datetime.fromisoformat(str(raw["updated_at"]))
             if updated.tzinfo is None:
                 updated = updated.replace(tzinfo=timezone.utc)
@@ -56,15 +66,11 @@ class MoodState:
                 mischief=_clamp(float(raw["mischief"])),
                 updated_at=updated,
             )
-        except (OSError, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
             return cls()
 
     def save(self, path: Path | str = DEFAULT_MOOD_PATH) -> None:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self.to_dict()), encoding="utf-8")
-        os.replace(tmp, target)
+        replace_text(Path(path), json.dumps(self.to_dict()))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,9 +134,12 @@ def read_mood_history(memory_dir: Path | str, limit: int = 500) -> list[dict[str
 
 
 def record_mood(memory_dir: Path | str, now: datetime) -> bool:
-    """Append the mood of ``now`` if it changed since the last line, or that line is an hour old."""
+    """Append the mood of ``now`` if it changed since the last line, or that line is an hour old. Not if it cannot be read now."""
     folder = Path(memory_dir)
-    mood = MoodState.load(folder / DEFAULT_MOOD_PATH.name)
+    try:
+        mood = MoodState.read(folder / DEFAULT_MOOD_PATH.name)
+    except OSError:
+        return False
     mood.decay(now)
     last = read_mood_history(folder, limit=1)
     if last:
