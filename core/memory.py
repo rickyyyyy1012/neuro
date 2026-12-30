@@ -35,6 +35,7 @@ import threading
 from typing import Any
 
 from core.config import AppConfig
+from core.files import read_if_there
 from core.history import parse_ts
 from core.learned import Learned
 
@@ -316,7 +317,7 @@ class MemoryStore:
         self._embedder_lock = threading.Lock()  # the terminal loads the model in a thread
         self._embedding_dim = embedding_dim
         self._conn: sqlite3.Connection | None = None
-        self._last_summarized_turn_count: int = 0
+        self._last_summarized_turn_count: int | None = None  # from the first message on, see ``maybe_summarize``
         self._vectors: dict[str, bytes] = {}  # see _vector
         # See forgotten_episode_points: a forgotten fact, as (id, when it was forgotten) -> the points it hides, of those up to an id
         self._hidden: dict[tuple[int, str | None], set[str]] = {}
@@ -429,6 +430,8 @@ class MemoryStore:
         if not self.enabled:
             return -1
 
+        if self._last_summarized_turn_count is None:
+            self._last_summarized_turn_count = self.turn_count()
         entry_id = self._store_entry(role=role, content=content, kind="turn", speaker_id=speaker_id)
         if not recent or speaker_id != OWNER:
             return entry_id
@@ -808,17 +811,19 @@ class MemoryStore:
         )
 
     async def maybe_summarize(self, llm_callable: SummarizeCallable) -> bool:
-        """Update memory/summary.md every ``summarize_every_n_turns`` turns."""
-        if not self.enabled or self.summarize_every_n_turns <= 0:
+        """Update memory/summary.md every ``summarize_every_n_turns`` turns, or sooner if the recent buffer holds fewer.
+
+        The count goes up by two with each answer, so it can step over a multiple. If the model fails, the next answer tries again.
+        """
+        if not self.enabled or self.summarize_every_n_turns <= 0 or self._last_summarized_turn_count is None:
             return False
 
-        count = self.turn_count()
-        if count == 0 or count == self._last_summarized_turn_count:
-            return False
-        if count % self.summarize_every_n_turns != 0:
+        every = max(1, min(self.summarize_every_n_turns, self.recent_buffer_size - 1))  # - 1: the turn that was stepped over
+        count, last = self.turn_count(), self._last_summarized_turn_count
+        if count // every <= last // every:
             return False
 
-        existing_summary = self.read_summary()
+        existing_summary = (read_if_there(self.summary_path, errors="replace") or "").strip()  # one in use would be lost
         recent = self.read_recent()
         transcript = "\n".join(
             f"{item.get('role', 'user')}: {item.get('content', '')}" for item in recent
@@ -829,10 +834,13 @@ class MemoryStore:
             f"Recent turns:\n{transcript}\n\n"
             "Return only the updated summary in concise Markdown."
         )
-        new_summary = (await llm_callable(prompt)).strip()
-        if not new_summary:
-            return False
-
-        self.summary_path.write_text(new_summary + "\n", encoding="utf-8")
-        self._last_summarized_turn_count = count
-        return True
+        self._last_summarized_turn_count = count  # now: the next answer may come before this one is done
+        done = False
+        try:
+            if new_summary := (await llm_callable(prompt)).strip():
+                self.summary_path.write_text(new_summary + "\n", encoding="utf-8")
+                done = True
+        finally:
+            if not done:
+                self._last_summarized_turn_count = last
+        return done
