@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 import json
 import os
 from pathlib import Path
@@ -414,6 +414,16 @@ def parse_ts(raw: object) -> datetime | None:
     except ValueError:
         return None
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def zone_of(now: datetime) -> tzinfo | None:
+    """The time zone in which to show other moments to somebody for whom it is ``now``; for ``astimezone``.
+
+    ``datetime.now().astimezone()`` knows only the PC's offset of today. A moment from before the clocks changed had another
+    one, so for that it is None: the PC's own zone.
+    """
+    fixed = isinstance(now.tzinfo, timezone)
+    return None if fixed and now.utcoffset() == now.astimezone().utcoffset() else now.tzinfo
 
 
 def _mtime(path: Path) -> datetime:

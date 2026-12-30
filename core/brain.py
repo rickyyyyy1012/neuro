@@ -32,7 +32,7 @@ from core.emoji import is_emoji, strip_emoji
 from core.features.cast import parse_cast, split_speaker
 from core.features.episodes import episodes_block
 from core.features.persona_notes import notes_block, retry_in_use
-from core.history import ChatHistory, parse_ts
+from core.history import ChatHistory, parse_ts, zone_of
 from core.learned import Learned, read_correction, valid_speaker
 from core.memory import CONTEXT_MAX_CHARS, OWNER, third_person, with_day, without_day
 from core.mood import DEFAULT_MOOD_PATH, MoodState
@@ -394,7 +394,7 @@ def build_contents(
         if now is None or then is None:
             return
         if (then - before if before else now - then).total_seconds() >= PAUSE_S:
-            contents.append({"role": "user", "parts": [{"text": pause_note(before, then.astimezone(now.tzinfo))}]})
+            contents.append({"role": "user", "parts": [{"text": pause_note(before, then.astimezone(zone_of(now)))}]})
         before = then
 
     for msg in list(history_messages)[-HISTORY_TURNS:]:
@@ -785,7 +785,7 @@ class CompanionBrain:
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
         texts = [str(item.get("content", ""))[:MEMORY_MAX_CHARS] for item in found]
         return [
-            with_day(text, item.get("ts"), now.tzinfo) if item.get("kind") == "fact" else text for text, item in zip(texts, found)
+            with_day(text, item.get("ts"), zone_of(now)) if item.get("kind") == "fact" else text for text, item in zip(texts, found)
         ]
 
     async def _store_fact(self, fact: str | None, speaker_id: str) -> None:
