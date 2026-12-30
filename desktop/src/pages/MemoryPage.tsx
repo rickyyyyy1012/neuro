@@ -7,6 +7,7 @@ import {
 } from "../lib/format";
 import { Loading } from "../lib/loading";
 import { fadeIn, fadeOut, useEntering } from "../lib/motion";
+import { type Jump, memoryOf } from "../lib/palette";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import { commonTopics, countTopics, hueOf, withTopic } from "../lib/topics";
@@ -31,7 +32,7 @@ const lastLists = new Map<boolean, FactList>(); // by whether it is that of the 
 
 const memories = (value: number) => count(value, "memory", "memories");
 
-export default function MemoryPage({ jump = null }: { jump?: { target: string; seq: number } | null }) {
+export default function MemoryPage({ jump = null }: { jump?: Jump | null }) {
   const { info, api, connected } = useService();
   const toast = useToast();
   const [talks, setTalks] = useState(false); // her notes on conversations, instead of the memories
@@ -46,12 +47,14 @@ export default function MemoryPage({ jump = null }: { jump?: { target: string; s
   const [topic, setTopic] = useState(""); // the key of the one to show, or "" for all
   const [still, setStill] = useState(false); // a topic was chosen: the rows that come with it do not rise
   const [sort, setSort] = useState<FactSort>(lastSort);
+  const [sought, setSought] = useState<{ id: string } | null>(null); // the memory to go to; a new object each time
   const [notes, setNotes] = useState<Talk[]>([]); // on conversations, to say that a search finds something there too
   const searched = useDeferredValue(query);
   const picked = useDeferredValue(topic); // the chip answers at once, a long list a little later
   const rows = useRef<HTMLUListElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const requests = useRef(0); // the answers to all but the last one are outdated
+  const reached = useRef(sought); // it is not gone to again when the list changes
   const acting = useRef(new Set<string>()); // one action per fact at a time; `busy` shows it
 
   const load = useCallback(async (from: Api) => {
@@ -62,11 +65,16 @@ export default function MemoryPage({ jump = null }: { jump?: { target: string; s
       lastLists.set(forgotten, next);
       setList((old) => ({ ...next, facts: keepSame(old?.facts ?? [], next.facts) }));
       setFailed("");
+      const { sought } = latest.current;
+      if (!forgotten && sought && sought !== reached.current && !next.facts.some((fact) => fact.node_id === sought.id)) {
+        setSought(null);
+        toast("This memory is not there any more.", { bad: true });
+      }
     } catch (error) {
       if (request !== requests.current) return;
       setFailed(readProblem(error, { database_unreadable: "The memory's database is locked or damaged." }));
     }
-  }, [forgotten]);
+  }, [forgotten, toast]);
 
   useEffect(() => {
     if (!api) return;
@@ -93,8 +101,15 @@ export default function MemoryPage({ jump = null }: { jump?: { target: string; s
   };
   useEffect(() => {
     if (!jump) return;
+    const id = memoryOf(jump.target);
+    setSought(id === null ? null : { id });
     if (jump.target === "talks") setTalks(true);
     else if (jump.target === "forgotten") show(true);
+    else if (id !== null) {
+      show(false);
+      showAll();
+      if (api && list && !forgotten && !list.facts.some((fact) => fact.node_id === id)) void load(api); // learned since
+    }
   }, [jump?.seq]);
 
   const act = async (action: FactAction, fact: Fact) => {
@@ -139,8 +154,8 @@ export default function MemoryPage({ jump = null }: { jump?: { target: string; s
   const drop = useCallback((id: string) => setUndoable((old) => new Map([...old].filter(([other]) => other !== id))), []);
 
   // For what goes on after an answer. The rows get functions that stay the same, so that only those that changed are drawn again.
-  const latest = useRef({ api, forgotten, load, act });
-  latest.current = { api, forgotten, load, act };
+  const latest = useRef({ api, forgotten, load, act, sought });
+  latest.current = { api, forgotten, load, act, sought };
   const actOn = useCallback((action: FactAction, fact: Fact) => void latest.current.act(action, fact), []);
 
   const remembered = useMemo(() => (list?.facts ?? []).filter((fact) => !undoable.has(fact.node_id)), [list, undoable]);
@@ -154,6 +169,13 @@ export default function MemoryPage({ jump = null }: { jump?: { target: string; s
     const wanted = [...remembered, ...undoable.values()].filter((fact) => chosen === "all" || fact.speaker_id === chosen);
     return sortFacts(searchFacts(withTopic(wanted, about), searched), sort, held);
   }, [remembered, undoable, chosen, about, searched, sort, held]);
+  useEffect(() => { // the list may come later, or be drawn anew first, without what it was filtered by
+    const row = sought && sought !== reached.current && rowOf(rows.current, sought.id);
+    if (!row) return;
+    reached.current = sought;
+    row.scrollIntoView({ block: "center" });
+    row.focus({ preventScroll: true });
+  }, [sought, shown]);
 
   const searching = !!searched.trim();
   useEffect(() => {
@@ -185,10 +207,13 @@ export default function MemoryPage({ jump = null }: { jump?: { target: string; s
       </div>
     </header>
   );
-  const clear = () => {
+  const showAll = () => {
     setQuery("");
     setSpeaker("all");
     setTopic("");
+  };
+  const clear = () => {
+    showAll();
     search.current?.focus();
   };
   const choose = (key: string) => {
@@ -258,7 +283,7 @@ export default function MemoryPage({ jump = null }: { jump?: { target: string; s
         {shown.length > 0 ? (
           <ul ref={rows} className={still ? "" : entering} aria-label={forgotten ? "Forgotten memories" : "Memories"}>
             {shown.map((fact) => (
-              <Row key={fact.node_id} fact={fact} now={Math.floor(now / 60_000) * 60_000}
+              <Row key={fact.node_id} fact={fact} sought={fact.node_id === sought?.id} now={Math.floor(now / 60_000) * 60_000}
                 guest={fact.speaker_id === OWNER ? null : speakers.find(({ id }) => id === fact.speaker_id)?.name ?? "Guest"}
                 state={undoable.has(fact.node_id) ? "undo" : forgotten ? "forgotten" : "active"}
                 actions={list?.actions_enabled ?? false} idle={!!api && !busy.has(fact.node_id)} onAct={actOn} onExpire={drop} />
@@ -292,6 +317,8 @@ function Nothing({ info, api, list, failed, forgotten, query, chosen, onRetry, o
 
 interface RowProps {
   fact: Fact;
+  /** It was chosen in the search of the app, and takes the focus. */
+  sought: boolean;
   now: number;
   /** Whose fact it is, or null for the owner. */
   guest: string | null;
@@ -302,7 +329,7 @@ interface RowProps {
   onExpire: (id: string) => void;
 }
 
-const Row = memo(function Row({ fact, now, guest, state, actions, idle, onAct, onExpire }: RowProps) {
+const Row = memo(function Row({ fact, sought, now, guest, state, actions, idle, onAct, onExpire }: RowProps) {
   const row = useRef<HTMLLIElement>(null);
   const id = fact.node_id;
   useEffect(() => {
@@ -334,7 +361,7 @@ const Row = memo(function Row({ fact, now, guest, state, actions, idle, onAct, o
   );
 
   return (
-    <li ref={row} data-id={id} data-state={state} data-pinned={fact.pinned || undefined}>
+    <li ref={row} data-id={id} tabIndex={sought ? -1 : undefined} data-state={state} data-pinned={fact.pinned || undefined}>
       <p className="content">{fact.content}</p>
       {state === "undo" ? (
         <p className="facts">Forgotten.</p>
@@ -391,7 +418,7 @@ function bySpeaker(facts: Fact[], gone: Fact[], known: FactList["speakers"]) {
 }
 
 const rowOf = (rows: HTMLElement | null, id: string | null | undefined) =>
-  id ? rows?.querySelector(`[data-id="${CSS.escape(id)}"]`) : null;
+  id ? rows?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`) : null;
 
 /** The new list, with the old objects where nothing changed. */
 function keepSame(old: Fact[], next: Fact[]): Fact[] {

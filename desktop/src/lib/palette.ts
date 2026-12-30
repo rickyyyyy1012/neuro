@@ -19,9 +19,25 @@ export interface Row {
   text: string;
   /** Optional short metadata shown on the right. */
   hint?: string;
-  /** Optional sub-target inside the page (chat id, setting id, or sub-view). */
+  /** Optional sub-target inside the page (chat id, setting id, memory, or sub-view). */
   target?: string;
 }
+
+/** What a page is to show, for as long as it stays open. */
+export interface Jump {
+  target: string;
+  /** Another one for each choice, so that the same target can be chosen twice. */
+  seq: number;
+}
+
+/** The page to open, and where on it: nowhere for a row that names only a page. */
+export const placeOf = ({ page, target }: Pick<Row, "page" | "target">, seq: number): { page: string; jump: Jump | null } =>
+  ({ page, jump: target ? { target, seq } : null });
+
+const MEMORY = "memory-";
+
+/** The memory that a target names, or null if it is one of the page's lists. */
+export const memoryOf = (target: string): string | null => (target.startsWith(MEMORY) ? target.slice(MEMORY.length) : null);
 
 const LETTER = /[\p{L}\p{N}]/u;
 
@@ -123,11 +139,12 @@ export function findMemories(facts: Fact[], query: string): Row[] {
     .sort((a, b) => a.rank - b.rank) // equal ones stay in the order of their importance
     .slice(0, MAX_MEMORIES)
     .map(({ fact }) => ({
-      id: `memory-${fact.node_id}`,
+      id: MEMORY + fact.node_id,
       kind: "memory",
       page: "memory",
       text: fact.content.replace(/\s+/g, " ").trim(),
       hint: fact.category ?? fact.topics[0] ?? undefined,
+      target: MEMORY + fact.node_id,
     }));
 }
 

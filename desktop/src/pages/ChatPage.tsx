@@ -13,6 +13,7 @@ import { type Drafts, keep, readKept } from "../lib/kept";
 import { CopyButton, Markdown } from "../lib/markdown";
 import { Loading } from "../lib/loading";
 import { arrive, useReorder } from "../lib/motion";
+import type { Jump } from "../lib/palette";
 import { useService } from "../lib/service";
 import { useToast } from "../lib/toast";
 import type { ChatInfo } from "../lib/types";
@@ -26,7 +27,7 @@ const AT_END_PX = 48;
 
 const textOf = (error: unknown) => (error instanceof Error && error.message ? error.message : UNREACHABLE);
 
-export default function ChatPage({ active, jump = null }: { active: boolean; jump?: { target: string; seq: number } | null }) {
+export default function ChatPage({ active, jump = null }: { active: boolean; jump?: Jump | null }) {
   const { info, api, connected, sendChat, subscribe } = useService();
   const [kept] = useState(readKept);
   const [state, dispatch] = useReducer(reduce, kept, initialState);

@@ -7,6 +7,7 @@ import {
 import type { Api } from "../lib/api";
 import { Loading } from "../lib/loading";
 import { useEntering } from "../lib/motion";
+import type { Jump } from "../lib/palette";
 import { restart } from "../lib/restart";
 import { useService } from "../lib/service";
 import {
@@ -26,7 +27,7 @@ const textOf = (problem: unknown) => (problem instanceof Error ? problem.message
 let latest = 0; // counts the requests for the settings: only the answer of the last one is used
 let served: Api | null = null; // the service that this page last talked to
 
-export default function SettingsPage({ jump = null }: { jump?: { target: string; seq: number } | null }) {
+export default function SettingsPage({ jump = null }: { jump?: Jump | null }) {
   const { info, api } = useService();
   const toast = useToast();
   const { settings, draft, restarts } = useSyncExternalStore(store.subscribe, store.get);
@@ -347,7 +348,7 @@ interface FieldRowProps {
   onUndo: (id: string) => void;
 }
 
-const FieldRow = memo(function FieldRow({ id, field, edit, change, refused, locked, onEdit, onUndo }: FieldRowProps) {
+export const FieldRow = memo(function FieldRow({ id, field, edit, change, refused, locked, onEdit, onUndo }: FieldRowProps) {
   const fixed = locked || !editable(field);
   const error = change?.parsed.error ?? refused;
   const tag = !fixed ? restartLabel(field) : locked ? "" : "read-only";
@@ -369,7 +370,7 @@ const FieldRow = memo(function FieldRow({ id, field, edit, change, refused, lock
         </p>
       </div>
       <div className="control">
-        {fixed ? <FixedValue field={field} label={label} /> : (
+        {fixed ? <FixedValue id={controlId(id)} field={field} label={label} /> : (
           <Control
             field={field} raw={edit ? edit.raw : toRaw(field.value)} onRaw={(raw) => onEdit(id, raw, field.value)}
             attributes={{
@@ -441,18 +442,20 @@ function Control({ field, raw, onRaw, attributes }: ControlProps) {
   }
 }
 
-function FixedValue({ field: { value }, label }: { field: SettingField; label: string }) {
+/** Nothing to change, but the search goes to it like to any other. */
+function FixedValue({ id, field: { value }, label }: { id: string; field: SettingField; label: string }) {
+  const place = { id, tabIndex: -1 };
   if (typeof value === "object") {
     const rows = Array.isArray(value) ? value.map((entry) => [entry]) : Object.entries(value);
-    if (rows.length === 0) return <p className="fixed quiet">None</p>;
+    if (rows.length === 0) return <p {...place} className="fixed quiet">None</p>;
     return (
-      <table aria-labelledby={label}>
+      <table {...place} aria-labelledby={label}>
         <tbody>{rows.map((cells, row) => <tr key={row}>{cells.map((cell, at) => <td key={at}>{cell}</td>)}</tr>)}</tbody>
       </table>
     );
   }
   const text = typeof value === "boolean" ? (value ? "On" : "Off") : String(value);
-  return text ? <p className="fixed">{text}</p> : <p className="fixed quiet">Empty</p>;
+  return <p {...place} className={text ? "fixed" : "fixed quiet"}>{text || "Empty"}</p>;
 }
 
 // -------------------------------------------------------------------- restarts
