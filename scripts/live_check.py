@@ -2,6 +2,8 @@
 
 Not a pytest test. Run manually only when you are ready to spend 1 API request:
     python scripts/live_check.py
+
+It runs once a day. Its request is logged with a source of its own, so that what Neuro asked that day does not count as this check.
 """
 
 from __future__ import annotations
@@ -10,14 +12,22 @@ import asyncio
 from pathlib import Path
 import sys
 import time
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.config import load_config
-from core.telemetry import DEFAULT_REQUESTS_LOG, requests_today
+from core.telemetry import DEFAULT_REQUESTS_LOG, count_by_source, requests_today
 from providers.gemini import GeminiProvider
+
+SOURCE = "live_check"
+
+
+class CheckedProvider(GeminiProvider):
+    def _log(self, *args: Any, **details: Any) -> None:
+        super()._log(*args, **{**details, "source": SOURCE})
 
 
 async def run_live_check() -> int:
@@ -31,11 +41,11 @@ async def run_live_check() -> int:
 
     log_path = REPO_ROOT / (config.paths.requests_log or DEFAULT_REQUESTS_LOG)
     before_count = requests_today(path=log_path)
-    if before_count >= 1:
+    if count_by_source(path=log_path).get(SOURCE):
         print("live_check already ran today; refusing to spend another request")
         return 0
 
-    provider = GeminiProvider(config=config, log_path=log_path)
+    provider = CheckedProvider(config=config, log_path=log_path)
     prompt = "Reply with the single word: ready"
     print(f"Requests today (before): {before_count}")
     print(f"Model: {config.model.default}  |  thinking_level: {config.model.thinking_level}")
