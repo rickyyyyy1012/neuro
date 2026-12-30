@@ -745,6 +745,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 await self.voice.join(channel)
             except VoiceError as exc:
                 return str(exc)
+            channel = self.voice.channel or channel  # another one if someone moved the bot meanwhile
             self.follow.joined_by_hand(channel)
             await self.report_voice()
         return f"joined {channel.name}"

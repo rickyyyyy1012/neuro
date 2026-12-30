@@ -16,6 +16,9 @@ log = logging.getLogger("discord_bot.voice")
 
 
 FRAME_BYTES = 3840  # 20 ms of 48 kHz stereo, 16 bit
+MOVED_S = 35.0  # how long discord.py may take to join the channel that the bot was moved to; it gives up after 30 s
+MOVED_CHECK_S = 0.1
+CLEAN_UP_S = 3.0  # Discord normally confirms at once that the bot has left
 STALL_S = 5.0  # an audio stream that brings nothing for this long is over (Fish pauses for up to 1 s)
 # Without the first line ffmpeg reads 0.4 s of audio before it puts out anything.
 FFMPEG_ARGS = (
@@ -92,7 +95,7 @@ class VoiceController:
             raise VoiceError(f"I need the {' and '.join(missing)} permission in {channel.name}.")
         options = self.receiver.connect_options() if self.receiver is not None else {"self_deaf": True}
         try:
-            self.voice_client = await channel.connect(**options)
+            self.voice_client = await self._connect(channel, options)
         except discord.Forbidden:
             raise VoiceError(f"Discord won't let me into {channel.name}. Check Connect and Speak.") from None
         except asyncio.TimeoutError:
@@ -105,6 +108,41 @@ class VoiceController:
                 self.receiver.start(self.voice_client)
             except discord.DiscordException as exc:  # it can still speak
                 log.error("could not start listening (%s: %s)", type(exc).__name__, exc)
+
+    async def _connect(self, channel: Any, options: dict[str, Any]) -> Any:
+        """``channel.connect``, but a failed one leaves no client with the server: discord.py would refuse every other join."""
+        guild = channel.guild
+        try:
+            try:
+                return await channel.connect(**options)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():  # type: ignore[union-attr]
+                    raise  # it is this task that is to end
+            log.info("someone moved the bot while it was joining %s", channel.name)
+            return await self._after_move(guild)
+        except BaseException:
+            client = guild.voice_client
+            if client is not None and client is not self.voice_client:  # ours may be one that discord.py is reconnecting
+                try:
+                    async with asyncio.timeout(CLEAN_UP_S):
+                        await client.disconnect(force=True)
+                except Exception as exc:  # noqa: BLE001 - what went wrong first is what counts
+                    log.warning("could not end a failed join properly (%s)", type(exc).__name__)
+            raise
+
+    @staticmethod
+    async def _after_move(guild: Any) -> Any:
+        """The client once it is in the channel that the bot was moved to.
+
+        discord.py then cancels the attempt that ``connect`` waits for, and makes another one by itself. Leaving does not stop that
+        one: when it times out, it would throw the bot out of the call it has joined since. So it is waited for.
+        """
+        async with asyncio.timeout(MOVED_S):
+            while (client := guild.voice_client) is not None:
+                if client.is_connected():
+                    return client
+                await asyncio.sleep(MOVED_CHECK_S)
+        raise RuntimeError("someone moved me while I was joining")
 
     async def leave(self) -> None:
         if self.receiver is not None:
