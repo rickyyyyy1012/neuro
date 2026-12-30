@@ -777,16 +777,20 @@ class CompanionBrain:
         """
         if self.memory is None or not getattr(self.memory, "enabled", False):
             return []
+        found: list[dict[str, Any]] = []
         # MemoryStore's sqlite connection is bound to its creating thread, so it is
         # called inline (same as the TUI does); a local MiniLM embed is a few ms.
         try:
-            found = list(self.memory.retrieve(query, speaker_id=speaker_id, context=context)) if query.strip() else []
-            known = {item.get("content") for item in found}
-            core = getattr(self.memory, "core_facts", None) if speaker_id == OWNER else None
-            found += [item for item in (core(speaker_id, CORE_FACTS) if core else ()) if item.get("content") not in known]
+            if query.strip():
+                found += self.memory.retrieve(query, speaker_id=speaker_id, context=context)
         except Exception as exc:  # noqa: BLE001 - an answer without the facts is better than none
             print(f"brain warning: could not search the memory ({type(exc).__name__})", file=sys.stderr)
-            return []
+        known = {item.get("content") for item in found}
+        core = getattr(self.memory, "core_facts", None) if speaker_id == OWNER else None
+        try:  # by itself: this needs no embedding model
+            found += [item for item in (core(speaker_id, CORE_FACTS) if core else ()) if item.get("content") not in known]
+        except Exception as exc:  # noqa: BLE001
+            print(f"brain warning: could not read the most important facts ({type(exc).__name__})", file=sys.stderr)
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
         texts = [str(item.get("content", ""))[:MEMORY_MAX_CHARS] for item in found]
         return [

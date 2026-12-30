@@ -176,3 +176,31 @@ async def test_what_a_web_page_says_is_not_noted_when_the_first_note_fails(
     assert [turn["neuro"] for turn in learned.waiting_turns("owner")] == [WEB_ANSWER]
     assert [item["neuro"] for item in learned.waiting_exchanges()] == [WEB_ANSWER]
     assert (learned.lessons(), learned.waiting_reflection()) == ([], [])  # as after any turn with a web page in it
+
+
+# ------------------------------------------------------ the most important facts
+
+PEANUTS = "The user is allergic to peanuts."
+
+
+async def test_the_most_important_facts_do_not_need_the_search(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def broken(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("no embedding model")
+
+    world.memory.add_fact(PEANUTS)
+    world.memory.connection.execute("UPDATE memory_entries SET importance = 5")
+    world.memory.add_fact("The user likes tea.")
+
+    async def facts() -> str:
+        return " ".join(await world.brain._facts("what should i cook?", "owner", NOW))
+
+    assert PEANUTS in await facts() and "tea" in await facts()
+    with monkeypatch.context() as patch:
+        patch.setattr(MemoryStore, "retrieve", broken)
+        assert PEANUTS in await facts() and "tea" not in await facts()
+        assert "could not search the memory (RuntimeError)" in capsys.readouterr().err
+    with monkeypatch.context() as patch:
+        patch.setattr(MemoryStore, "core_facts", broken)
+        assert "tea" in await facts()  # and the other way round
