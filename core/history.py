@@ -38,6 +38,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any
 
 DEFAULT_HISTORY_DIR = Path("history")
@@ -50,6 +51,7 @@ SCENARIO_MAX_CHARS = 2000
 SCENARIO_PREVIEW_CHARS = 120
 _LAST_FILE = "last.json"
 _CHATS_KEPT = 16  # in memory, with all their messages
+_IN_USE_WAITS_S = (0.002, 0.005, 0.01, 0.02, 0.05, 0.1)  # before each new try; short, because they block the event loop
 _ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}(?:-\d+)?$")
 
 Clock = Callable[[], datetime]
@@ -198,17 +200,19 @@ class ChatHistory:
             entry["personality"] = personality
         if image:
             entry["image"] = True
-        line = _to_line(entry)
-        with path.open("r+b") as f:  # FileNotFoundError if there is no such chat
-            size = f.seek(0, os.SEEK_END)
-            if size:
-                f.seek(-1, os.SEEK_END)
-                if f.read(1) != b"\n":  # a crash cut the last line off: this message must not become part of it
-                    line = b"\n" + line
-            f.write(line)
-        self._keep_appended(chat_id, entry, size, size + len(line))
+        size, size_now = _add_line(path, _to_line(entry))
+        self._keep_appended(chat_id, entry, size, size_now)
         if role == "user" and self.get_meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
-            self.set_title(chat_id, default_title(content))
+            try:
+                self.set_title(chat_id, default_title(content))
+            except OSError as exc:
+                # On Windows the file cannot be replaced while anything reads it, even our own backup. The message is
+                # saved, so the append has not failed: the next user message names the chat.
+                print(f"history warning: could not name chat {chat_id} ({type(exc).__name__})", file=sys.stderr)
+                try:
+                    path.with_suffix(".jsonl.tmp").unlink(missing_ok=True)  # what set_title could not put in its place
+                except OSError:
+                    pass  # in use as well: the next title overwrites it
 
     def _keep_appended(self, chat_id: str, entry: dict[str, Any], size_before: int, size_now: int) -> None:
         """Add a new message to what is kept of its chat, so that the next turn need not read everything again."""
@@ -329,6 +333,34 @@ class ChatHistory:
 def _to_line(item: dict[str, Any]) -> bytes:
     # "replace": half of an emoji, which a cut-off model reply can end with, is not worth losing the message.
     return json.dumps(item, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+
+
+def _add_line(path: Path, line: bytes) -> tuple[int, int]:
+    """Write ``line`` at the end of a chat's file, once. Returns the size of the file before and after.
+
+    On Windows a file that another program has open (a backup, a sync, a virus scanner) cannot be opened or written
+    for a moment: PermissionError, and that is tried again. If it is still so after the last wait, it is raised. Every
+    other error is raised at once: no wait makes a chat that does not exist.
+    """
+    waits = iter(_IN_USE_WAITS_S)
+    while True:
+        size: int | None = None  # of the file, as soon as it is open
+        try:
+            with path.open("r+b") as f:  # FileNotFoundError if there is no such chat
+                size = f.seek(0, os.SEEK_END)
+                start = b""
+                if size:
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":  # a crash cut the last line off: this message must not become part of it
+                        start = b"\n"
+                f.write(start + line)
+            return size, size + len(start) + len(line)
+        except PermissionError:
+            wait = next(waits, None)
+            # A refused write can leave a part of the line in the file: written again, the message would be there twice.
+            if wait is None or (size is not None and path.stat().st_size != size):
+                raise
+            time.sleep(wait)
 
 
 def _parse(raw: bytes) -> tuple[list[dict[str, Any]], int]:
