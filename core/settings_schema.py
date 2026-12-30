@@ -405,14 +405,14 @@ _NOT_HIGHER = frozenset({"service.port", "companion.max_output_tokens"})  # more
 # The bot refuses these itself (``DiscordConfig.validate``), and does not start: with the default it could listen to somebody who had
 # meant to switch that off.
 _LEFT_TO_THE_BOT = frozenset({"discord.voice_listen", "discord.whisper_model"})
-_YES = ("true", "yes", "on", "1")
+_IN_WORDS = {"true": True, "yes": True, "on": True, "1": True, "false": False, "no": False, "off": False, "0": False}
 
 
 def _works(setting: Setting, value: Any) -> bool:
     """Whether the loader makes of this value from config.toml what was meant. ``_checked`` is stricter."""
     name, details, hint = setting.name, setting.details, setting.hint
-    if hint is bool:  # any text is true for Python, "false" as well
-        return value.strip().lower() in _YES if isinstance(value, str) else isinstance(value, (bool, int, float))
+    if hint is bool:
+        return isinstance(value, (bool, int, float))
     if hint in (int, float):
         try:
             number = hint(value)  # a number in quotes too
@@ -454,6 +454,7 @@ def _allowed(setting: Setting) -> str:
 
 def usable(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """``config.toml`` without the values that make no sense, so that the defaults are used, and a line for the user about each.
+    A switch in quotes is what it says.
 
     Never with the value: it can be a Discord id, or a key in the wrong place.
     """
@@ -466,7 +467,12 @@ def usable(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
             problems.append(f"{section} must be a section that starts with [{section}]. The defaults are used.")
     for setting in SETTINGS.values():
         table = reduce(lambda table, part: table.get(part, {}), setting.section.split("."), found)
-        if setting.key in table and not _works(setting, table[setting.key]):
+        if setting.key not in table:
+            continue
+        value = table[setting.key]
+        if setting.hint is bool and isinstance(value, str) and value.strip().lower() in _IN_WORDS:
+            table[setting.key] = _IN_WORDS[value.strip().lower()]  # any text is true for Python, "false" as well
+        elif not _works(setting, value):
             del table[setting.key]
             problems.append(f"{setting.name} must be {_allowed(setting)}. The default is used.")
     return found, problems

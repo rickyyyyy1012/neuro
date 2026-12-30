@@ -32,8 +32,8 @@ def _get(config: Any, name: str) -> Any:
 
 
 @pytest.mark.parametrize(("text", "name", "allowed"), [
-    ('[brain_ui]\nactions_enabled = "false"', "brain_ui.actions_enabled", "true or false"),
-    ('[brief]\nenabled = "no"', "brief.enabled", "true or false"),
+    ('[brain_ui]\nactions_enabled = "maybe"', "brain_ui.actions_enabled", "true or false"),
+    ('[brief]\nenabled = ""', "brief.enabled", "true or false"),
     ("[search]\nowner_only = []", "search.owner_only", "true or false"),
     ("[tools]\nmax_rounds = -1", "tools.max_rounds", "from 1 to 10"),
     ("[tools]\nmax_rounds = 'many'", "tools.max_rounds", "a whole number"),
@@ -92,6 +92,9 @@ def test_a_section_that_is_none(tmp_path: Path, text: str) -> None:
     ("[tools]\nmax_rounds = '2'", "tools.max_rounds", 2),
     ("[tools]\nmax_rounds = 2.0", "tools.max_rounds", 2),
     ('[brief]\nenabled = "true"', "brief.enabled", True),
+    ('[brain_ui]\nactions_enabled = "false"', "brain_ui.actions_enabled", False),  # not the opposite, nor the default
+    ('[search]\nowner_only = " No "', "search.owner_only", False),
+    ('[backup]\nenabled = "off"', "backup.enabled", False),
     ("[brief]\nenabled = 1", "brief.enabled", True),
     ("[search]\nowner_only = 0", "search.owner_only", False),
     ('[model]\nthinking_level = " High "', "model.thinking_level", " High "),
@@ -129,19 +132,19 @@ def test_usable_does_not_change_what_it_was_given() -> None:
 def test_the_bot_loads_such_a_file_too(tmp_path: Path) -> None:
     path = _file(tmp_path, f'[discord]\nguild_id = 1\nchat_channel_id = "{SECRET}x"\nenabled = "false"\nmirror_terminal = false\n')
     config = load_discord_config(path)
-    assert (config.guild_id, config.chat_channel_id, config.enabled, config.mirror_terminal) == (1, 0, True, False)
+    assert (config.guild_id, config.chat_channel_id, config.enabled, config.mirror_terminal) == (1, 0, False, False)
 
 
 def test_the_page_and_f1_still_save_into_such_a_file(tmp_path: Path) -> None:
     path = _file(tmp_path, '# mine\ntools = 3\n[memory]\nretrieval_top_k = "x"  # hm\n[discord]\nguild_id = "x"\nenabled = "false"\n')
     raw, config = read_file(path)
     before = values(config, raw)
-    assert (before["memory.retrieval_top_k"], before["discord.guild_id"], before["discord.enabled"]) == (8, "0", True)
-    changes = validate({"quota": {"daily_limit": 600}, "tools": {"max_rounds": 2}, "discord": {"enabled": False}}, before)
+    assert (before["memory.retrieval_top_k"], before["discord.guild_id"], before["discord.enabled"]) == (8, "0", False)
+    changes = validate({"quota": {"daily_limit": 600}, "tools": {"max_rounds": 2}, "discord": {"enabled": True}}, before)
     saved = write_file(path, raw, changes)
     assert (saved.quota.daily_limit, saved.tools.max_rounds) == (600, 2) and load_config(path) == saved
     text = path.read_text(encoding="utf-8")
-    assert 'retrieval_top_k = "x"  # hm' in text and "# mine" in text and "enabled = false" in text
+    assert 'retrieval_top_k = "x"  # hm' in text and "# mine" in text and "enabled = true" in text
 
     edited = load_config(path)
     edited.memory.retrieval_top_k = 5
