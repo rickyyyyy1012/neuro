@@ -65,6 +65,13 @@ def _work_dir(root: Path) -> Path:
     return root / "backups"
 
 
+def _drive(path: Path) -> int:
+    """The number of the disk that ``path`` is on, or will be on."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path.stat().st_dev if path.exists() else -1  # a drive that is not connected
+
+
 def files_in_backup(source: Path) -> dict[str, Path]:
     """What ``restore`` takes from a backup, by its path in there."""
     found = [source / name for name in (*DATABASES, *MEMORY_FILES, REGISTRY_FILE)]
@@ -211,6 +218,12 @@ def restore(source: Path, *, config: AppConfig | None = None, root: Path = REPO_
     finish_interrupted(root)
     if not source.is_dir():
         raise RestoreError(f"{source.name} was only what the interrupted restore had moved, and is back in place")
+    for folder in (memory_dir, history_dir):
+        if _drive(folder) != _drive(_work_dir(root)):
+            way = ("set memory_dir under [paths] in config.toml to a new folder on the drive of Neuro, and move that folder when it is done"
+                   if folder == memory_dir else "make it an ordinary folder of Neuro first")
+            raise RestoreError(f"{folder} is on another drive than {_work_dir(root)}, and files cannot be swapped between two drives. "
+                               f"Nothing was changed. To restore all the same, {way}")
 
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d-%H%M%S")
     stage, aside = _work_dir(root) / f"{STAGE_PREFIX}{stamp}", _work_dir(root) / f"{ASIDE_PREFIX}{stamp}"
