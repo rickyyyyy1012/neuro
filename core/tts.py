@@ -125,8 +125,9 @@ class FishTTS:
     async def stream(self, text: str, voice_id: str | None = None) -> AsyncIterator[bytes]:
         """POST the text without emoji (inline ``[bracket]`` cues are intended) and yield the audio as it arrives.
 
-        ``voice_id`` is used instead of ``[tts] voice_id``. ``[tts] timeout_s`` is for the whole answer. Raises ``TTSError``,
-        also in the middle of the audio if the connection breaks off. Close it (``aclose``) to give up earlier.
+        ``voice_id`` is used instead of ``[tts] voice_id``. ``[tts] timeout_s`` is how long Fish may be silent, before the
+        audio or in the middle of it, not a limit on the whole answer. Raises ``TTSError``, also in the middle of the audio if the
+        connection breaks off. Close it (``aclose``) to give up earlier. Each call is logged once, one that was given up too.
         """
         import aiohttp
 
@@ -147,15 +148,19 @@ class FishTTS:
                     if status == 200:
                         async for chunk in resp.content.iter_any():
                             yield chunk
-                        self._log(start, True, None)
-                        return
+                if status == 200:
+                    self._log(start, True, None)
+                    return
+                if status == 429 and attempt == 0:
+                    await self._sleep(RATE_LIMIT_BACKOFF_S)
+                    continue
+            except (asyncio.CancelledError, GeneratorExit) as exc:  # nobody wants it any more, but Fish has the text
+                self._log(start, False, type(exc).__name__)
+                raise
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
                 self._log(start, False, type(exc).__name__)
                 raise TTSError(f"Fish Audio TTS network error: {type(exc).__name__}") from None
 
-            if status == 429 and attempt == 0:
-                await self._sleep(RATE_LIMIT_BACKOFF_S)
-                continue
             if status == 429:
                 self._log(start, False, "rate_limited_429")
                 raise TTSRateLimited("Fish Audio TTS rate limited (HTTP 429).", status=429)

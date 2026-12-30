@@ -372,6 +372,7 @@ class GeminiProvider(LLMProvider):
         while True:
             request = _Request(model, 2 if retried else 1)
             begun = False  # what was shown cannot be taken back, so from then on nothing is tried again
+            last = None
             try:
                 stream = await asyncio.to_thread(
                     client.models.generate_content_stream,
@@ -380,7 +381,6 @@ class GeminiProvider(LLMProvider):
                     config=gen_config,
                 )
                 iterator = iter(stream)
-                last = None
                 while True:
                     chunk = await asyncio.to_thread(_next_chunk, iterator)
                     if chunk is _STREAM_END:
@@ -392,6 +392,9 @@ class GeminiProvider(LLMProvider):
                         yield text
                 self._log(request, est_tokens, None, response=last)
                 return
+            except (asyncio.CancelledError, GeneratorExit) as exc:  # nobody reads on, but Google has counted the request
+                self._log(request, est_tokens, _short_error(exc), response=last)
+                raise
             except Exception as exc:  # noqa: BLE001
                 limited = _is_rate_limit_error(exc)
                 again = not begun and not retried and (
