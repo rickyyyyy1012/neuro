@@ -250,8 +250,7 @@ async def test_the_values_come_from_the_file_each_time(path: Path, store: Store,
 
 
 @pytest.mark.parametrize("text", [
-    "[model\n", "[model]\nmax_prompt_tokens = 'many'\n", "memory = 5\n", "[discord]\nguild_id = 'x'\n", "[discord]\nchannels = 3\n",
-    "[quota]\ndaily_limit = inf\n", b"\xff\xfe\x00",
+    "[model\n", "[model]\ndefault = 'a'\ndefault = 'b'\n", b"\xff\xfe\x00",
 ])
 async def test_a_broken_file_is_an_error_and_stays_as_it_is(path: Path, text: str | bytes) -> None:
     path.write_bytes(text if isinstance(text, bytes) else text.encode())
@@ -260,6 +259,21 @@ async def test_a_broken_file_is_an_error_and_stays_as_it_is(path: Path, text: st
         for status, answer in (await client.get(), await client.post("settings", {"companion": {"max_reply_chars": 50}})):
             assert status == 503 and answer["error"] == "config_unreadable" and "config.toml" in answer["message"]
     assert path.read_bytes() == before and config == AppConfig()
+
+
+@pytest.mark.parametrize("text", [
+    "[model]\nmax_prompt_tokens = 'many'\n", "memory = 5\n", "[discord]\nguild_id = 'x'\n", "[discord]\nchannels = 3\n",
+    "[quota]\ndaily_limit = inf\n",
+])
+async def test_a_senseless_value_is_shown_as_its_default_and_stays(path: Path, text: str) -> None:
+    """The service starts with such a file (tests/test_config_values.py), so the page must work with it too."""
+    path.write_text(text, encoding="utf-8")
+    defaults = schema.values(AppConfig(), {})
+    async with serving(load_config(path), path) as client:
+        status, answer = await client.get()
+        assert status == 200 and {name: found["value"] for name, found in by_name(answer).items()} == defaults
+        assert (await client.post("settings", {"companion": {"max_reply_chars": 50}}))[0] == 200
+    assert path.read_text(encoding="utf-8").startswith(text) and load_config(path).companion.max_reply_chars == 50
 
 
 # ----------------------------------------------------------------- validation
@@ -506,11 +520,14 @@ def test_f1_never_leaves_an_empty_file(path: Path, monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize("extra", ["[watch]\ninterval_s = inf\n", "[idle]\nproactive_min_s = nan\n"])
-async def test_a_number_that_json_does_not_have_is_an_error(extra: str, path: Path) -> None:
+async def test_a_number_that_json_does_not_have_is_never_sent(extra: str, path: Path) -> None:
     path.write_text(CONFIG + extra, encoding="utf-8")
     async with serving(AppConfig(), path) as client:
-        for status, answer in (await client.get(), await client.post("settings", {"idle": {"proactive_max_s": 900}})):
-            assert (status, answer["error"]) == (503, "config_unreadable")
+        status, answer = await client.get()
+        found = by_name(answer)
+        assert status == 200 and (found["watch.interval_s"]["value"], found["idle.proactive_min_s"]["value"]) == (600, 180)
+        assert (await client.post("settings", {"idle": {"proactive_max_s": 900}}))[0] == 200
+    assert extra.splitlines()[1] in path.read_text(encoding="utf-8")
 
 
 async def test_the_main_chat_must_be_one_of_the_channels(path: Path) -> None:

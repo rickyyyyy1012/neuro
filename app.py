@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config
+import sys
+
+from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config, not_toml
 from core.history import ChatHistory
 from core.memory import MemoryStore
 from core.service_link import attach_terminal
+from core.settings_schema import problems_in
 from providers.base import LLMProvider
 from providers.fake import FakeProvider
 from ui.chat import ChatApp
@@ -30,7 +33,12 @@ def build_provider(config: AppConfig) -> LLMProvider:
 
 
 def main() -> None:
-    config = load_config()
+    try:
+        config = load_config()
+    except ValueError as exc:
+        sys.exit(not_toml(DEFAULT_CONFIG_PATH, exc))
+    for problem in problems_in(DEFAULT_CONFIG_PATH):
+        print(problem, file=sys.stderr)
     provider = build_provider(config)
     # Always construct the store (cheap when disabled) so [memory] enabled can be
     # toggled live from the settings modal. ChatApp loads its embedding model, and only if

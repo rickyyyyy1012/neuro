@@ -202,7 +202,7 @@ async def test_f1_without_a_change_leaves_the_file_as_it_is(tmp_path: Path) -> N
     assert cfg_path.read_bytes() == before
 
 
-@pytest.mark.parametrize("broken", ["", "[model\n", "[memory]\nretrieval_top_k = 'many'\n", None])
+@pytest.mark.parametrize("broken", ["", "[model\n", None])
 async def test_f1_opens_with_the_terminals_own_settings_if_the_file_cannot_be_used(tmp_path: Path, broken: str | None) -> None:
     cfg_path = tmp_path / "config.toml"
     _write_seed_config(cfg_path)
@@ -220,6 +220,19 @@ async def test_f1_opens_with_the_terminals_own_settings_if_the_file_cannot_be_us
                 await pilot.pause()
                 assert "config.toml" in str(app.screen.query_one("#settings-error", Static).render())
                 assert cfg_path.read_text(encoding="utf-8") == broken
+
+
+async def test_f1_shows_the_default_for_a_senseless_value(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.toml"
+    _write_seed_config(cfg_path)
+    app = ChatApp(provider=FakeProvider(chunk_delay_seconds=0.0), config=load_config(cfg_path), config_path=cfg_path)
+    with patch("ui.chat.requests_today", return_value=0), patch("keyring.get_password", return_value=None):
+        async with app.run_test(size=(100, 40)) as pilot:
+            cfg_path.write_text("[model]\ndefault = 'edited'\n[memory]\nretrieval_top_k = 'many'\n", encoding="utf-8")
+            await pilot.press("f1")
+            await pilot.pause()
+            assert app.screen.query_one("#model-name-input", Input).value == "edited"
+            assert app.screen.query_one("#retrieval-top-k-input", Input).value == "8"
 
 
 def test_the_theme_key_replaces_the_file_in_one_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

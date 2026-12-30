@@ -18,7 +18,7 @@ import sys
 import time
 from typing import Any, BinaryIO
 
-from core.config import AppConfig, load_config
+from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config, not_toml
 from core.process_control import console_python
 from core.service_link import find_service
 
@@ -165,7 +165,11 @@ def _chat() -> None:
 
 def main() -> int:
     os.chdir(ROOT)  # config, memory and history paths are relative to it
-    problems = run(load_config(), _chat)
+    try:
+        config = load_config()
+    except ValueError as exc:
+        sys.exit(not_toml(DEFAULT_CONFIG_PATH, exc))
+    problems = run(config, _chat)
     if problems:
         print("\n".join(problems))
         input("Press Enter to close.")

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import re
 import tomllib
 from typing import Any
 
@@ -382,14 +383,22 @@ def _read_toml(path: Path | str) -> dict[str, Any]:
     config_path = Path(path)
     if not config_path.exists():
         return {}
-    with config_path.open("rb") as f:
-        return tomllib.load(f)
+    return tomllib.loads(config_path.read_bytes().decode("utf-8-sig"))  # some editors put a byte order mark first
 
 
 def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AppConfig:
-    """Load configuration from a TOML file, returning defaults if missing."""
+    """Load configuration from a TOML file, returning defaults if missing.
+
+    A value that makes no sense counts as missing too (``core.settings_schema.usable``). ValueError if the file is not TOML at all.
+    """
     raw = _read_toml(path)
     return _parse(raw) if raw else AppConfig()
+
+
+def not_toml(path: Path | str, error: ValueError) -> str:
+    """What to tell the user at the start if ``load_config`` raised ``error``. Its own text is left out: it can hold a Discord id."""
+    place = re.search(r" \(at [^()]+\)$", str(error)) if isinstance(error, tomllib.TOMLDecodeError) else None
+    return f"{Path(path).name} has a mistake in it{place[0] if place else ''}. Correct it, then start Neuro again."
 
 
 def _listed(value: Any) -> Any:
@@ -398,7 +407,9 @@ def _listed(value: Any) -> Any:
 
 
 def _parse(raw: dict[str, Any]) -> AppConfig:
+    from core.settings_schema import usable  # not above: it takes the fields and their types from here
 
+    raw, _ = usable(raw)
     app_raw = raw.get("app", {})
     model_raw = raw.get("model", {})
     personality_raw = raw.get("personality", {})
@@ -436,7 +447,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
             max_prompt_tokens=int(model_raw.get("max_prompt_tokens", 15000)),
         ),
         personality=PersonalitySection(
-            system_prompt=str(personality_raw.get("system_prompt", PersonalitySection.system_prompt)),
+            system_prompt=str(personality_raw.get("system_prompt", PersonalitySection().system_prompt)),
         ),
         fake_provider=FakeProviderSection(
             chunk_delay_seconds=float(fake_raw.get("chunk_delay_seconds", 0.08)),
@@ -580,7 +591,7 @@ def write_toml(path: Path, data: dict[str, Any]) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        old = path.read_bytes().decode("utf-8")
+        old = path.read_bytes().decode("utf-8-sig")
     except (FileNotFoundError, UnicodeDecodeError):
         old = ""
     tmp = path.with_name(path.name + ".tmp")
@@ -604,10 +615,7 @@ def save_config(config: AppConfig, path: Path | str = DEFAULT_CONFIG_PATH, *, ba
     has saved meanwhile stays. If nothing differs, neither does the file.
     """
     config_path = Path(path)
-    existing: dict[str, object] = {}
-    if config_path.exists():
-        with config_path.open("rb") as f:
-            existing = tomllib.load(f)
+    existing: dict[str, object] = _read_toml(config_path)
 
     updated = config.to_dict()
     if base is not None and existing:

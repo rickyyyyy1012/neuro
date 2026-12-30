@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
-import tomllib
 
 from core.config import (
     DEFAULT_CHAT,
@@ -13,9 +12,11 @@ from core.config import (
     DEFAULT_OWNER_NAME,
     DEFAULT_SCREEN_TRIGGER_PHRASES,
     WatchSection,
+    _read_toml,
     load_config,
 )
 from core.keys import stored_secret
+from core.settings_schema import usable
 from discord_bot.screen_request import asks_for_screen
 
 TOKEN_ENV = "DISCORD_TOKEN"
@@ -112,8 +113,7 @@ def load_discord_config(path: Path | str = DEFAULT_CONFIG_PATH) -> DiscordConfig
     config_path = Path(path)
     if not config_path.exists():
         return DiscordConfig()
-    with config_path.open("rb") as f:
-        raw = tomllib.load(f).get("discord", {})
+    raw = usable(_read_toml(config_path))[0].get("discord", {})
     app_config = load_config(config_path)
     shared = app_config.discord
     return DiscordConfig(

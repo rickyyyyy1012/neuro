@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 import re
 import time
-import tomllib
 from typing import Any
 import uuid
 
@@ -23,7 +22,7 @@ from textual.widgets import Input, RichLog, Static
 from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 from core.clipboard import get_clipboard, set_clipboard
-from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config, write_toml
+from core.config import DEFAULT_CONFIG_PATH, AppConfig, _read_toml, load_config, write_toml
 from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
 from core.persona import roleplay_block
@@ -78,10 +77,7 @@ def _reaction_line(text: str) -> str:
 
 def persist_ui_theme(path: Path, theme_name: str) -> None:
     """Read-modify-write only ``[ui] theme`` in config.toml, preserving everything else."""
-    data: dict[str, object] = {}
-    if path.exists():
-        with path.open("rb") as f:
-            data = tomllib.load(f)
+    data: dict[str, object] = _read_toml(path)
     ui = data.get("ui")
     ui = dict(ui) if isinstance(ui, dict) else {}
     ui["theme"] = theme_name

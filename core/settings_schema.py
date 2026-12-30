@@ -16,6 +16,7 @@ dataclass cannot say: the texts for the user, the allowed values, and who has to
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import reduce
 import math
@@ -24,7 +25,7 @@ import re
 import tomllib
 from typing import Any, get_type_hints
 
-from core.config import AppConfig, _parse, write_toml
+from core.config import AppConfig, _parse, _read_toml, write_toml
 from core.features.daily_brief import parse_time
 
 # ``ui/`` has these too. It needs Textual, which the service does not have; the tests compare them.
@@ -84,6 +85,7 @@ class Setting:
     key: str
     kind: str  # SettingField["type"] in desktop/src/lib/types.ts
     details: Details = field(compare=False)
+    hint: Any = field(default=str, compare=False)  # its type in the dataclass
     bot_default: Any = field(default=None, compare=False)  # of a field that ``AppConfig`` does not have
 
     @property
@@ -355,7 +357,7 @@ def _settings_of(cls: type, section: str) -> list[Setting]:
 
 def _setting(section: str, key: str, hint: Any, bot_default: Any = None) -> Setting:
     details = DETAILS.get(f"{section}.{key}", Details())
-    return Setting(section, key, details.kind or ("enum" if details.options else _KINDS[hint]), details, bot_default)
+    return Setting(section, key, details.kind or ("enum" if details.options else _KINDS[hint]), details, hint, bot_default)
 
 
 def _all_settings() -> list[Setting]:
@@ -389,6 +391,92 @@ def unread(raw: Mapping[str, Any], inside: str = "") -> list[str]:
     return found
 
 
+# A value in the file that works is left alone, also where the pages would refuse it. With these any low number works: the reader has a
+# lowest one of its own, or 0 and less mean "off".
+_ANY_LOW = frozenset({
+    "backup.every_hours", "backup.keep", "companion.orphan_timeout_s", "consolidation.hour_local", "doc_rag.max_file_mb",
+    "idle.proactive_max_per_hour", "idle.scheduler_interval_s", "memory.retrieval_top_k", "memory.summaries.guest_summary_every_turns",
+    "memory.summarize_every_n_turns", "quota.reserve_for_user", "quota.switch_model_at", "reflection.hour_local",
+    "reflection.min_exchanges", "reminders.max_per_user", "tts.timeout_s", "tts_say.max_chars", "voice_notes.max_mb",
+    "watch.interval_s", "watch.max_per_hour",
+})
+_LOWEST = {"tools.max_rounds": 0}  # instead of ``min``: no round is no tools
+_NOT_HIGHER = frozenset({"service.port", "companion.max_output_tokens"})  # more than ``max`` fails; elsewhere it is only unusual
+# The bot refuses these itself (``DiscordConfig.validate``), and does not start: with the default it could listen to somebody who had
+# meant to switch that off.
+_LEFT_TO_THE_BOT = frozenset({"discord.voice_listen", "discord.whisper_model"})
+_YES = ("true", "yes", "on", "1")
+
+
+def _works(setting: Setting, value: Any) -> bool:
+    """Whether the loader makes of this value from config.toml what was meant. ``_checked`` is stricter."""
+    name, details, hint = setting.name, setting.details, setting.hint
+    if hint is bool:  # any text is true for Python, "false" as well
+        return value.strip().lower() in _YES if isinstance(value, str) else isinstance(value, (bool, int, float))
+    if hint in (int, float):
+        try:
+            number = hint(value)  # a number in quotes too
+        except (TypeError, ValueError, OverflowError):
+            return False
+        low = -math.inf if details.min is None or name in _ANY_LOW else _LOWEST.get(name, details.min)
+        high = details.max if name in _NOT_HIGHER else math.inf
+        return low <= number <= high and abs(number) != math.inf  # nan is not between any two
+    if hint == list[str]:
+        return isinstance(value, (list, str))
+    if hint == dict[str, str]:
+        return isinstance(value, dict)
+    if isinstance(value, (dict, list)):
+        return False
+    if name == "brief.time_local":
+        return parse_time(str(value)) is not None
+    if details.options:
+        return name in _LEFT_TO_THE_BOT or _option(setting, value) is not None
+    return bool(str(value).strip()) or not details.required or name == "model.default"  # the default of that one is empty too
+
+
+def _allowed(setting: Setting) -> str:
+    details, hint = setting.details, setting.hint
+    if hint is bool:
+        return "true or false, without quotes"
+    if hint in (int, float):
+        between = "" if details.min is None or details.max is None else f" from {_number(details.min)} to {_number(details.max)}"
+        return f"a {'whole ' if hint is int else ''}number{between}"
+    if hint == list[str]:
+        return "a list of texts"
+    if hint == dict[str, str]:
+        return "pairs of texts"
+    if setting.name == "brief.time_local":
+        return "a time like 09:00"
+    if details.options:
+        return f"one of {', '.join(details.options)}"
+    return "a text that is not empty" if details.required else "a text"
+
+
+def usable(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """``config.toml`` without the values that make no sense, so that the defaults are used, and a line for the user about each.
+
+    Never with the value: it can be a Discord id, or a key in the wrong place.
+    """
+    found, problems = deepcopy(dict(raw)), []
+    for section in SECTIONS:
+        *outer, name = section.split(".")
+        around = reduce(lambda table, part: table.get(part, {}), outer, found)
+        if not isinstance(around.get(name, {}), dict):
+            del around[name]
+            problems.append(f"{section} must be a section that starts with [{section}]. The defaults are used.")
+    for setting in SETTINGS.values():
+        table = reduce(lambda table, part: table.get(part, {}), setting.section.split("."), found)
+        if setting.key in table and not _works(setting, table[setting.key]):
+            del table[setting.key]
+            problems.append(f"{setting.name} must be {_allowed(setting)}. The default is used.")
+    return found, problems
+
+
+def problems_in(path: Path | str) -> list[str]:
+    """The lines of ``usable`` about a file."""
+    return usable(_read_toml(path))[1]
+
+
 def _part(config: AppConfig, section: str) -> Any:
     return reduce(getattr, section.split("."), config)
 
@@ -408,6 +496,7 @@ def value_of(setting: Setting, config: AppConfig, raw: Mapping[str, Any]) -> Val
 
 
 def values(config: AppConfig, raw: Mapping[str, Any]) -> dict[str, Value]:
+    raw, _ = usable(raw)
     return {name: value_of(setting, config, raw) for name, setting in SETTINGS.items()}
 
 
@@ -558,19 +647,14 @@ def read_file(path: Path) -> tuple[dict[str, Any], AppConfig]:
     the file right now, and saving a change to nothing would lose everything else in it, the Discord ids included.
     """
     try:
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        raw = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
         config = _parse(raw)
-        for name, value in values(config, raw).items():
-            if type(value) is float and not math.isfinite(value):  # valid TOML, but not JSON
-                raise ValueError(f"{name} = {value}")
     except FileNotFoundError:
         raise ConfigFileError("config_unreadable", f"{path.name} is missing.") from None
     except OSError as exc:
         raise ConfigFileError("config_unreadable", f"{path.name} cannot be read ({exc.strerror or type(exc).__name__}).") from exc
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ConfigFileError("config_unreadable", f"{path.name} has a mistake in it: {exc}") from exc
-    except (ValueError, TypeError, AttributeError, OverflowError) as exc:  # e.g. a text where a number belongs
-        raise ConfigFileError("config_unreadable", f"{path.name} has a value of the wrong kind in it ({exc}).") from exc
     if not raw:
         raise ConfigFileError("config_unreadable", f"{path.name} is empty.")
     return raw, config
@@ -584,7 +668,9 @@ def write_file(path: Path, raw: dict[str, Any], changes: Mapping[str, Value]) ->
     for name, value in changes.items():
         table = raw
         for part in SETTINGS[name].section.split("."):
-            table = table.setdefault(part, {})
+            if not isinstance(table.get(part), dict):  # not there, or something that is no section
+                table[part] = {}
+            table = table[part]
         table[SETTINGS[name].key] = value
     config = _parse(raw)
     try:
