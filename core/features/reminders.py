@@ -12,7 +12,7 @@ loses nothing: it is posted at the next start. If it was posted just before the 
 
 A file is deleted only after its reminder was saved, so a crash loses nothing. ``taken`` in ``reminders.json`` names the files
 that were saved but may still be there, so one that could not be deleted is not taken twice, not even after its
-reminder was posted.
+reminder was posted. A request to cancel is in there too: a second time it would cancel what was set again since.
 
 An entry of ``reminders.json`` that cannot be read costs only itself: the rest is kept, and so is a copy of the damaged file.
 
@@ -235,7 +235,7 @@ def pending_for(memory_dir: Path, user_id: int) -> list[Reminder]:
         _, saved, taken, _ = _decode((memory_dir / STORE_NAME).read_bytes())
     except (OSError, *_DAMAGED):
         saved, taken = {}, set()
-    found = [reminder for reminder in saved.values() if _same(reminder) not in cancelled]
+    found = [reminder for reminder in saved.values() if cancelled.get(_same(reminder), "") in {"", *taken}]
     found += [reminder for name, reminder in waiting.items() if name not in taken and name > cancelled.get(_same(reminder), "")]
     return _by_due(reminder for reminder in found if reminder.user_id == user_id)
 
@@ -383,8 +383,12 @@ class ReminderStore:
         cancelled = {_same(request): name for name, (request, cancel_it) in requests.items() if cancel_it}
         for name, (request, cancel_it) in requests.items():
             if cancel_it:
-                for reminder in [r for r in self._pending.values() if _same(r) == _same(request)]:
-                    self.remove(reminder.id, reminder.user_id)
+                if name not in self._taken:  # once: what was set again after it stays
+                    self._taken.add(name)
+                    for reminder in [r for r in self._pending.values() if _same(r) == _same(request)]:
+                        del self._pending[reminder.id]
+                    self._unsaved = True
+                    self.flush()
                 if self._unsaved:
                     continue  # until the file is written, a restart would bring the reminder back
             elif name < cancelled.get(_same(request), ""):  # it was cancelled before it got here
