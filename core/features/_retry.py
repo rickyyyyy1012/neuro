@@ -1,14 +1,16 @@
-"""When a nightly job tries again after a failed model call.
+"""When a nightly job tries again after a failed model call, and with what.
 
 A PC that wakes up has no network for some seconds, and a pass that is due starts right away. So without a connection it is tried
 again soon, at most ``OFFLINE_TRIES`` times in a row. After any other failure it waits an hour, then twice as long each time:
 input that always fails must not cost requests every hour for ever.
+
+What Gemini's filters refuse, they refuse every time, and all that came later waits behind it. ``Sieve`` finds the one that they do not like.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -107,3 +109,76 @@ class Backoff:
             made.failures = failures if type(failures) is int and 0 <= failures < 1000 else 1
             made.retry_at = parse_ts(raw.get("retry_at")) or made.failed_at + RETRY_AFTER
         return made
+
+
+@dataclass(slots=True)
+class Sieve:
+    """Finds what the filters refuse in a row of things that are sent together, by a key for each.
+
+    Half as many are sent each time that they are refused, down to a single one. If that is refused too, it can still be what is sent
+    along with it, so it is tried with ``less`` of that. If nothing helps, it is set ``aside``, and the others go on without it.
+    That proves nothing yet: for some hours the filters may refuse everything. Only if others got through after it, and it is then refused
+    alone once more, is it the one. So nothing is given up while nothing gets through.
+    """
+
+    within: int | None = None  # it is one of the first so many. None: not looking for one
+    less: int = 0
+    aside: list[str] = field(default_factory=list)
+    sure: bool = False  # something got through since the last one was set aside
+
+    def pick(self, waiting: Sequence[str]) -> list[int]:
+        """Which of those that wait to send now, by their places. None of them if only what was set aside is left."""
+        self.aside = [key for key in self.aside if key in waiting]
+        if self.again:
+            return [waiting.index(self.aside[0])]
+        rest = [n for n, key in enumerate(waiting) if key not in self.aside]
+        return rest if self.within is None else rest[:max(1, self.within // 2)]
+
+    @property
+    def again(self) -> bool:
+        """Whether the first one that was set aside gets its second try now, alone."""
+        return self.sure and bool(self.aside)
+
+    @property
+    def hopeless(self) -> bool:
+        """Whether nothing got through since something was set aside. Then there is no hurry."""
+        return bool(self.aside) and not self.sure
+
+    def refused(self, sent: Sequence[str], can_do_with_less: int = 0) -> str | None:
+        """``sent`` was refused. Returns the key of the one that is to blame, once that is certain: then call ``found``."""
+        if self.again and list(sent) == self.aside[:1]:
+            return self.aside[0]
+        if len(sent) > 1:
+            self.within = len(sent)
+        elif self.less < can_do_with_less:
+            self.less, self.within = self.less + 1, 1
+        else:
+            self.aside += sent
+            self.less, self.within, self.sure = 0, None, False
+        return None
+
+    def found(self, key: str) -> None:
+        """It was dealt with. The next one needs a proof of its own."""
+        self.aside.remove(key)
+        self.sure = False
+
+    def passed(self, sent: Sequence[str]) -> None:
+        if any(key in self.aside for key in sent):  # so it was not that one, but everything was refused then
+            self.aside, self.sure = [], False
+            return
+        self.sure = bool(self.aside)
+        if self.within is not None:
+            left = self.within - len(sent)
+            self.within = left if left > 0 and not self.less else None
+
+    def state(self) -> dict[str, Any]:
+        return {"within": self.within, "less": self.less, "aside": self.aside, "sure": self.sure}
+
+    @classmethod
+    def load(cls, raw: Mapping[str, Any]) -> Sieve:
+        """What makes no sense is left out: then the search only begins again."""
+        within, less, aside = raw.get("within"), raw.get("less"), raw.get("aside")
+        return cls(
+            within if type(within) is int and within > 0 else None, less if type(less) is int and 0 <= less < 10 else 0,
+            [key for key in aside if isinstance(key, str)] if isinstance(aside, list) else [], raw.get("sure") is True,
+        )

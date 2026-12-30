@@ -18,18 +18,22 @@ without a new fact, if there is anything written that it could be in.
 The model can be wrong, and facts are partly the words of Discord guests. So nothing it says is used unchecked: only
 ids that were sent, never across two speakers, never an older fact in place of a newer one, and no merge that would lose a name or a number.
 
-``memory/consolidation.json`` has ``last_run`` (the dashboard shows it) and ``failed_at``, see ``_retry.py``. ``logs/consolidation.log`` has
-one JSON line per pass, with counts only; ``"kind": "sorting"`` marks the small ones.
+If Gemini's filters refuse a nightly pass ``MAX_BLOCKED`` times, it is tried without the forgotten list and the words in use, then without
+her notes, which then stay as they are (``less``, for ``LESS_FOR``). If that does not help, or a sorting was refused so often, it is one of the
+facts, new or known. Then the facts of that pass (``queue``) are sorted in smaller and smaller portions, until it is found (``Sieve``). A fact
+that is to blame is ``refused``: it is kept, recalled as before and counts as sorted, but no pass sends it again.
+
+``memory/consolidation.json`` has ``last_run`` (the dashboard shows it) and ``failed_at``, see ``_retry.py``, and the names above, if there is
+anything to say. ``logs/consolidation.log`` has one JSON line per pass, with counts only; ``"kind": "sorting"`` marks the small ones.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -37,7 +41,8 @@ import sys
 from typing import Any
 
 from core.features._registry import FeatureContext
-from core.features._retry import Backoff, latest_night
+from core.features._retry import MAX_BLOCKED, Backoff, Sieve, is_blocked, latest_night, read_state
+from core.files import replace_text
 from core.history import one_line, parse_ts
 from core.learned import IMPRESSION, MAX_QUESTIONS, QUESTION_MAX_CHARS, RELATIONSHIP_MAX_WORDS, Learned, valid_speaker
 from core.memory import DEFAULT_IMPORTANCE, FORGOTTEN, OWNER, PINNED  # PINNED: only the owner gives it (core/features/brain_ui.py), never the model
@@ -53,6 +58,8 @@ NEAREST_FACTS = 8  # known facts per new one that are sent first, as one of them
 FACT_MAX_CHARS = 1000
 MAX_OUTPUT_TOKENS = 8192
 PAUSE = timedelta(hours=1)  # between two passes on the same day
+MOST_LESS = 2  # 1: without the forgotten list and the words in use, 2: without the notes too
+LESS_FOR = timedelta(days=7)  # then all of it is tried again
 FORGOTTEN_MAX_CHARS = 6000  # of what was forgotten, in a prompt
 FORGOTTEN_LINE_CHARS = 300  # of one entry of it
 NOTES_FORGOTTEN_MAX_CHARS = 3000  # here, where every speaker has a list
@@ -166,9 +173,13 @@ class Fact:
         return f"- id {self.id} | {self.ts[:10]} | importance {self.importance:g} | {new}{text}\n"
 
 
-def new_fact_count(conn: sqlite3.Connection) -> int:
-    query = f"SELECT COUNT(*) FROM memory_entries WHERE {CURRENT} AND consolidated_at IS NULL"
-    return int(conn.execute(query).fetchone()[0])
+_FACT_COLUMNS = "id, speaker_id, content, ts, importance"
+_NOT_THESE = "id NOT IN (SELECT value FROM json_each(?))"
+
+
+def new_fact_count(conn: sqlite3.Connection, without: Collection[int] = ()) -> int:
+    query = f"SELECT COUNT(*) FROM memory_entries WHERE {CURRENT} AND consolidated_at IS NULL AND {_NOT_THESE}"
+    return int(conn.execute(query, (json.dumps(list(without)),)).fetchone()[0])
 
 
 def sorted_since(conn: sqlite3.Connection, since: str) -> set[str]:
@@ -227,15 +238,17 @@ def forgotten_since(conn: sqlite3.Connection, last: datetime | None) -> set[str]
 
 def read_facts(
     conn: sqlite3.Connection, also: Collection[str] = (), since: str | None = None, max_known: int | None = None,
+    without: Collection[int] = (),
 ) -> list[Fact]:
     """The oldest new facts, then the known ones: first those that are most like a new one, then by importance and age.
 
     ``also``: speakers whose known facts matter although they have no new one. ``since``: the known facts that were sorted after it come early. Without those most like a new one, a memory with more facts than fit would never compare a new fact with the old one that it corrects.
+    ``without``: the ids of facts to leave out.
     """
-    columns = "id, speaker_id, content, ts, importance"
+    left_out = json.dumps(list(without))
     fresh = conn.execute(
-        f"SELECT {columns} FROM memory_entries WHERE {CURRENT} AND consolidated_at IS NULL ORDER BY id LIMIT ?",
-        (MAX_NEW_FACTS,),
+        f"SELECT {_FACT_COLUMNS} FROM memory_entries WHERE {CURRENT} AND consolidated_at IS NULL AND {_NOT_THESE} ORDER BY id LIMIT ?",
+        (left_out, MAX_NEW_FACTS),
     ).fetchall()
     near = {
         int(row[0]) for new in fresh for row in conn.execute(
@@ -245,16 +258,26 @@ def read_facts(
         )
     }
     known = conn.execute(
-        f"SELECT {columns} FROM memory_entries WHERE {CURRENT} AND consolidated_at IS NOT NULL "
+        f"SELECT {_FACT_COLUMNS} FROM memory_entries WHERE {CURRENT} AND consolidated_at IS NOT NULL AND {_NOT_THESE} "
         "ORDER BY id IN (SELECT value FROM json_each(?)) DESC, COALESCE(consolidated_at > ?, 0) DESC, speaker_id IN (SELECT value FROM json_each(?)) DESC, "
         "importance DESC, ts DESC, id DESC LIMIT ?",
-        (json.dumps(sorted(near)), since, json.dumps(sorted({*also, *(str(row[1]) for row in fresh)})),
+        (left_out, json.dumps(sorted(near)), since, json.dumps(sorted({*also, *(str(row[1]) for row in fresh)})),
          MAX_KNOWN_FACTS if max_known is None else max_known),
     ).fetchall()
-    return [
-        Fact(int(row[0]), str(row[1]), str(row[2]), str(row[3]), DEFAULT_IMPORTANCE if row[4] is None else row[4], is_new)
-        for rows, is_new in ((fresh, True), (known, False)) for row in rows
-    ]
+    return [_fact(row, is_new) for rows, is_new in ((fresh, True), (known, False)) for row in rows]
+
+
+def _fact(row: Sequence[Any], is_new: bool) -> Fact:
+    return Fact(int(row[0]), str(row[1]), str(row[2]), str(row[3]), DEFAULT_IMPORTANCE if row[4] is None else row[4], is_new)
+
+
+def read_these(conn: sqlite3.Connection, ids: Iterable[int]) -> dict[int, Fact]:
+    """Those of these facts that still count, by id."""
+    rows = conn.execute(
+        f"SELECT {_FACT_COLUMNS}, consolidated_at IS NULL FROM memory_entries WHERE {CURRENT} AND id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(ids)),),
+    )
+    return {int(row[0]): _fact(row, bool(row[5])) for row in rows}
 
 
 def build_input(
@@ -266,8 +289,8 @@ def build_input(
     ``forgotten``: what each speaker made Neuro forget. ``also``: speakers who are in it even without a fact. ``words``: see ``words_in_use``.
     ``notes``: with what Neuro has written about them.
     """
-    questions = learned.curiosity() if notes else {}
-    start = f"Notes to self now:\n{learned.notes() or '(none)'}\n" if notes else ""
+    questions = learned.curiosity(strict=True) if notes else {}  # strict: what the model makes of them takes their place
+    start = f"Notes to self now:\n{learned.notes(strict=True) or '(none)'}\n" if notes else ""
     used = len(CONSOLIDATION_PROMPT) + len(start)
     groups: dict[str, list[Fact]] = {}
     headers: dict[str, str] = {}
@@ -284,7 +307,7 @@ def build_input(
             return f"\nSpeaker {speaker}\n{in_use}"
         return (
             f"\nSpeaker {speaker}\n{in_use}"
-            f"Relationship note now: {json.dumps(learned.relationship(speaker), ensure_ascii=False)}\n"
+            f"Relationship note now: {json.dumps(learned.relationship(speaker, strict=True), ensure_ascii=False)}\n"
             f"Open questions now: {json.dumps(questions.get(speaker, []), ensure_ascii=False)}\n"
             + (f"Forgotten on purpose: {json.dumps(gone, ensure_ascii=False)}\n" if gone else "")
         )
@@ -519,15 +542,15 @@ def apply_to_files(
         listed = None
     if notes := [_text(note, 200) for note in listed or [] if tally.note("notes_to_self", is_general(note))]:
         learned.write_notes(notes)
-    elif any(_copies(line, all_gone) for line in learned.notes().splitlines()):  # an empty list means "as before", but not for this
-        learned.write_notes([line for line in learned.notes().splitlines() if not _copies(line, all_gone)])
+    elif any(_copies(line, all_gone) for line in learned.notes(strict=True).splitlines()):  # an empty list means "as before", but not for this
+        learned.write_notes([line for line in learned.notes(strict=True).splitlines() if not _copies(line, all_gone)])
 
     for item in _items(raw, "relationship_notes", tally):
         note = _text(item.get("note"), 2000)
         if tally.note("relationship_notes", about(item, note)):
             learned.write_relationship(item["speaker_id"], note)
 
-    questions = learned.curiosity()  # as it is now: Neuro may have asked one during the model call
+    questions = learned.curiosity(strict=True)  # as it is now: Neuro may have asked one during the model call
     before = {speaker: list(mine) for speaker, mine in questions.items()}
     for speaker, mine in questions.items():
         mine[:] = [question for question in mine if not _copies(question, gone.get(speaker, ()))]
@@ -568,13 +591,32 @@ class Consolidation:
         self.log_path = Path(ctx.logs_dir) / "consolidation.log"
         self._schema = self._sorting_schema = schema
         self._running = False
-        self._sorting_backoff = Backoff(retry_after=SORTING_RETRY_AFTER)
-        self._last_run, self._backoff = self._load_state()
+        self._last_run: datetime | None = None
+        self._backoff, self._sorting_backoff = Backoff(), Backoff(retry_after=SORTING_RETRY_AFTER)
+        self._blocked = self._sorting_blocked = 0  # so often the filters refused it in a row
+        self._less = 0  # see MOST_LESS
+        self._less_since: datetime | None = None
+        self._queue: list[int] = []  # the facts that are gone through to find a refused one
+        self._sieve = Sieve()
+        self._refused: list[int] = []
+        self._unwritten: Callable[[], None] | None = None  # what is left to do of the last pass, because one of her files was in use
+        self._known = False  # whether the state is that of the file
+        try:
+            self._load_state()
+        except OSError as exc:
+            print(f"consolidation: state not read ({type(exc).__name__}), trying again", file=sys.stderr)
 
     async def tick(self, now: datetime) -> None:
         if self._running:
             return
-        work = self._run if self._due(now) else self._sort if self._to_sort(now) else None
+        if not self._known:
+            self._load_state()  # OSError: still in use. Without it the facts that are refused would be sent again
+        if self._unwritten is not None:
+            self._write_files()
+        if self._queue or self._sieve.again:
+            work = self._sort if self._may_sort(now) else None
+        else:
+            work = self._run if self._due(now) else self._sort if self._to_sort(now) else None
         if work is None:
             return
         self._running = True
@@ -591,7 +633,7 @@ class Consolidation:
             return False
         if self._backoff.waiting(now):
             return False
-        new, last = new_fact_count(memory.connection), self._last(now)
+        new, last = new_fact_count(memory.connection, self._left_out()), self._last(now)
         if new == 0 and not self._to_rewrite(now) and not sorted_since(memory.connection, self._since(now)):
             return False
         tonight = latest_night(now, settings.hour_local)
@@ -603,12 +645,19 @@ class Consolidation:
 
     def _to_sort(self, now: datetime) -> bool:
         """Whether there is a new fact that need not wait for a whole pass. After a failed one it does: that is tried again with the same facts."""
-        settings, memory = self.ctx.config.consolidation, self.ctx.memory
-        if not (settings.enabled and settings.sort_new_facts) or memory is None or not memory.enabled or memory.connection is None:
+        if not self.ctx.config.consolidation.sort_new_facts or self._backoff.waiting(now) or not self._may_sort(now):
             return False
-        if self._backoff.waiting(now) or self._sorting_backoff.waiting(now) or new_fact_count(memory.connection) == 0:
+        return new_fact_count(self.ctx.memory.connection, self._left_out()) > 0
+
+    def _may_sort(self, now: datetime) -> bool:
+        settings, memory = self.ctx.config.consolidation, self.ctx.memory
+        if not settings.enabled or memory is None or not memory.enabled or memory.connection is None or self._sorting_backoff.waiting(now):
             return False
         return self.ctx.quota is None or self.ctx.quota.can_proactive(now)
+
+    def _left_out(self) -> list[int]:
+        """The facts that a pass does not send, because the filters refuse them, or may do so."""
+        return [*self._refused, *map(int, self._sieve.aside)]
 
     def _since(self, now: datetime) -> str:
         """The last pass, as in ``consolidated_at``. Before the first one, every fact that was sorted counts."""
@@ -623,10 +672,10 @@ class Consolidation:
         memory = self.ctx.memory
         learned: Learned = memory.learned
         found = forgotten_since(memory.connection, self._last(now))
-        if not found or learned.notes():
+        if not found or learned.notes(strict=True):
             return found
-        questions = learned.curiosity()
-        return {speaker for speaker in found if learned.relationship(speaker) or questions.get(speaker)}
+        questions = learned.curiosity(strict=True)
+        return {speaker for speaker in found if learned.relationship(speaker, strict=True) or questions.get(speaker)}
 
     @staticmethod
     def _within_pause(since: datetime | None, now: datetime) -> bool:
@@ -636,89 +685,216 @@ class Consolidation:
 
     async def _run(self, now: datetime) -> None:
         memory = self.ctx.memory
+        learned: Learned = memory.learned
+        if self._less_since is not None and not timedelta(0) <= now - self._less_since < LESS_FOR:
+            self._less, self._less_since = 0, None
+        with_notes = self._less < MOST_LESS
         rewrite = self._to_rewrite(now)
         since = self._since(now)
-        facts = read_facts(memory.connection, rewrite | sorted_since(memory.connection, since), since)
+        facts = read_facts(memory.connection, rewrite | sorted_since(memory.connection, since), since, without=self._left_out())
         speakers = {speaker for speaker in (*rewrite, *(fact.speaker_id for fact in facts))}
         forgotten = {speaker: read_forgotten(memory.connection, speaker, NOTES_FORGOTTEN_MAX_CHARS) for speaker in speakers}
-        text, sent = build_input(facts, memory.learned, forgotten, rewrite, words_in_use(memory.connection))
+        if self._less:
+            text, sent = build_input(facts, learned, None, rewrite if with_notes else (), notes=with_notes)
+        else:
+            text, sent = build_input(facts, learned, forgotten, rewrite, words_in_use(memory.connection))
         entry: dict[str, Any] = {
             "ts": now.isoformat(), "new": sum(fact.is_new for fact in sent), "known": sum(not f.is_new for f in sent),
         }
         try:
             if self._schema is None:
                 self._schema = build_schema()
-            raw = await self.ctx.model.generate_json(
-                CONSOLIDATION_PROMPT, [{"role": "user", "parts": [{"text": text}]}], self._schema,
-                source="consolidation", max_output_tokens=MAX_OUTPUT_TOKENS,
-            )
-            if not isinstance(raw, dict):
-                raise TypeError("not a JSON object")
+            raw: Any = {}
+            if with_notes:
+                raw = await self._ask(CONSOLIDATION_PROMPT, text, self._schema, "consolidation")
+            elif sent:  # the answer would take the place of notes that it was not shown
+                raw = await self._ask(SORTING_PROMPT, text, self._schema_for_sorting(), "consolidation")
+                raw = {kind: raw[kind] for kind in SORTING_KINDS if kind in raw}
             if memory.connection is None:
                 raise RuntimeError("the memory was closed")
             tally = apply_to_database(memory.connection, raw, sent, now)
         except Exception as exc:  # noqa: BLE001 - whatever it was: nothing has changed, and it is tried again later
+            if is_blocked(exc):
+                self._pass_refused(sent, now)
             self._backoff.failed(exc, now)
             self._log({**entry, "ok": False, "error": type(exc).__name__})
             self._save_state()
             return
         self._last_run = now
+        self._blocked = self._sorting_blocked = 0
+        self._got_through(sent)
         self._backoff.succeeded()
         self._sorting_backoff.succeeded()
-        try:
+
+        def write_files() -> None:
             # All of it, and as it is now: something may have been forgotten while the model was thinking.
             asked = {*rewrite, *(fact.speaker_id for fact in sent)}
-            forgotten = {speaker: read_forgotten(memory.connection, speaker, None) for speaker in asked}
-            apply_to_files(memory.learned, raw, sent, self.ctx.config.discord.owner_name, tally, forgotten, now.date())
+            gone = {speaker: read_forgotten(memory.connection, speaker, None) for speaker in asked}
+            apply_to_files(learned, raw, sent, self.ctx.config.discord.owner_name, tally, gone, now.date())
+
+        self._unwritten = None
+        try:
+            write_files()
         except (OSError, ValueError, sqlite3.Error) as exc:  # the database is done, so the pass is not repeated for the notes
             entry["files_error"] = type(exc).__name__
+            if isinstance(exc, OSError):
+                self._unwritten = write_files
         self._log({**entry, "ok": True, "applied": dict(tally.applied), "ignored": dict(tally.ignored)})
         self._save_state()
 
+    def _write_files(self) -> None:
+        """What the last pass could not write. It costs no request, and doing a part of it twice changes nothing."""
+        if self._unwritten is None or not self.ctx.memory.enabled or self.ctx.memory.connection is None:
+            return
+        try:
+            self._unwritten()
+        except OSError:
+            return  # still in use
+        except (ValueError, sqlite3.Error) as exc:
+            print(f"consolidation: notes not written ({type(exc).__name__})", file=sys.stderr)
+        self._unwritten = None
+
     async def _sort(self, now: datetime) -> None:
-        """Give the new facts their topics and links now. The notes, and ``last_run``, are left to the nightly pass."""
+        """Give the new facts their topics and links now. The notes, and ``last_run``, are left to the nightly pass.
+
+        While a refused fact is looked for, it is the next portion of the ``_queue``, without anything else that could be to blame.
+        """
         memory = self.ctx.memory
-        facts = read_facts(memory.connection, max_known=SORTING_KNOWN_FACTS)
-        text, sent = build_input(facts, memory.learned, words=words_in_use(memory.connection), notes=False)
+        looking = bool(self._queue or self._sieve.again)
+        failed_before = self._sorting_backoff.failed_at is not None
+        if looking:
+            facts, words = self._portion(), None
+            if not facts:  # all of them were gone through
+                self._queue, self._sieve.within = [], None
+                self._save_state()
+                return
+        else:
+            facts = read_facts(memory.connection, max_known=SORTING_KNOWN_FACTS, without=self._left_out())
+            words = words_in_use(memory.connection)
+        text, sent = build_input(facts, memory.learned, words=words, notes=False)
         entry: dict[str, Any] = {
             "ts": now.isoformat(), "kind": "sorting",
             "new": sum(fact.is_new for fact in sent), "known": sum(not fact.is_new for fact in sent),
         }
         try:
-            if self._sorting_schema is None:
-                self._sorting_schema = build_schema(SORTING_KINDS)
-            raw = await self.ctx.model.generate_json(
-                SORTING_PROMPT, [{"role": "user", "parts": [{"text": text}]}], self._sorting_schema,
-                source="sorting", max_output_tokens=MAX_OUTPUT_TOKENS,
-            )
-            if not isinstance(raw, dict):
-                raise TypeError("not a JSON object")
+            raw = await self._ask(SORTING_PROMPT, text, self._schema_for_sorting(), "sorting")
             if memory.connection is None:
                 raise RuntimeError("the memory was closed")
             tally = apply_to_database(memory.connection, raw, sent, now)
         except Exception as exc:  # noqa: BLE001 - nothing has changed; it is tried again later, or at night
+            if is_blocked(exc):
+                self._sorting_refused(sent, looking, now)
             self._sorting_backoff.failed(exc, now)
             self._log({**entry, "ok": False, "error": type(exc).__name__})
+        else:
+            if not looking:
+                self._sorting_blocked = 0
+            self._got_through(sent)
+            self._sorting_backoff.succeeded()
+            self._log({**entry, "ok": True, "applied": dict(tally.applied), "ignored": dict(tally.ignored)})
+        if looking or failed_before or self._sorting_backoff.failed_at or self._sieve.aside:
+            self._save_state()
+
+    async def _ask(self, prompt: str, text: str, schema: Any, source: str) -> dict[str, Any]:
+        raw = await self.ctx.model.generate_json(
+            prompt, [{"role": "user", "parts": [{"text": text}]}], schema, source=source, max_output_tokens=MAX_OUTPUT_TOKENS,
+        )
+        if not isinstance(raw, dict):
+            raise TypeError("not a JSON object")
+        return raw
+
+    def _schema_for_sorting(self) -> Any:
+        if self._sorting_schema is None:
+            self._sorting_schema = build_schema(SORTING_KINDS)
+        return self._sorting_schema
+
+    # ------------------------------------------------- what the filters refuse
+
+    def _pass_refused(self, sent: Sequence[Fact], now: datetime) -> None:
+        self._blocked += 1
+        if self._blocked < MAX_BLOCKED:
             return
-        self._sorting_backoff.succeeded()
-        self._log({**entry, "ok": True, "applied": dict(tally.applied), "ignored": dict(tally.ignored)})
+        if self._less < MOST_LESS:
+            self._less, self._less_since = self._less + 1, now
+        else:
+            self._less, self._less_since = 0, None
+            self._look_through(sent, now)
+        if not self._sieve.hopeless and self._blocked <= MAX_BLOCKED + MOST_LESS:
+            self._backoff.succeeded()  # the next request is another one, so it need not wait longer and longer
+
+    def _sorting_refused(self, sent: Sequence[Fact], looking: bool, now: datetime) -> None:
+        if not looking:
+            self._sorting_blocked += 1
+            if self._sorting_blocked < MAX_BLOCKED:
+                return
+        self._look_through(sent, now)
+        if not self._sieve.hopeless:
+            self._sorting_backoff.succeeded()
+
+    def _portion(self) -> list[Fact]:
+        """What of the queue is sent next, or the one fact that gets its second try."""
+        ids = dict.fromkeys([*self._queue, *map(int, self._sieve.aside)])
+        facts = read_these(self.ctx.memory.connection, ids)  # some may be forgotten or replaced by now
+        waiting = [str(entry_id) for entry_id in ids if entry_id in facts]
+        return [facts[int(waiting[n])] for n in self._sieve.pick(waiting)]
+
+    def _look_through(self, sent: Sequence[Fact], now: datetime) -> None:
+        """One of ``sent`` seems to be refused: they are next in the queue, the new ones first, so that these are sorted soon."""
+        ids = [fact.id for fact in sorted(sent, key=lambda fact: not fact.is_new)]
+        if not ids:
+            return
+        self._queue = [*ids, *(entry_id for entry_id in self._queue if entry_id not in ids)]
+        bad = self._sieve.refused([str(entry_id) for entry_id in ids])
+        if bad is None:
+            return
+        self._sieve.found(bad)
+        self._refused.append(int(bad))
+        self._queue.remove(int(bad))
+        self._blocked, self._sorting_blocked = min(self._blocked, MAX_BLOCKED), 0
+        print("consolidation: a fact is left out from now on, because Gemini's filters refuse it", file=sys.stderr)
+        stamp = self._since(now) or now.astimezone(timezone.utc).isoformat()  # not later than the last pass: no reason for another
+        conn = self.ctx.memory.connection
+        if conn is None:
+            return
+        try:
+            with conn:
+                conn.execute("UPDATE memory_entries SET consolidated_at = COALESCE(consolidated_at, ?) WHERE id = ?", (stamp, int(bad)))
+        except sqlite3.Error as exc:  # it is in the state file, which is enough
+            print(f"consolidation: that fact was not marked ({type(exc).__name__})", file=sys.stderr)
+
+    def _got_through(self, sent: Sequence[Fact]) -> None:
+        ids = [fact.id for fact in sent]
+        self._sieve.passed([str(entry_id) for entry_id in ids])
+        self._queue = [entry_id for entry_id in self._queue if entry_id not in ids]
 
     # --------------------------------------------------------------- files
 
-    def _load_state(self) -> tuple[datetime | None, Backoff]:
-        try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw = None
-        return (parse_ts(raw.get("last_run")), Backoff.load(raw)) if isinstance(raw, dict) else (None, Backoff())
+    def _load_state(self) -> None:
+        raw = read_state(self.state_path)
+        self._known = True
+        self._last_run, self._backoff, self._sieve = parse_ts(raw.get("last_run")), Backoff.load(raw), Sieve.load(raw)
+        self._sieve.aside = [key for key in self._sieve.aside if key.isdecimal()]
+        self._queue, self._refused = (
+            [n for n in found if type(n) is int] if isinstance(found := raw.get(name), list) else [] for name in ("queue", "refused"))
+        sorting = raw["sorting"] if isinstance(raw.get("sorting"), dict) else {}
+        self._sorting_backoff = Backoff.load(sorting)
+        self._sorting_backoff.retry_after = SORTING_RETRY_AFTER
+        self._blocked, self._sorting_blocked = (
+            found if type(found := each.get("blocked")) is int and found > 0 else 0 for each in (raw, sorting))
+        less = raw.get("less")
+        self._less_since = parse_ts(raw.get("less_since"))
+        self._less = less if type(less) is int and 0 < less <= MOST_LESS and self._less_since is not None else 0
 
     def _save_state(self) -> None:
         state = {"last_run": self._last_run and self._last_run.isoformat(), **self._backoff.state()}
-        tmp = self.state_path.with_name(self.state_path.name + ".tmp")
+        if self._queue or self._sieve.aside:
+            state |= {**self._sieve.state(), "queue": self._queue}
+        if self._sorting_backoff.failed_at or self._sorting_blocked:
+            state["sorting"] = {**self._sorting_backoff.state(), "blocked": self._sorting_blocked}
+        more = {"blocked": self._blocked, "refused": self._refused, "less": self._less,
+                "less_since": self._less_since and self._less_since.isoformat()}
         try:
-            self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(state), encoding="utf-8")
-            os.replace(tmp, self.state_path)
+            replace_text(self.state_path, json.dumps(state | {name: value for name, value in more.items() if value}))
         except OSError as exc:  # until the service stops, this object still knows
             print(f"consolidation: state not saved ({type(exc).__name__})", file=sys.stderr)
 

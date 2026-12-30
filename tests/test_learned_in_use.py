@@ -170,6 +170,82 @@ async def test_a_turn_keeps_its_reply_and_the_older_lessons(world: World, tmp_pa
 # ---------------------------------------------------------------- the jobs
 
 
+@pytest.mark.parametrize("name", ["summary.md", "owner.jsonl"])
+async def test_the_summary_of_months_is_not_replaced(world: World, name: str) -> None:
+    world.summary("Sister Ana. Allergic to nuts.")
+    world.talk(3)
+    world.model.answer = "They said message."
+    before, feature = world.contents(), world.feature(guest_summary)
+    world.in_use = {name}
+    await tick(feature, NIGHT)
+    assert world.contents() == before and world.model.texts == []
+    world.in_use = set()
+    await tick(feature, NIGHT + HOUR)
+    assert "Sister Ana." in world.model.texts[0] and world.learned.summary(OWNER) == "They said message."
+
+
+async def test_the_exchanges_in_use_after_the_call_are_not_summarised_twice(world: World) -> None:
+    """Else each try would put them into the summary once more."""
+    world.summary("Sister Ana.")
+    world.talk(3)
+    world.model.answer, before = "New.", world.contents()
+    world.model.during = lambda: world.in_use.add("owner.jsonl")
+    await tick(world.feature(guest_summary), NIGHT)
+    assert world.contents() == before
+
+
+@pytest.mark.parametrize("name", ["notes_to_self.md", "curiosity.json", "owner.md"])
+async def test_a_nightly_pass_waits_for_her_notes(world: World, name: str) -> None:
+    """The model writes them anew from what it is shown, so it must not be shown "(none)"."""
+    world.learned.write_notes(["Keep it short.", "Ask one thing."])
+    world.learned.write_relationship(OWNER, "Old friends.")
+    world.learned.write_curiosity({OWNER: ["How is Ana?"]})
+    world.memory.add_fact("Likes tea")
+    world.model.answer = {"notes_to_self": ["New."], "relationship_notes": [{"speaker_id": OWNER, "note": "New."}],
+                          "curiosity": [{"speaker_id": OWNER, "question": "Which tea?"}]}
+    world.config.consolidation.sort_new_facts = False
+    before, feature = world.contents(), world.feature(consolidation)
+    world.in_use = {name}
+    for minute in range(3):
+        await tick(feature, NIGHT + minute * MINUTE)
+    assert world.contents() == before and world.model.texts == []
+    world.in_use = set()
+    await tick(feature, NIGHT + 3 * MINUTE)
+    assert len(world.model.texts) == 1 and world.learned.notes() == "- New."
+    assert world.learned.curiosity() == {OWNER: ["How is Ana?", "Which tea?"]}
+
+
+@pytest.mark.parametrize("name", ["curiosity.json", "curiosity_offers.json"])
+async def test_what_a_pass_could_not_write_is_written_later_without_a_request(world: World, name: str) -> None:
+    world.learned.write_curiosity({OWNER: ["How is Ana?", "Did the exam go well?"]})
+    world.learned.expire_questions(NIGHT.date())
+    world.memory.add_fact("Likes tea")
+    world.model.answer = {"curiosity": [{"speaker_id": OWNER, "question": "Which tea?"}], "notes_to_self": ["New."]}
+    feature = world.feature(consolidation)
+    world.model.during = lambda: world.in_use.add(name)
+    await tick(feature, NIGHT)
+    await tick(feature, NIGHT + MINUTE)
+    world.in_use = set()
+    assert set(world.learned.curiosity()[OWNER]) >= {"How is Ana?", "Did the exam go well?"}
+    await tick(feature, NIGHT + 2 * MINUTE)
+    assert world.learned.curiosity() == {OWNER: ["How is Ana?", "Did the exam go well?", "Which tea?"]}
+    assert world.learned.notes() == "- New." and len(world.model.texts) == 1
+
+
+async def test_a_forgetting_is_not_passed_over(world: World) -> None:
+    fact = world.memory.add_fact("The user smokes a lot.")
+    world.learned.write_notes(["The user smokes a lot."])
+    world.learned.write_relationship(OWNER, "Old friends.")
+    apply_action(world.memory.connection, "forget", fact)
+    feature = world.feature(consolidation)
+    now = datetime.now(timezone.utc).astimezone(NIGHT.tzinfo) + DAY
+    world.in_use = {"notes_to_self.md"}
+    await tick(feature, now)
+    world.in_use = set()
+    await tick(feature, now + MINUTE)
+    assert len(world.model.texts) == 1 and world.learned.notes() == ""
+
+
 @pytest.mark.parametrize("name", ["lessons.md", "pending.jsonl"])
 async def test_a_reflection_waits_for_its_files(world: World, name: str) -> None:
     world.learned.change_lessons(["Do use puns."], [])
@@ -243,3 +319,23 @@ async def test_no_conversation_is_noted_twice(world: World, name: str) -> None:
 
 
 # --------------------------------------------------- the states of the jobs
+
+
+@pytest.mark.parametrize("module, name", [(reflection, "reflection.json"), (consolidation, "consolidation.json")])
+async def test_a_state_in_use_at_the_start_does_not_make_the_night_begin_again(world: World, module: Any, name: str) -> None:
+    world.config.consolidation.sort_new_facts = False
+    world.talk(12)
+    world.memory.add_fact("Likes tea")
+    await tick(world.feature(module), NIGHT)
+    state = (world.dir / name).read_bytes()
+    assert len(world.model.texts) == 1 and json.loads(state)["last_run"] == NIGHT.isoformat()
+    world.talk(12, NIGHT - 20 * MINUTE)
+    world.memory.add_fact("Likes coffee")
+    world.in_use = {name}
+    feature = world.feature(module)
+    await tick(feature, NIGHT + 3 * HOUR)
+    world.in_use = set()
+    await tick(feature, NIGHT + 3 * HOUR + MINUTE)
+    assert len(world.model.texts) == 1 and (world.dir / name).read_bytes() == state
+    await tick(feature, NIGHT + DAY)
+    assert len(world.model.texts) == 2

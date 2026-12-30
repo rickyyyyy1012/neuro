@@ -402,9 +402,13 @@ async def test_an_error_half_way_undoes_everything(world: World) -> None:
     assert not entry["ok"] and world.dump() == before and not world.memory.connection.in_transaction
 
 
-async def test_files_that_cannot_be_written_do_not_repeat_the_pass(world: World) -> None:
+async def test_files_that_cannot_be_written_do_not_repeat_the_pass(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     fact, = world.facts("a")
-    (world.memory.memory_dir / "notes_to_self.md").mkdir()
+
+    def refuse(*_args: Any) -> None:
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(world.learned, "write_notes", refuse)
     entry = await world.run(notes_to_self=["New."])
     assert entry["ok"] and entry["files_error"] and world.get(fact, "consolidated_at")
 
