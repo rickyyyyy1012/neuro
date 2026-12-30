@@ -32,6 +32,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from core.features._clock import zone_of
 from core.features._registry import FeatureContext
 from core.features._retry import Backoff
 from core.features.consolidation import read_forgotten
@@ -182,7 +183,7 @@ def build_input(talk: Sequence[Exchange], noted: Sequence[str], forgotten: Seque
     lines += ["", "The conversation:"]
     for number, exchange in enumerate(talk, 1):
         lines += [
-            f"e{number} | {exchange.at.astimezone(now.tzinfo):%A %Y-%m-%d %H:%M}",
+            f"e{number} | {exchange.at.astimezone(zone_of(now)):%A %Y-%m-%d %H:%M}",
             f"  User: {_quoted(exchange.user, USER_MAX_CHARS)}", f"  Neuro: {_quoted(exchange.neuro, NEURO_MAX_CHARS)}",
         ]
     return "\n".join(lines) + "\n"
@@ -208,7 +209,7 @@ def read_points(raw: Mapping[str, Any], exchanges: int) -> list[str]:
 
 def _when(start: datetime, now: datetime) -> str:
     """The day as she would say it, worked out here because a model gets it wrong."""
-    at = start.astimezone(now.tzinfo)
+    at = start.astimezone(zone_of(now))
     days = (now.date() - at.date()).days
     if days in (0, 1):
         return f"{'yesterday' if days else 'today'}, {at:%H:%M}"

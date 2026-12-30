@@ -13,6 +13,8 @@ from datetime import datetime, timedelta
 import socket
 from typing import Any
 
+from core.features._clock import on_the_clock
+from core.files import read_if_there
 from core.history import parse_ts
 
 SOON = timedelta(minutes=5)
@@ -39,8 +41,9 @@ def is_offline(exc: BaseException) -> bool:
 
 def latest_night(now: datetime, hour: int) -> datetime:
     """The last time that it was ``hour`` o'clock. A pass that did not come to it before midnight is still due after."""
-    tonight = now.replace(hour=min(23, max(0, hour)), minute=0, second=0, microsecond=0)
-    return tonight if tonight <= now else tonight - timedelta(days=1)
+    wall = now.replace(hour=min(23, max(0, hour)), minute=0, second=0, microsecond=0, tzinfo=None)
+    tonight = on_the_clock(wall, now)
+    return tonight if tonight <= now else on_the_clock(wall - timedelta(days=1), now)
 
 
 @dataclass(slots=True)

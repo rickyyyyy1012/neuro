@@ -30,6 +30,7 @@ from typing import Any, NamedTuple
 
 from aiohttp import web
 
+from core.features._clock import zone_of
 from core.features._registry import FeatureContext, Route
 from core.history import parse_ts
 
@@ -102,15 +103,15 @@ def newest_that_fit(messages: list[Message], limit: int = TRANSCRIPT_MAX_CHARS) 
     return kept[::-1]
 
 
-def messages_of(history: Any, moment: datetime) -> list[Message]:
-    """Everything said on the day of ``moment`` (``day_of``) outside roleplays, oldest first.
+def messages_of(history: Any, now: datetime, day: date | None = None) -> list[Message]:
+    """Everything said on a day outside roleplays, oldest first. Without ``day`` it is the one of ``now`` (``day_of``).
 
     Read inline, not in a thread: see ``CompanionService.history_list``.
     """
-    day = day_of(moment)
+    day, zone = day or day_of(now), zone_of(now)
     found: list[Message] = []
     for chat in history.list_chats():
-        if day_of(chat.updated_at.astimezone(moment.tzinfo)) < day:
+        if day_of(chat.updated_at.astimezone(zone)) < day:
             break  # most recently updated first: the rest is older still
         if history.roleplay_scenario(chat.id) is not None:
             continue
@@ -119,7 +120,7 @@ def messages_of(history: Any, moment: datetime) -> list[Message]:
             text = " ".join(strip_cues(entry["content"]).split())
             if at is None or not text:
                 continue
-            at = at.astimezone(moment.tzinfo)
+            at = at.astimezone(zone)
             if day_of(at) == day:
                 who = "Neuro" if entry["role"] == "assistant" else "User"
                 found.append(Message(at, chat.id, f"{at:%H:%M} [{chat.title}] {who}: {text}"))

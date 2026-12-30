@@ -36,6 +36,7 @@ import sqlite3
 import sys
 from typing import Any
 
+from core.features._clock import zone_of
 from core.features._registry import FeatureContext
 from core.features._retry import Backoff, latest_night
 from core.features.consolidation import CURRENT, is_pinned, read_forgotten
@@ -132,7 +133,7 @@ def _quoted(text: str, limit: int) -> str:
 
 def _when(raw: str, now: datetime) -> str:
     at = parse_ts(raw)
-    return f"{at.astimezone(now.tzinfo):%Y-%m-%d %H:%M}" if at else "?"
+    return f"{at.astimezone(zone_of(now)):%Y-%m-%d %H:%M}" if at else "?"
 
 
 def read_owner_facts(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:

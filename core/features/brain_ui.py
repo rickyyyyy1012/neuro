@@ -34,6 +34,7 @@ import numpy as np
 
 from core import mood, quota, telemetry
 from core.features import brain_layout
+from core.features._clock import zone_of
 from core.features._registry import FeatureContext, Route
 from core.features.consolidation import MAX_IMPORTANCE, PINNED, read_topics
 from core.history import one_line, parse_ts
@@ -697,6 +698,7 @@ class BrainUI:
         history = self.ctx.history
         if history is None:
             return
+        zone = zone_of(now)
         seen: dict[str, tuple[_Stamp, Counter[date]]] = {}
         for path in Path(history.base_dir).glob("*.jsonl"):
             stamp = _stamp(path)
@@ -709,7 +711,7 @@ class BrainUI:
                 except (OSError, ValueError):  # ValueError: not UTF-8
                     entries = []
                 moments = (parse_ts(entry["ts"]) for entry in entries if entry["role"] == "user")
-                known = (stamp, Counter(at.astimezone(now.tzinfo).date() if at else date.min for at in moments))
+                known = (stamp, Counter(at.astimezone(zone).date() if at else date.min for at in moments))
             seen[path.stem] = known
         self._chats = seen
 

@@ -21,6 +21,7 @@ import re
 import sys
 from typing import Any
 
+from core.features._clock import zone_of
 from core.features._registry import FeatureContext
 from core.features.diary import fit, messages_of, newest_that_fit, read_entry, strip_cues
 from core.features.reminders import pending_for
@@ -163,12 +164,12 @@ class DailyBrief:
         return problem
 
     async def _yesterday(self, now: datetime) -> str:
-        yesterday = (now - timedelta(days=1)).replace(hour=12)  # a time that belongs to that day for the diary too
-        messages = [m for m in messages_of(self.ctx.history, yesterday) if f"] Neuro: {TITLE}" not in m.line]
+        yesterday = now.date() - timedelta(days=1)
+        messages = [m for m in messages_of(self.ctx.history, now, yesterday) if f"] Neuro: {TITLE}" not in m.line]
         if not messages or (self.ctx.quota is not None and not self.ctx.quota.can_proactive(now)):
             return ""
         transcript = "\n".join(message.line for message in newest_that_fit(messages))
-        prompt = f"Yesterday was {yesterday:%A}, {yesterday.date().isoformat()}. Transcript:\n\n{transcript}"
+        prompt = f"Yesterday was {yesterday:%A}, {yesterday.isoformat()}. Transcript:\n\n{transcript}"
         answer = await self.ctx.model.generate_text(
             BRIEF_PROMPT, [{"role": "user", "parts": [{"text": prompt}]}],
             source="brief", max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -183,11 +184,12 @@ class DailyBrief:
         owner = self.ctx.config.discord.owner_user_id
         if not owner:
             return ""
+        zone = zone_of(now)
         lines = [
             f"- {due:%H:%M} {_flat(reminder.text, REMINDER_MAX_CHARS)}"
             for reminder in pending_for(Path(self.ctx.memory_dir), owner)
             if not reminder.private  # the brief is posted in a channel
-            and (due := reminder.due.astimezone(now.tzinfo)).date() <= now.date()
+            and (due := reminder.due.astimezone(zone)).date() <= now.date()
         ]
         if len(lines) > REMINDERS_SHOWN:
             lines[REMINDERS_SHOWN:] = [f"- …and {len(lines) - REMINDERS_SHOWN} more"]
