@@ -70,7 +70,7 @@ async def test_what_discord_refuses_is_not_tried_again(monkeypatch: pytest.Monke
 
 
 async def test_a_message_without_an_answer_goes_along_with_the_next_one() -> None:
-    bridge, channel, service = _bridge()
+    bridge, channel, service = _bridge(owner_user_id=OWNER_ID)
     picture = FakeAttachment("a.png", "image/png", b"png")
     await bridge.on_message(_message("look at this", channel=channel, attachments=(picture,)))
     await bridge.on_event({"type": "error", "error": "timeout", "request_id": service.sent[0]["request_id"]})
@@ -142,7 +142,7 @@ async def test_a_restarted_service_is_asked_again() -> None:
 
 
 async def test_a_question_is_not_asked_a_third_time() -> None:
-    bridge, channel, service = _bridge()
+    bridge, channel, service = _bridge(owner_user_id=OWNER_ID)
     service.send_voice_state = _nothing  # type: ignore[attr-defined]
     await bridge.on_message(_message("boom", channel=channel))
     for _ in range(2):
@@ -154,7 +154,7 @@ async def test_a_question_is_not_asked_a_third_time() -> None:
 
 async def test_a_service_that_goes_again_at_once_is_mentioned_too(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bridge_module, "SERVICE_LOST_S", 0.01)
-    bridge, channel, service = _bridge()
+    bridge, channel, service = _bridge(owner_user_id=OWNER_ID)
     service.send_voice_state = _nothing  # type: ignore[attr-defined]
     await bridge.on_message(_message("hi", channel=channel))
     bridge.service_lost()
@@ -167,7 +167,7 @@ async def test_a_service_that_goes_again_at_once_is_mentioned_too(monkeypatch: p
 
 async def test_a_service_that_stays_away_is_mentioned_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bridge_module, "SERVICE_LOST_S", 0.01)
-    bridge, channel, _ = _bridge()
+    bridge, channel, _ = _bridge(owner_user_id=OWNER_ID)
     bridge.service_lost()  # nothing was asked
     await asyncio.sleep(0.03)
     assert channel.sent == []

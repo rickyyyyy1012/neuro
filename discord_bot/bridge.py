@@ -63,11 +63,14 @@ ERROR_TEXT = {
     "MissingAPIKeyError": "No Gemini key is set up yet.",
 }
 UNHEARD = ("busy", "timeout")  # errors before or without the brain, which keeps what it could not answer by itself
-HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded", "unknown_chat")  # nobody keeps these: the next message would fail too
+# Nobody keeps these: the next message would fail too. The last three are a picture that the service refused before the brain saw it.
+HOPELESS = ("GeminiBlockedError", "PromptBudgetExceeded", "unknown_chat", "unsupported_image_mime", "invalid_image", "image_too_large")
 IMAGE_ONLY = "[image]"  # what the chat has for a picture without a word (``IMAGE_MARK`` in core/brain.py)
 VOICE_NOTE = "[voice note] "  # what features/voice_notes.py puts before what is said in one
 NO_ANSWER = "I still have no answer to that. Something is stuck, so try again."
 KEPT = " I kept what you wrote: I'll read it once I can, or together with your next message."
+# For what only this bot has, and no bot that starts after it finds again: in a roleplay thread, or from a guest.
+KEPT_FOR_NOW = " I kept what you wrote for now: I'll read it once I can, or together with your next message, but a restart loses it."
 
 
 @dataclass(slots=True)
@@ -118,7 +121,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         self.find_channel: Callable[[int], Awaitable[Any | None]] | None = None  # any channel or thread by id; NeuroBot sets it
         self.bot_user_id: int | None = None
         self._caught_up: set[int] = set()  # channels in which every message was seen
-        self._handled_later: dict[int, int] = {}  # for ``handled``, once it is known what was missed before that message
+        self._arriving: dict[int, set[int]] = {}  # channel id -> messages of the owner that the bot is still taking in
+        self._done: dict[int, int] = {}  # channel id -> up to which message the owner's need nothing any more, unless they wait
         self._pending: OrderedDict[str, Any] = OrderedDict()  # request id of our own turn -> its channel
         self._turns: dict[str, Turn] = {}  # request id -> what was asked, while it has no answer
         self._unread: dict[tuple[int, str], tuple[Turn, float]] = {}  # (channel, speaker) -> typed, but not answered, and when
@@ -190,15 +194,24 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 turns.append(turn)
         return turns
 
-    def _keep_unread(self, turns: Iterable[Turn]) -> bool:
-        """Nobody has read these, so what was typed goes along with the next message. False if nothing was."""
-        kept = False
+    def _keep_unread(self, turns: Iterable[Turn]) -> str:
+        """Nobody has read these, so what was typed goes along with the next message.
+
+        Returns what to say about it: nothing if nothing was typed, and of several messages what is true of all of them.
+        """
+        said: set[str] = set()
         for turn in turns:
             if turn.typed:
                 key = (turn.channel.id, turn.speaker["id"])
                 self._unread[key] = (self._joined(self._unread.pop(key, None), turn), time.monotonic())
-                kept = True
-        return kept
+                said.add(self._kept(turn.channel, turn.speaker))
+        return KEPT_FOR_NOW if KEPT_FOR_NOW in said else KEPT if said else ""
+
+    def _kept(self, channel: Any, speaker: dict[str, Any]) -> str:
+        """What to say about a message that the bot itself keeps. It has it in memory only, and a bot that starts anew looks
+        only for what the owner wrote in a mapped channel: everything else is gone then."""
+        found_again = speaker["is_owner"] and self.config.chat_for(channel.id) is not None
+        return KEPT if found_again else KEPT_FOR_NOW
 
     @staticmethod
     def _joined(earlier: tuple[Turn, float] | None, turn: Turn) -> Turn:
@@ -222,15 +235,16 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
 
     def _dealt_with(self, channel: Any, ids: Iterable[int]) -> None:
         """These messages of the owner need nothing any more. What is older and still waits keeps the mark behind it."""
-        if self.config.chat_for(channel.id) is None or not (newest := max(ids, default=0)):
+        if self.config.chat_for(channel.id) is None:
             return  # nothing is looked for in a roleplay thread
+        # Not forgotten while the mark cannot go there: it does once nothing older waits, and the channel is caught up.
+        newest = self._done[channel.id] = max((self._done.get(channel.id, 0), *ids))
+        if channel.id not in self._caught_up:
+            return  # what was missed before these is not known yet, and may become a turn that waits
         waiting = [*self._turns.values(), *(turn for turn, _ in self._unread.values())]
         open_ids = [i for turn in waiting if turn.channel.id == channel.id and turn.speaker["is_owner"] for i in turn.ids]
-        newest = max(min(newest, min(open_ids, default=newest + 1) - 1), self._handled_later.pop(channel.id, 0))
-        if channel.id in self._caught_up:
-            self.handled.mark(channel.id, newest)
-        else:
-            self._handled_later[channel.id] = newest
+        open_ids += self._arriving.get(channel.id, ())
+        self.handled.mark(channel.id, min(newest, min(open_ids, default=newest + 1) - 1))
 
     def caught_up(self, channel: Any, newest: int) -> None:
         """What was missed in this channel is found, up to the message ``newest``. What of it became a turn still waits."""
@@ -241,9 +255,16 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         """There may be messages again that Discord did not send."""
         self._caught_up.clear()
 
+    def arrived(self, message: Any) -> None:
+        """Discord has sent this message, but the bot has not taken it in yet: it waits for the one before it, or for what was
+        missed. Until ``looked_at`` it keeps the mark behind it, like a turn that waits."""
+        if message.author.id == self.config.owner_user_id:
+            self._arriving.setdefault(message.channel.id, set()).add(message.id)
+
     def looked_at(self, message: Any) -> None:
         """The bot is done with taking in this message. If it became a turn, that one still waits for its answer."""
         if message.author.id == self.config.owner_user_id:
+            self._arriving.get(message.channel.id, set()).discard(message.id)
             self._dealt_with(message.channel, (message.id,))
 
     def _start_typing(self, request_id: str, channel: Any) -> None:
@@ -296,9 +317,11 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
     async def _give_up(self, request_ids: list[str]) -> None:
         """Say once in each channel that there will be no answer."""
         turns = self._forget(request_ids)
-        for channel in {turn.channel.id: turn.channel for turn in turns}.values():
-            kept = self._keep_unread(turn for turn in turns if turn.channel is channel)
-            await send(channel, SERVICE_DOWN + (KEPT if kept else ""))
+        channels = {turn.channel.id: turn.channel for turn in turns}
+        # All of them are kept before the first post: while one is posted another answer can come, and the mark must see them wait.
+        kept = {channel_id: self._keep_unread(turn for turn in turns if turn.channel.id == channel_id) for channel_id in channels}
+        for channel_id, channel in channels.items():
+            await send(channel, SERVICE_DOWN + kept[channel_id])
 
     async def service_back(self) -> None:
         """Connected again. The service drops what it was asked when the connection ends, so it is asked once more."""
@@ -384,7 +407,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         chat_id = roleplay["chat_id"] if roleplay is not None else None  # None = the channel's own chat
         if not await self._send_turn(text, message.channel, speaker, message=message, chat_id=chat_id, image=image,
                                      reply_to=reply_to, own=own, ids=tuple(each.id for each in (*earlier, message))):
-            await send(message.channel, SERVICE_DOWN + KEPT)
+            await send(message.channel, SERVICE_DOWN + self._kept(message.channel, speaker))
 
     async def on_missed(
         self, messages: list[Any], feature_takes: Callable[[Any], Awaitable[bool]] | None = None, now: datetime | None = None,
@@ -416,15 +439,20 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
 
     async def _unanswered(self, messages: list[Any]) -> list[Any]:
         """Those that come after the last one that the chat has already. Of that one only the answer is missing in the channel: it was
-        deleted, or the service has kept it for us and sends it by itself."""
+        deleted, or the service has kept it for us and sends it by itself.
+
+        And what was written before that one and is not in the chat: it was found after a newer one was answered, and the bot
+        stopped before it was asked. The mark stayed behind it for this (``_dealt_with``). Only with words, because for a
+        message that is only files ``_is_there`` guesses. One that got an error which nobody keeps is asked once more with it.
+        """
         if not messages:
             return []
         entries = await self._entries(self.config.chat_for(messages[-1].channel.id) or "")
         words = {text for message in messages if (text := message.clean_content.strip())}
-        for number in range(len(messages), 0, -1):
-            if self._is_there(entries, messages[number - 1], words):
-                return messages[number:]
-        return messages
+        last = next((number for number in range(len(messages), 0, -1) if self._is_there(entries, messages[number - 1], words)), 0)
+        waited = [message for message in messages[:max(last - 1, 0)]
+                  if message.clean_content.strip() and not self._is_there(entries, message, words)]
+        return [*waited, *messages[last:]]
 
     def _is_there(self, entries: list[dict[str, Any]], message: Any, words: set[str]) -> bool:
         """Whether the chat has this message. ``words`` are the texts that may have become one turn with it."""
@@ -631,9 +659,10 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 return
             text = ERROR_TEXT.get(code, f"That didn't work ({code}).")
             if code in UNHEARD:
-                self._keep_unread(asked)
-            kept = code not in HOPELESS and any(turn.typed for turn in asked)
-            await send(channel, text + (KEPT if kept else ""))
+                text += self._keep_unread(asked)
+            elif code not in HOPELESS and any(turn.typed for turn in asked):
+                text += KEPT  # the brain has it, and after a restart too, whoever wrote it and wherever
+            await send(channel, text)
 
     # ----------------------------------------------------------------- voice
 

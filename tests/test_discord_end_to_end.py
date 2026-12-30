@@ -62,7 +62,7 @@ class Room(FakeChannel):
 
     async def send(self, text: str, *, nonce: str | None = None, **options: Any) -> Any:
         posted = await super().send(text, nonce=nonce, **options)
-        self.past.append(_message(text, channel=self, author_id=BOT_ID, bot=True))
+        self.past.append(_message(text, channel=self, author_id=BOT_ID, bot=True, content=text))
         return posted
 
 
@@ -240,7 +240,7 @@ async def test_a_message_that_can_never_be_answered_does_not_spoil_the_next(worl
     assert len(await world.answered(2)) == 2
 
 
-async def test_a_message_that_timed_out_is_answered_with_the_next(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_message_that_timed_out_is_found_again_by_the_next_bot(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("core.companion_service.TURN_TIMEOUT_S", 0.05)
     await world.start_bot()
     world.model.gate.clear()
@@ -249,9 +249,11 @@ async def test_a_message_that_timed_out_is_answered_with_the_next(world: World, 
     monkeypatch.undo()  # a busy PC may need longer than that for the next one
     world.model.gate.set()
     await world.stop_bot()
-    await world.start_bot()  # it was told, so nothing more
-    await world.say("two")
+    await world.start_bot()  # the new bot has not kept it, but finds it again: what it was told is no answer
     assert (await world.answered(2))[1:] == ["answer 1"]
+    await world.say("two")
+    assert (await world.answered(3))[2:] == ["answer 2"]
+    assert world.model.asked == ["one", "one", "two"]
 
 
 async def test_after_no_answer_a_restarted_service_is_not_asked_again(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

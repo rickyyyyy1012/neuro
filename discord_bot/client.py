@@ -15,7 +15,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from discord_bot.bridge import Bridge
+from discord_bot.bridge import KEPT, KEPT_FOR_NOW, Bridge
 from discord_bot.command_log import REPLY_KEY, CommandLog
 from discord_bot.commands import add_commands
 from discord_bot.config import DiscordConfig
@@ -32,7 +32,7 @@ GUILD_READY_S = 0.5  # discord.py waits this long after the last server before i
 DISCORD_HOST = ("discord.com", 443)
 OFFLINE_S = 60.0  # how long discord.py may try by itself after an outage; it then waits up to 17 minutes between attempts
 NETWORK_CHECK_S = 10.0
-MISSED_MESSAGES = 20  # how far back in a channel the bot looks for what it missed
+MISSED_MESSAGES = 20  # how far back the bot looks for what it missed in a channel without a mark
 MISSED_FOR = timedelta(hours=24)  # an older message is not answered any more
 SEEN_MESSAGES = 200
 IN_ORDER_S = 60.0  # how long a message waits for the one before it: a long voice note must not hold up everything
@@ -289,8 +289,13 @@ class NeuroBot(discord.Client):
             await self.bridge.send_unread()
 
     def _is_an_answer(self, message: Any) -> bool:
-        """Whether this shows that the owner's messages before it were read. Only asked in a channel that ``Handled`` does not know."""
-        return message.author.id == self.bridge.bot_user_id and not message.content.startswith((SERVICE_DOWN, REMINDER_MARK))
+        """Whether this shows that the owner's messages before it were read. Only asked in a channel that ``Handled`` does not know.
+
+        A post that says a message was kept shows the opposite: that one had no answer yet.
+        """
+        if message.author.id != self.bridge.bot_user_id or message.content.endswith((KEPT, KEPT_FOR_NOW)):
+            return False
+        return not message.content.startswith((SERVICE_DOWN, REMINDER_MARK))
 
     async def _find_missed(self) -> None:
         since = datetime.now(timezone.utc) - MISSED_FOR
@@ -299,7 +304,8 @@ class NeuroBot(discord.Client):
             try:
                 handled, newest = self.bridge.handled.get(channel.id), 0
                 async with self._in_order(channel.id):
-                    async for message in channel.history(limit=MISSED_MESSAGES):  # newest first
+                    # Newest first. With a mark the bot reads back to it, or the mark would pass what lies further back.
+                    async for message in channel.history(limit=MISSED_MESSAGES if handled is None else None):
                         newest = max(newest, message.id)
                         if message.created_at < since:
                             break
@@ -335,6 +341,7 @@ class NeuroBot(discord.Client):
         if self.bridge.channel is None or message.id in self._seen:
             return  # before the start is complete: ``_catch_up`` finds it
         self._seen.append(message.id)
+        self.bridge.arrived(message)
         async with self._in_order(message.channel.id):
             if not await self._feature_takes(message):
                 await self.bridge.on_message(message)
