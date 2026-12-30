@@ -596,7 +596,8 @@ class CompanionBrain:
 
     def _chat_titled(self, title: str) -> str:
         """Most recent chat with this title, created on first use. Never a roleplay: those go by id only,
-        so one that happens to be called like a channel's chat cannot take the channel over."""
+        so one that happens to be called like a channel's chat cannot take the channel over. Nor a chat that took
+        this title from its first message (``auto_title``): it only began with these words."""
         return self.history.find_titled(title) or self.history.create_chat(title=title)
 
     async def record_turns(self, chat: str, turns: Sequence[dict[str, str]], speaker: dict[str, Any]) -> int | None:

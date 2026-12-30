@@ -5,6 +5,8 @@ export interface ChatInfo {
   title: string;
   updated_at: string;
   message_count: number;
+  /** The title is the chat's first message, so nothing finds the chat by it. An older service does not send this: then it is not. */
+  auto_title?: boolean;
 }
 
 export interface HistoryMessage {

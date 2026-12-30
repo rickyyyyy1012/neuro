@@ -446,8 +446,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         return False
 
     async def _entries(self, chat_name: str) -> list[dict[str, Any]]:
-        """The messages of a chat, by its id or title."""
-        chat = await self._find_chat(chat_name)
+        """The messages of a chat, by its id or title. Not by a title that the chat took from its first message."""
+        chat = await self._find_chat(chat_name, automatic=False)
         return (await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None) or []
 
     @staticmethod

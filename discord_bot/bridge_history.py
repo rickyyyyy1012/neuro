@@ -34,14 +34,21 @@ class HistoryViews:
         await respond(CHATS_OWNER_ONLY if owner else CHATS_NO_OWNER)
         return True
 
-    async def _find_chat(self, wanted: str) -> dict[str, Any] | None:
-        """A chat by id, or by title (newest first, case ignored)."""
+    async def _find_chat(self, wanted: str, *, automatic: bool) -> dict[str, Any] | None:
+        """A chat by id, or by title (newest first, case ignored).
+
+        ``automatic`` says whether a title counts that a chat took from its first message. It does for the owner, who names a chat
+        as ``/chats`` shows it. It does not for the chat of a channel: the service never finds that one by such a title either, and
+        a chat that began with the very words of the channel's title would be read in its place.
+        """
         chats = await self.service.get_json("/history/list") or []
         wanted = wanted.strip()
         for chat in chats:
             if chat["chat_id"] == wanted:
                 return chat
-        return next((chat for chat in chats if chat["title"].lower() == wanted.lower()), None)
+        # A service that does not say how a chat got its title is an older one: it has no automatic titles.
+        titled = (chat for chat in chats if automatic or not chat.get("auto_title"))
+        return next((chat for chat in titled if chat["title"].lower() == wanted.lower()), None)
 
     async def chats(self, user: Any, respond: Any) -> None:
         """``/chats``. Owner only."""
@@ -73,7 +80,7 @@ class HistoryViews:
         """Replay a chat into a new public thread of ``channel``. ``respond(text)`` answers the command. Owner only."""
         if await self._refuses_chats(user, respond):
             return
-        chat = await self._find_chat(wanted)
+        chat = await self._find_chat(wanted, automatic=True)
         messages = await self.service.get_json(f"/history/{quote(chat['chat_id'])}/messages") if chat else None
         if messages is None:
             await respond("No chat with that id. `/chats` lists them.")

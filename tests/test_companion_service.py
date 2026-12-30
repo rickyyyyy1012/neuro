@@ -668,8 +668,8 @@ async def test_history_endpoints(tmp_path: Path) -> None:
             status, chats = await get("/history/list")
             assert status == 200
             assert [c["chat_id"] for c in chats] == [new, old]  # newest first
-            assert set(chats[0]) == {"chat_id", "title", "updated_at", "message_count"}
-            assert chats[0]["title"] == "Companion" and chats[0]["message_count"] == 2
+            assert set(chats[0]) == {"chat_id", "title", "auto_title", "updated_at", "message_count"}
+            assert chats[0]["title"] == "Companion" and chats[0]["message_count"] == 2 and chats[0]["auto_title"] is False
             assert datetime.fromisoformat(chats[0]["updated_at"]) > datetime.fromisoformat(chats[1]["updated_at"])
 
             status, messages = await get(f"/history/{new}/messages")

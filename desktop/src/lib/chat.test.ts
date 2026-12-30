@@ -11,6 +11,8 @@ const A = "2026-12-23-1200";
 const B = "2026-12-23-1100";
 
 const chat = (chat_id: string, title: string, message_count = 2): ChatInfo => ({ chat_id, title, updated_at: "2026-12-23T12:00:00Z", message_count });
+/** A chat that the user began with these words, so they are its title. */
+const named = (chat_id: string, title: string): ChatInfo => ({ ...chat(chat_id, title), auto_title: true });
 const message = (role: "user" | "assistant", content: string, at = NOW, as?: string): HistoryMessage =>
   ({ ts: new Date(at).toISOString(), role, content, ...(as && { as }) });
 const reply = (fields: Partial<ReplyEvent> = {}): ChatAction => ({
@@ -178,6 +180,44 @@ describe("the chat of an event", () => {
     expect(findChat({ chats, activeChat: { chat_id: B, title: "Trip" } }, null).id).toBe(B);
     expect(findChat({ chats, activeChat: { chat_id: null, title: "Trip" } }, undefined).id).toBe(A);
     expect(findChat({ chats: null, activeChat: null }, null).id).toBeNull();
+  });
+
+  it("is never one that took this title from its first message", () => {
+    const own = named("2026-12-23-1300", "Companion");
+    const both = [own, chat(A, "Companion")];
+    expect(findChat({ chats: both, activeChat: null }, "Companion").id).toBe(A);
+    expect(findChat({ chats: both, activeChat: { chat_id: null, title: "Companion" } }, null).id).toBe(A);
+    expect(findChat({ chats: [own], activeChat: null }, "Companion")).toEqual({ id: null, title: "Companion" });
+  });
+
+  // Passes without the rule above too: it shows what that rule must leave alone.
+  it("is still such a chat by its id, and by title one from a service that does not say", () => {
+    const own = named("2026-12-23-1300", "Companion");
+    expect(findChat({ chats: [own, chat(A, "Companion")], activeChat: null }, own.chat_id)).toEqual({ id: own.chat_id, title: "Companion" });
+    expect(findChat({ chats: [{ ...own, auto_title: false }], activeChat: null }, "Companion").id).toBe(own.chat_id);
+    expect(findChat({ chats: [chat(A, "Companion")], activeChat: null }, "Companion").id).toBe(A);
+  });
+
+  it("keeps a channel's messages out of an open chat that begins with the channel's title", () => {
+    const own = named("2026-12-23-1300", "Companion");
+    const state = start(
+      { type: "listed", chats: [own, chat(A, "Companion"), chat(B, "Trip")] },
+      { type: "open", chatId: own.chat_id }, loaded([], NOW, own.chat_id),
+      fromDiscord(), reply({ input_source: "discord", request_id: "d1", chat_id: "Companion" }),
+    );
+    expect(shown(state)).toEqual(["u: hi @Companion", "n: hello @Companion"]);
+    expect(entriesOf(state).map((entry) => entry.chat?.id)).toEqual([A, A]);
+  });
+
+  it("does not take such a chat, when the list has it, for the one that a message named before", () => {
+    const waits = run(
+      initialState(),
+      { type: "listed", chats: [chat(B, "Trip")] }, { type: "status", activeChat: { chat_id: null, title: "Companion" } },
+      loaded([], NOW, B), fromDiscord(),
+    );
+    expect(entriesOf(waits)[0].chat).toEqual({ id: null, title: "Companion" });
+    const listed = run(waits, { type: "listed", chats: [named("2026-12-23-1300", "Companion"), chat(B, "Trip")] });
+    expect(entriesOf(listed)[0].chat).toEqual({ id: null, title: "Companion" });
   });
 });
 

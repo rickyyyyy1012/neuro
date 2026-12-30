@@ -17,6 +17,11 @@ Each chat file starts with a metadata line, followed by one message per line::
 empty chat) and ``message_count`` is derived by scanning the file, so appending
 never rewrites existing lines. Renaming rewrites the file's first line.
 
+A "New chat" takes its first user message as its title. Its metadata line then has ``"auto_title": true``, until somebody
+names the chat on purpose. A chat with that field shows its title like any other, but is not found by it (``find_titled``):
+a Discord channel finds its chat by the title, and a chat that only began with the same words must not get the channel's
+messages. A title that the chat was made with, or that was set by hand, has no such field, nor has a chat from before it existed.
+
 A reply that Neuro gave as one of a roleplay's characters also has ``"as": "<name>"``, and one in
 another voice than the usual one ``"personality": "<name>"`` (``core.personality``). A message that came with
 a picture has ``"image": true``; the picture itself is not kept.
@@ -81,6 +86,11 @@ def default_title(text: str, limit: int = TITLE_MAX_CHARS) -> str:
     return cut.rstrip(" .,;:-") + "…"
 
 
+def has_auto_title(meta: dict[str, Any]) -> bool:
+    """Whether a chat with this metadata line took its title from its first message. Nobody chose that title for it."""
+    return meta.get("auto_title") is True
+
+
 def one_line(text: str, limit: int) -> str:
     """``text`` on one line, cut hard at ``limit`` characters."""
     return " ".join(text.split())[:limit].rstrip()
@@ -93,6 +103,7 @@ class ChatInfo:
     created_at: datetime
     updated_at: datetime
     message_count: int
+    auto_title: bool = False  # the title is the chat's first message: shown, but the chat is not found by it
 
 
 class ChatHistory:
@@ -203,8 +214,9 @@ class ChatHistory:
         size, size_now = _add_line(path, _to_line(entry))
         self._keep_appended(chat_id, entry, size, size_now)
         if role == "user" and self.get_meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
+            title = default_title(content)
             try:
-                self.set_title(chat_id, default_title(content))
+                self.set_title(chat_id, title, auto=title != DEFAULT_TITLE)  # a message without words gave no title
             except OSError as exc:
                 # On Windows the file cannot be replaced while anything reads it, even our own backup. The message is
                 # saved, so the append has not failed: the next user message names the chat.
@@ -238,8 +250,12 @@ class ChatHistory:
             if item.get("type") != "meta" and item.get("role") in ("user", "assistant")
         ]
 
-    def set_title(self, chat_id: str, title: str) -> None:
-        """Rewrite the metadata line only: the message lines are kept byte for byte."""
+    def set_title(self, chat_id: str, title: str, *, auto: bool = False) -> None:
+        """Rewrite the metadata line only: the message lines are kept byte for byte.
+
+        A title is a name that somebody chose, and the chat is found by it from now on. ``auto``: it is what the chat
+        began with instead, and is marked so that ``find_titled`` leaves the chat out.
+        """
         path = self._path(chat_id)
         raw = path.read_bytes()
         meta = self.get_meta(chat_id)
@@ -248,6 +264,10 @@ class ChatHistory:
         else:
             meta = {"type": "meta", "id": chat_id, "created_at": self._now().isoformat()}
         meta["title"] = " ".join(title.split()) or DEFAULT_TITLE
+        if auto:
+            meta["auto_title"] = True
+        else:
+            meta.pop("auto_title", None)
         tmp = path.with_suffix(".jsonl.tmp")
         tmp.write_bytes(_to_line(meta) + raw)
         os.replace(tmp, path)
@@ -280,6 +300,7 @@ class ChatHistory:
             created_at=created,
             updated_at=updated or created,
             message_count=len(messages),
+            auto_title=has_auto_title(meta),
         )
 
     def list_chats(self) -> list[ChatInfo]:
@@ -297,9 +318,13 @@ class ChatHistory:
     # --------------------------------------------------------- active chat
 
     def find_titled(self, title: str) -> str | None:
-        """The most recent chat with this title. Never a roleplay: those are found by id only."""
+        """The most recent chat that was given this title. Never a roleplay: those are found by id only.
+
+        Nor a chat that took the title from its first message: it only began with these words, and must not get what
+        is meant for the chat of that name, such as a Discord channel's messages.
+        """
         for info in self.list_chats():
-            if info.title == title and self.roleplay_scenario(info.id) is None:
+            if info.title == title and not info.auto_title and self.roleplay_scenario(info.id) is None:
                 return info.id
         return None
 

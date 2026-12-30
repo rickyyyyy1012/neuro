@@ -233,8 +233,9 @@ function rescued(state: ChatState): ChatState {
 export function findChat({ chats, activeChat }: Pick<ChatState, "chats" | "activeChat">, name: string | null | undefined): ChatRef {
   if (!name && activeChat?.chat_id) return { id: activeChat.chat_id, title: activeChat.title };
   const wanted = name || activeChat?.title;
-  // Newest first, so of two chats with this title it is the one that the service takes.
-  const found = chats?.find((chat) => chat.chat_id === wanted) ?? chats?.find((chat) => chat.title === wanted);
+  // Newest first, so of two chats with this title it is the one that the service takes. Like the service, a title never finds a
+  // chat that took it from its first message: or a new chat that begins with the title of a channel's chat would be taken for that.
+  const found = chats?.find((chat) => chat.chat_id === wanted) ?? chats?.find((chat) => chat.title === wanted && !chat.auto_title);
   return found ? { id: found.chat_id, title: found.title } : { id: null, title: wanted ?? "unknown" };
 }
 

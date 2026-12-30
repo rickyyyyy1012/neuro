@@ -27,7 +27,9 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          ``{"chat_id", "title"}`` (where turns without a chat go; the id is null until that
                                          chat exists), ``chats_count``, and with backups on ``backup`` ``{"last_at", "error"}``
                                          (null: none yet, and nothing is wrong).
-- ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "updated_at", "message_count"}]``, newest first.
+- ``GET  /history/list?token=...``    -> ``[{"chat_id", "title", "auto_title", "updated_at", "message_count"}]``, newest
+                                         first. ``auto_title`` (true or false): the title is the chat's first message, and
+                                         nobody chose it. A title in ``[discord]`` or in a request never means such a chat.
 - ``GET  /history/{chat_id}/messages?token=...`` -> ``[{"ts", "role", "content"}]``; 404 if unknown.
 - ``POST /history/append`` ``{"chat_id", "speaker", "turns": [{"role", "content"}]}`` -> ``{"ok", "appended"}``: turns without a
                                          model call (the bot's slash commands). ``chat_id`` may be a title, as in a chat
@@ -164,6 +166,7 @@ from core.history import (
     SCENARIO_MAX_CHARS,
     SCENARIO_PREVIEW_CHARS,
     ChatHistory,
+    has_auto_title,
     is_chat_id,
     one_line,
 )
@@ -735,7 +738,8 @@ class CompanionService:
         return state["last_run"] if isinstance(state["last_run"], str) else None
 
     def _chat_titles(self) -> dict[str, str | None]:
-        """The id of every chat -> its title, None for a roleplay.
+        """The id of every chat -> the title that it is found by: None for a roleplay, and for a chat that took its
+        title from its first message (``ChatHistory.find_titled``).
 
         ``list_chats`` reads every message of every chat, which is too much for a status. This lists the folder, and reads
         the first line of what has changed since the last time.
@@ -750,7 +754,8 @@ class CompanionService:
             stamp = (info.st_mtime_ns, info.st_size)
             if known is None or known[0] != stamp:
                 meta = self.history.get_meta(chat_id)
-                known = (stamp, None if meta.get("mode") == ROLEPLAY_MODE else str(meta.get("title") or DEFAULT_TITLE))
+                by_id_only = meta.get("mode") == ROLEPLAY_MODE or has_auto_title(meta)
+                known = (stamp, None if by_id_only else str(meta.get("title") or DEFAULT_TITLE))
             seen[chat_id] = known
         self._titles = seen
         return {chat_id: title for chat_id, (_stamp, title) in seen.items()}
@@ -783,6 +788,7 @@ class CompanionService:
                 {
                     "chat_id": chat.id,
                     "title": chat.title,
+                    "auto_title": chat.auto_title,
                     "updated_at": chat.updated_at.isoformat(),
                     "message_count": chat.message_count,
                 }
