@@ -21,13 +21,12 @@ import re
 import sys
 from typing import Any
 
-from core.features._clock import zone_of
 from core.features._registry import FeatureContext
 from core.features.diary import fit, messages_of, newest_that_fit, read_entry, strip_cues
 from core.features.reminders import pending_for
 from core.files import read_if_there
 from core.learned import IMPRESSION
-from core.history import parse_ts
+from core.history import parse_ts, zone_of
 from core.memory import DEFAULT_IMPORTANCE, OWNER
 
 BRIEF_MAX_CHARS = 1800  # one Discord message is 2000

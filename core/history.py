@@ -436,10 +436,11 @@ def zone_of(now: datetime) -> tzinfo | None:
     """The time zone in which to show other moments to somebody for whom it is ``now``; for ``astimezone``.
 
     ``datetime.now().astimezone()`` knows only the PC's offset of today. A moment from before the clocks changed had another
-    one, so for that it is None: the PC's own zone.
+    one, so for that it is None: the PC's own zone. That offset has a name too; one without it, or another one, is somebody else's.
     """
-    fixed = isinstance(now.tzinfo, timezone)
-    return None if fixed and now.utcoffset() == now.astimezone().utcoffset() else now.tzinfo
+    here = now.astimezone()
+    ours = isinstance(now.tzinfo, timezone) and (now.utcoffset(), now.tzname()) == (here.utcoffset(), here.tzname())
+    return None if ours else now.tzinfo
 
 
 def _mtime(path: Path) -> datetime:

@@ -30,9 +30,8 @@ from typing import Any, NamedTuple
 
 from aiohttp import web
 
-from core.features._clock import zone_of
 from core.features._registry import FeatureContext, Route
-from core.history import parse_ts
+from core.history import parse_ts, zone_of
 
 DAY_ENDS = timedelta(hours=4)  # after midnight
 TRANSCRIPT_MAX_CHARS = 30_000  # about 7,500 tokens; the whole prompt must stay below 15,000

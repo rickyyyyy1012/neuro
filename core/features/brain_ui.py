@@ -34,10 +34,9 @@ import numpy as np
 
 from core import mood, quota, telemetry
 from core.features import brain_layout
-from core.features._clock import zone_of
 from core.features._registry import FeatureContext, Route
 from core.features.consolidation import MAX_IMPORTANCE, PINNED, read_topics
-from core.history import one_line, parse_ts
+from core.history import one_line, parse_ts, zone_of
 from core.learned import Learned
 from core.memory import DEFAULT_IMPORTANCE, OWNER
 

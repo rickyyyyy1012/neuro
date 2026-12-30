@@ -22,7 +22,8 @@ from core.features.brain_ui import BrainUI
 from core.features.diary import messages_of
 from core.features.episodes import Exchange, _line, build_input
 from core.features.reminders import ReminderStore
-from core.history import ChatHistory
+from core.history import ChatHistory, zone_of
+from ui.history import human_time
 
 HOUR = timedelta(hours=1)
 WINTER = datetime(2026, 10, 25, 20, 0, tzinfo=timezone.utc)  # 21:00 in Berlin, where it was still summer time until 3:00
@@ -110,8 +111,10 @@ def test_a_nightly_job_knows_when_last_night_was(now: datetime) -> None:
     assert latest_night(now, 3) == datetime(2026, 10, 25, 2, 0, tzinfo=timezone.utc)
 
 
-def test_which_zone_a_clock_has(now: datetime) -> None:
-    from core.features._clock import zone_of
+def test_the_chat_list_of_the_terminal_shows_the_time_it_was(now: datetime) -> None:
+    assert human_time(BEFORE, now) == "Yesterday 00:30"
 
+
+def test_which_zone_a_clock_has(now: datetime) -> None:
     own, named = timezone(5 * HOUR), ZoneInfo("Europe/Berlin")  # the first as in the other tests
     assert zone_of(now) is None and zone_of(now.astimezone(own)) is own and zone_of(now.astimezone(named)) is named

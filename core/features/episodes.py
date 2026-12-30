@@ -32,11 +32,10 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from core.features._clock import zone_of
 from core.features._registry import FeatureContext
 from core.features._retry import Backoff
 from core.features.consolidation import read_forgotten
-from core.history import ChatHistory, one_line, parse_ts
+from core.history import ChatHistory, one_line, parse_ts, zone_of
 from core.learned import Learned
 
 QUIET = timedelta(minutes=45)  # after this long without a message a conversation is over

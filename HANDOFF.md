@@ -83,7 +83,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   (`"false"`, `"no"`, `"off"`). A wrong `voice_listen` or `whisper_model` stops the bot instead: with the default it could listen to somebody.
 - **Files in use** (`core/files.py`): on Windows a file that another program has open raises PermissionError. That is not a missing or an empty file. Whatever is read
   to be written back goes through `read_if_there` (None only if there is none; else it tries again for 0.19 s and then raises) and `replace_text`,
-  and the caller comes back later. Taking it for empty, and writing that, was behind many of the bugs of 2026-12-30.
+  and the caller comes back later. In `core/learned.py` a job that writes what a model made of the old text reads that with `strict=True`. Taking it for empty, and writing that, was behind many of the bugs of 2026-12-30.
 - A damaged `vectors.db` stops the service and the terminal with a sentence that names `python -m core.restore`. The file is not touched.
 
 ## Brain, model and tools
@@ -132,7 +132,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Before the model call a turn takes about 60 ms with 1000 messages and 600 facts. Whatever is added there runs on every turn: measure it.
 - `build_contents` adds notes such as `[9 hours later, Friday 25 December, 08:30]` where the chat paused for an hour, and `[image]` for a past
   picture. They are never stored, and cut off if she copies them into a reply. Older moments are shown in the PC's own zone
-  (`zone_of` in `core/history.py`): `now` has only today's offset, which is wrong for what was before the clocks changed.
+  (`zone_of(now)` in `core/history.py`, never `now.tzinfo`): `now` has only today's offset, which is wrong for what was before the clocks changed.
 - `MEDIUM` lets the model skip the thinking, so the prompt itself asks it to work sums and dates out.
 - What the user said in a turn that failed is kept by the brain (5 per chat): it goes into the next prompt and is stored with the next
   answer. It is also in `memory/unanswered.json`, written on every change and read when the brain is created, so a restart of the service keeps
@@ -175,7 +175,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   switch. Forgetting a fact also hides the sentences that say the same. The forget tool cannot remove what is only in an episode,
   but the Memory page of the desktop app can (`/memory/episodes`: it hides them, and deletes nothing).
 - `recent.jsonl` belongs to the chat that is open in the terminal. `summary.md` is the owner's, guests have
-  `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person.
+  `summaries/<id>.md`; `core/features/guest_summary.py` rewrites each after 30 exchanges of that person. If Gemini's filters refuse the old summary, it
+  stays as it is and what came since goes into a second part, "Since then:", until all of it gets through again.
 - `core/features/consolidation.py` tidies the facts at night: merges, importance, topics, relations, notes. Only the prompt keeps
   paraphrased personal facts out of `notes_to_self.md`; the code catches names, ids and word-for-word copies.
 - A new fact does not wait for the night (`sort_new_facts`): at the next scheduler step a smaller call, source `sorting`, gives it topics, links and
@@ -190,7 +191,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   not in the backups.
 - A forget reaches the relationship note, the questions and the notes too: the next nightly pass gets the list, and a forget alone is a reason for one.
   Only notes on conversations from before the forgetting (`forgotten_at`) are hidden, not later news about the same subject.
-- Nightly jobs (`core/features/_retry.py`): without a network they try again after 5 minutes, after other failures ever more slowly. The reflection waits
+- Nightly jobs (`core/features/_retry.py`): without a network they try again after 5 minutes, after other failures ever more slowly. What Gemini's filters
+  refuse three times is sent in smaller portions, for summaries and facts by `Sieve`: an exchange that is refused alone, twice, with others getting through in
+  between, is dropped from what waits for the summary; such a fact is kept and recalled, but listed as `refused` in `consolidation.json` and not sent
+  again. To have it tried again, take its id out of there while the service is stopped. The reflection waits
   for 30 quiet minutes. The day of the diary ends at 4:00. Her questions rotate and expire (`curiosity_offers.json`).
 - What the owner says outright about how she should talk ("stop ending every message with a question") is a lesson at once: `correction` in the
   brain's schema, with their own words as evidence. It is marked `[you said]` in `lessons.md`: the nightly pass cannot drop or reverse it. It replaces one that says the same or the opposite. Not from guests, pictures, web turns or
@@ -200,7 +204,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `scripts/reflection_check.py` shows what the real model makes of two made-up days (2 requests): run it after a change to the prompt.
 - Other files in `memory/`: `diary/` (one entry per local day, never rewritten: delete the file to redo it), `persona_notes.md` (`/note`,
   written by the bot, may be edited by hand), `doc_vectors.db` (`/doc`, separate from the memory), `mood.json`, `brief_state.json`,
-  `unanswered.json` (what the brain keeps of failed turns; the service's alone, not in the backups).
+  `unanswered.json` (what the brain keeps of failed turns; the service's alone, not in the backups),
+  `summary_state.json` (failures of the summaries, only while there are any; no text, not in the backups).
 - fastembed and sentence-transformers give the same vectors. The latter is the stand-in on 3.15, for a terminal without a service.
 
 ## Discord text
@@ -237,7 +242,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `discord_bot/bot.py` is only the entry point and runs as `__main__`: never import it. `NeuroBot` is in `client.py`, `Bridge` in `bridge.py` (with
   its base classes in `bridge_*.py`), the commands in `commands.py`.
 - A repeating reminder is one entry: `due` only moves along `repeat`, `owed` is what is not posted yet. If several were missed, only the last
-  comes, marked late. A file with `"cancel": true` in `reminders_inbox/` takes one back.
+  comes, marked late. A file with `"cancel": true` in `reminders_inbox/` takes one back. `taken` in
+  `reminders.json` names what was taken in but whose file could not be deleted, cancel requests too.
 - Private reminders: if Discord refuses the direct message, the user is told once in the channel, without the text, and it is tried for
   about a day.
 
@@ -373,6 +379,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
     in `/history/list`: only the service never takes one for a channel's chat.
 - Left open by the review of 2026-12-30 (42 bugs, all fixed), all of them rare:
   - Desktop app: Retry after 3 minutes can still bring a second answer if several slow turns were queued.
+  - A lesson noted while `lessons.md` is in use for longer than 0.19 s is lost with a warning; the older ones stay. The notes of a nightly pass that wait for
+    a file in use are lost if the service restarts first; its facts are not.
+  - `core/features/reflection.py` has an older way with what the filters refuse: if they begin to refuse everything for hours, it can drop exchanges one by one.
+  - While the filters refuse the list of what was forgotten, `without_forgotten` compares words only: it can miss a paraphrase in the new summary.
   - Terminal: a chat that it deletes itself, without a service, does not reach the brain of a service that starts at that moment. If only the link drops while
     the service runs, it goes on locally beside it.
   - What is said in a call just before the bot itself closes is posted, but usually gets no answer.

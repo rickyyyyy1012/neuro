@@ -36,11 +36,10 @@ import sqlite3
 import sys
 from typing import Any
 
-from core.features._clock import zone_of
 from core.features._registry import FeatureContext
 from core.features._retry import MAX_BLOCKED, Backoff, is_blocked, latest_night, read_state
 from core.features.consolidation import CURRENT, is_pinned, read_forgotten
-from core.history import one_line, parse_ts
+from core.history import one_line, parse_ts, zone_of
 from core.learned import IMPRESSION, OWNER, Learned, read_lesson
 
 INPUT_MAX_CHARS = 40_000  # about 10,000 tokens; the whole prompt must stay below 15,000

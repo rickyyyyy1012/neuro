@@ -48,7 +48,7 @@ class HistoryResult:
 def human_time(moment: datetime, now: datetime | None = None) -> str:
     """'Today 14:30', 'Yesterday 09:15', 'Dec 18, 22:00' (this year), 'Dec 5, 2025' (older)."""
     now = (now or datetime.now().astimezone()).astimezone()
-    local = moment.astimezone(now.tzinfo)
+    local = moment.astimezone()  # not with the zone of ``now``: that is only the offset of today
     days = (now.date() - local.date()).days
     if days == 0:
         return f"Today {local:%H:%M}"
