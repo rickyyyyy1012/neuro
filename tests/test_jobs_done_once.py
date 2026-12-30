@@ -100,4 +100,69 @@ def test_one_that_could_not_be_saved_cancels_only_once(box: Box) -> None:
 # ----------------------------------------------------------- the daily brief
 
 
+async def test_the_brief_does_not_come_twice_if_its_state_is_in_use_at_the_start(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    sent: list[str] = []
+    in_use = False
+    now = START.astimezone(timezone(HOUR))
+
+    async def announce(text: str, _source: str, _chat_id: str) -> bool:
+        sent.append(text)
+        return True
+
+    context = FeatureContext(
+        AppConfig(brief=BriefSection(enabled=True, time_local="09:00"), discord=DiscordSection(active_chat_id="Companion", owner_user_id=USER)),
+        None, ChatHistory(tmp_path / "history"), memory_dir=tmp_path, logs_dir=tmp_path / "logs")
+    ReminderStore(tmp_path / "reminders.json", 50, clock=lambda: START).add(USER, 1, HOUR, "tea")
+    context.listening, context.announce = lambda: True, announce
+    await DailyBrief(context).tick(now)
+    assert len(sent) == 1
+    state = (tmp_path / "brief_state.json").read_bytes()
+
+    real = Path.read_text
+
+    def read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+        if in_use and path.name == "brief_state.json":
+            raise PermissionError(13, "in use")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(files.time, "sleep", lambda _s: None)
+    in_use = True
+    brief = DailyBrief(context)
+    for minute in range(5):
+        await brief.tick(now + minute * MINUTE)
+    assert len(sent) == 1 and (tmp_path / "brief_state.json").read_bytes() == state
+    assert capsys.readouterr().err.count("state not read") == 1
+    in_use = False
+    await brief.tick(now + HOUR)
+    assert len(sent) == 1
+    await brief.tick(now + 24 * HOUR)  # and the next day's comes
+    assert len(sent) == 2
+
+
 # ------------------------------------------------------- the memory is off
+
+
+async def test_no_conversation_is_noted_with_the_memory_off(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    class Model:
+        async def generate_json(self, *_args: Any, source: str, **_kw: Any) -> Any:
+            calls.append(source)
+            return {"points": []}
+
+    config = AppConfig()
+    memory = MemoryStore(config, embedder=lambda _text: [1.0, 0.0], embedding_dim=2, base_dir=tmp_path)
+    memory.learned.episodes_path.touch()
+    for number in range(6):
+        memory.learned.log_exchange("chat", f"message {number}", "ok", (START + number * MINUTE).isoformat())
+    feature = episodes.setup(
+        FeatureContext(config, Model(), None, memory, memory_dir=memory.memory_dir, logs_dir=memory.logs_dir), schema=object())
+    memory.enabled = config.memory.enabled = False  # as the settings page does it, without a restart
+    await feature.tick(START + 5 * HOUR)
+    assert calls == [] and len(memory.learned.waiting_exchanges()) == 6
+    memory.enabled = config.memory.enabled = True
+    await feature.tick(START + 5 * HOUR)
+    assert calls == ["episode"]
+    memory.close()

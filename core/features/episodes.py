@@ -268,7 +268,7 @@ class Episodes:
 
     async def tick(self, now: datetime) -> None:
         memory = self.ctx.memory
-        if self._running or not self.ctx.config.memory.summaries.enabled or memory is None or memory.connection is None:
+        if self._running or not self.ctx.config.memory.summaries.enabled or memory is None or not memory.enabled or memory.connection is None:
             return
         self._running = True
         try:

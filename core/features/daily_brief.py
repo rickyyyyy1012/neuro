@@ -25,6 +25,7 @@ from core.features._clock import zone_of
 from core.features._registry import FeatureContext
 from core.features.diary import fit, messages_of, newest_that_fit, read_entry, strip_cues
 from core.features.reminders import pending_for
+from core.files import read_if_there
 from core.learned import IMPRESSION
 from core.history import parse_ts
 from core.memory import DEFAULT_IMPORTANCE, OWNER
@@ -89,13 +90,17 @@ class DailyBrief:
         self.log_path = Path(ctx.logs_dir) / "brief.log"
         self._rng = rng or random.Random()
         self._unsaved = False
-        self._state = self._load_state()
+        self._state = State()
+        self._known: bool | None = None  # whether the state is that of the file; None: not tried yet
+        self._load_state()
         self._at = parse_time(ctx.config.brief.time_local)
         if ctx.config.brief.enabled and self._at is None:
             print("daily brief: [brief] time_local is not HH:MM, so there will be none", file=sys.stderr)
 
     async def tick(self, now: datetime) -> None:
         if not self.ctx.config.brief.enabled or self._at is None:
+            return
+        if not (self._known or self._load_state()):
             return
         if self._unsaved:
             self._save_state()
@@ -219,16 +224,23 @@ class DailyBrief:
 
     # --------------------------------------------------------------- files
 
-    def _load_state(self) -> State:
-        """A damaged file means that nothing was sent yet."""
+    def _load_state(self) -> bool:
+        """False if the file cannot be read now: it may say that today's was sent. A damaged one means that nothing was."""
         try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-            return State(
+            raw = json.loads(read_if_there(self.state_path) or "")
+            self._state = State(
                 str(raw["day"]), bool(raw["done"]), int(raw["failures"]), str(raw["retry_at"]), str(raw["text"]),
                 [str(name) for name in raw["sections"]], int(raw["fact_id"]),
             )
-        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
-            return State()
+        except OSError as exc:
+            if self._known is None:
+                print(f"daily brief: state not read ({type(exc).__name__}), trying again", file=sys.stderr)
+            self._known = False
+            return False
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            pass
+        self._known = True
+        return True
 
     def _save_state(self) -> None:
         tmp = self.state_path.with_name(self.state_path.name + ".tmp")
