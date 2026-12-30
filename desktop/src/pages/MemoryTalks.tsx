@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { type Api, ApiError, readProblem } from "../lib/api";
 import { ago, count, dateTime, number, parseTime, searchTalks, shorten, withForgotten } from "../lib/format";
@@ -34,6 +35,8 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
   const requests = useRef(0); // the answers to all but the last one are outdated
   const forgotten = useRef(gone); // for `load`, which goes on after an answer
   forgotten.current = gone;
+  const latest = useRef(api); // the service may be started again while one is asked
+  latest.current = api;
 
   const load = useCallback(async (from: Api) => {
     const request = ++requests.current;
@@ -69,12 +72,14 @@ export default function MemoryTalks({ query, also, onClear }: { query: string; a
         const others = lastList.episodes.filter(({ id }) => id !== talk.id);
         lastList = { ...lastList, episodes: forget ? others : withForgotten(others, list?.episodes ?? [], new Set([talk.id])) };
       }
-      setGone((old) => new Set(forget ? [...old, talk.id] : [...old].filter((id) => id !== talk.id)));
+      // At once, because `load` leaves out what is not known to be forgotten.
+      flushSync(() => setGone((old) => new Set(forget ? [...old, talk.id] : [...old].filter((id) => id !== talk.id))));
       if (!forget) toast("Remembered again.");
     } catch (error) {
       toast(PROBLEMS[error instanceof ApiError ? error.code : ""] ?? "Not done. Try again in a moment.", { bad: true });
     } finally {
       setBusy("");
+      if (latest.current) void load(latest.current);
     }
   };
 
