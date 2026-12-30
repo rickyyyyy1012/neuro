@@ -591,6 +591,8 @@ class ChatApp(App[None]):
             await self._read_link(service.link)
         finally:
             self._service = None
+            if self._pending_request is not None:
+                self._set_streaming(False)
             await service.link.close()
         self._refresh_service_status()
         self.notify("Companion service stopped — chatting locally", severity="warning", timeout=4)
