@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import time
@@ -24,7 +25,7 @@ from textual.worker import Worker, WorkerCancelled, WorkerFailed
 from core.clipboard import get_clipboard, set_clipboard
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, _read_toml, load_config, write_toml
 from core.files import while_in_use
-from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
+from core.history import ChatHistory, migrate_legacy_recent, parse_ts, write_recent_buffer
 from core.memory import MemoryStore
 from core.persona import roleplay_block
 from core.quota import daily_limit
@@ -39,6 +40,7 @@ __all__ = ["ChatApp", "PasteInput"]
 
 SPINNER_INTERVAL = 0.08
 CURSOR_INTERVAL = 0.5
+SERVICE_LOST = "Lost the connection to the companion service."
 REPLY_QUOTE_CHARS = 60  # how much of a replied-to Discord message is shown
 _REACTION = re.compile(r'\[(.+? reacted \S+) to your message: "(.*)"\]')  # built by discord_bot.bridge
 KEY_HINTS = "F1 settings  ·  F2 copy  ·  F3 theme  ·  F4 history  ·  ^N/^L new chat  ·  ^Q quit"
@@ -166,6 +168,8 @@ class ChatApp(App[None]):
         self._service: Any | None = None
         self._service_worker: Worker[None] | None = None
         self._pending_request: str | None = None  # request_id of the terminal message in flight
+        self._pending_text = ""  # what it says
+        self._pending_since = datetime.now(timezone.utc)  # when it was sent
         self.provider = provider
         self.config = config if config is not None else AppConfig()
         self.config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
@@ -591,18 +595,74 @@ class ChatApp(App[None]):
             await service.link.close()
         self._refresh_service_status()
         self.notify("Companion service stopped — chatting locally", severity="warning", timeout=4)
-        self._reload_chat()
+        if self._pending_request is not None:
+            self._lost_while_answering(await service.still_runs())
+        else:
+            self._reload_chat()
+
+    def _lost_while_answering(self, still_runs: bool) -> None:
+        """The link ended before the answer to our message came. The chat's file says whether the message went with it."""
+        text, self._pending_request = self._pending_text, None
+        self._set_streaming(False)
+        if self.messages and self.messages[-1]["role"] == "user":
+            self.messages.pop()
+        shown = self._reload_chat()
+        saved = self._what_was_saved(text)
+        if saved and any(entry["role"] == "assistant" for entry in saved):
+            return  # answered: both are on the screen now
+        if saved:
+            self._add_entry("error", f"{SERVICE_LOST} Your message is saved, but it has no answer.")
+        elif saved is None:
+            self._add_entry("error", f"{SERVICE_LOST} The chat cannot be read now, so your message may be lost.")
+        elif still_runs:
+            if shown:
+                self._add_entry("user", text)
+            self._add_entry("error", f"{SERVICE_LOST} It still runs, so the answer will be in this chat: restart the terminal to see it.")
+        else:
+            chat_input = self.query_one("#chat-input", PasteInput)
+            if chat_input.value:  # the next message is being typed
+                if shown:
+                    self._add_entry("user", text)
+                self._add_entry("error", f"{SERVICE_LOST} Your message was not answered.")
+            else:
+                chat_input.value = text
+                chat_input.cursor_position = len(text)
+                self._add_entry("error", f"{SERVICE_LOST} Your message is in the input box again.")
+        self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
+
+    def _what_was_saved(self, text: str) -> list[dict[str, str]] | None:
+        """Our last message in the chat's file and what came after it; [] if it is not there, None if nobody knows.
+
+        The service can have joined it with others that were sent right before or after it."""
+        if self.history is None or self.chat_id is None:
+            return []
+        try:
+            entries = while_in_use(lambda: self.history.load_entries(self.chat_id))
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return None
+        for n, entry in enumerate(entries):
+            at = parse_ts(entry["ts"])
+            if entry["role"] == "user" and at is not None and at >= self._pending_since and f"\n{text}\n" in f"\n{entry['content']}\n":
+                return entries[n:]
+        return []
 
     def _submit_via_service(self, link: Any, chat_input: Input, text: str) -> None:
         """Enter while attached: the service runs the turn (single writer)."""
         if link.closed:  # _read_service is about to fall back to local mode
             self.notify("Lost the companion service — press Enter again in a moment", severity="warning", timeout=3)
             return
+        if self.history is not None and (self.chat_id is None or not self.history.exists(self.chat_id)):
+            # The service would take a message for a chat that is gone into the main Discord chat.
+            if not self._new_chat():
+                return
+            self.notify("That chat is gone, so your message starts a new one", severity="warning", timeout=5)
         chat_input.value = ""
         self._add_entry("user", text)
         self.messages.append({"role": "user", "content": text})
         request_id = uuid.uuid4().hex
-        self._pending_request = request_id
+        self._pending_request, self._pending_text, self._pending_since = request_id, text, datetime.now(timezone.utc)
         self._set_streaming(True)  # "Thinking…" spinner until the reply arrives over the WS
         self._send_via_service(link, text, request_id)
 
@@ -613,7 +673,7 @@ class ChatApp(App[None]):
         except Exception:  # noqa: BLE001
             sent = False
         if not sent:
-            self._request_failed(request_id, "Could not reach the companion service.")
+            await link.close()  # ends _read_service, which says so and gives the message back
 
     def _request_failed(self, request_id: str, message: str) -> None:
         if self._pending_request != request_id:
@@ -629,13 +689,14 @@ class ChatApp(App[None]):
     async def _read_link(self, link: Any) -> None:
         try:
             async for event in link.events():
-                self._on_service_event(event)
+                try:
+                    self._on_service_event(event)
+                except Exception as exc:  # noqa: BLE001 - one event that cannot be shown is not a lost service
+                    self.notify(f"A message could not be shown ({type(exc).__name__})", severity="warning", timeout=4)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a dropped socket ends the reader
             pass
-        if self._pending_request is not None:
-            self._request_failed(self._pending_request, "Lost the connection to the companion service.")
 
     def _on_service_event(self, event: dict[str, Any]) -> None:
         """Render a server event: replies to any client, proactive turns, errors for us."""
@@ -689,16 +750,23 @@ class ChatApp(App[None]):
         self._refresh_counter()
         self.query_one("#chat-pane", TranscriptLog).scroll_end(animate=False)
 
-    def _reload_chat(self) -> None:
+    def _reload_chat(self) -> bool:
         """Back to the local path: re-read the active chat (the service wrote to it) and
-        rescope memory's recent buffer to it."""
-        if self.history is None or self.chat_id is None:
-            return
+        rescope memory's recent buffer to it. False if the screen stays as it is. Errors at the end of it stay visible."""
+        if self.history is None or self.chat_id is None or not self.history.exists(self.chat_id):
+            return False
         try:
-            if self.history.exists(self.chat_id):
-                self._show_chat(self.history.load_messages(self.chat_id))
+            messages = while_in_use(lambda: self.history.load_messages(self.chat_id))
         except (OSError, ValueError) as exc:
             self.notify(f"Could not reload chat: {exc}", severity="warning", timeout=3, markup=False)
+            return False
+        errors = []
+        while self.transcript and self.transcript[-1].kind == "error":
+            errors.append(self.transcript.pop().text)
+        self._show_chat(messages)
+        for error in reversed(errors):
+            self._add_entry("error", error)
+        return True
 
     async def action_quit(self) -> None:
         """Ctrl+Q: leave the companion service (it is only disconnected from, never stopped) and quit."""

@@ -181,6 +181,11 @@ class AttachedService:
 
     info: ServiceInfo
     link: TerminalLink
+    config: AppConfig
+
+    async def still_runs(self) -> bool:
+        """Whether only the link has ended. A service that stops takes its file away first."""
+        return await find_service(self.config) == self.info
 
 
 async def attach_terminal(config: AppConfig) -> AttachedService | None:
@@ -192,4 +197,4 @@ async def attach_terminal(config: AppConfig) -> AttachedService | None:
         link = await open_terminal_link(info.port, info.token)
     except Exception:  # noqa: BLE001 - e.g. 401 from a stale file: stay in local mode
         return None
-    return AttachedService(info=info, link=link)
+    return AttachedService(info=info, link=link, config=config)
