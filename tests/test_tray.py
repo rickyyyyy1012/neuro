@@ -85,6 +85,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
     bot_python.touch()
     monkeypatch.setattr(launcher.subprocess, "Popen", popen)
     monkeypatch.setattr(neuro_tray, "get_json", get_json)
+    monkeypatch.setattr(launcher, "CLOSING_TIMEOUT_S", 0.0)  # what answers here is there to stay, but has no file
     monkeypatch.setattr(neuro_tray, "live_pid", lambda _path: 77 if world.bot_alive else None)
     monkeypatch.setattr(neuro_tray, "wait_for_service", lambda _config, service: service.running)
     monkeypatch.setattr(neuro_tray, "BOT_COMMAND", (str(bot_python), "-m", "discord_bot.bot"))

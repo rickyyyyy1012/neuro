@@ -16,6 +16,7 @@ import sys
 from typing import Any
 
 BOT_LOCK_NAME = "bot.lock"  # in memory_dir: the pid of the running Discord bot
+HELPER_TIMEOUT_S = 5.0  # of send_ctrl_break: as long as Python may need to start
 _ERROR_ALREADY_EXISTS = 183
 _STILL_ACTIVE = 259
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -119,11 +120,14 @@ def send_ctrl_break(pid: int) -> None:
     Only a process attached to that console can send it, and a process has one console at a time: a helper
     process does it, so that ours keeps its own.
     """
-    done = subprocess.run(
-        [console_python(), "-m", "core.process_control", str(pid)], cwd=Path(__file__).resolve().parent.parent,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    try:
+        done = subprocess.run(
+            [console_python(), "-m", "core.process_control", str(pid)], cwd=Path(__file__).resolve().parent.parent,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=HELPER_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise OSError(f"could not send Ctrl+Break within {HELPER_TIMEOUT_S:g} s") from None
     if done.returncode:
         raise OSError(f"could not send Ctrl+Break (exit code {done.returncode})")
 

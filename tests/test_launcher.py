@@ -12,7 +12,7 @@ import uuid
 import pytest
 
 import launcher
-from core.config import AppConfig, PathsSection
+from core.config import AppConfig, PathsSection, ServiceSection
 from core.process_control import claim_single_instance, console_python
 from core.service_link import find_service, read_service_file, service_file
 
@@ -21,7 +21,8 @@ SLEEPER = (sys.executable, "-c", "import time; time.sleep(60)")
 
 @pytest.fixture
 def config(tmp_path: Path) -> AppConfig:
-    return AppConfig(paths=PathsSection(memory_dir=str(tmp_path / "memory"), logs_dir=str(tmp_path / "logs")))
+    return AppConfig(paths=PathsSection(memory_dir=str(tmp_path / "memory"), logs_dir=str(tmp_path / "logs")),
+                     service=ServiceSection(port=0))  # not the port of the real Neuro, which may run on this PC
 
 
 @pytest.fixture

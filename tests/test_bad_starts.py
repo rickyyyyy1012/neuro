@@ -15,7 +15,7 @@ import pytest
 from core import companion_service
 from core import restore as restore_module
 from core.backups import run_backup
-from core.config import AppConfig, PathsSection
+from core.config import AppConfig, PathsSection, ServiceSection
 from core.memory import DamagedMemory, MemoryStore
 import launcher
 
@@ -154,7 +154,8 @@ def test_a_restore_that_runs_right_now_is_left_alone(killed: Path) -> None:
 
 
 def test_the_launcher_says_why_the_chat_did_not_open(tmp_path: Path) -> None:
-    config = AppConfig(paths=PathsSection(memory_dir=str(tmp_path / "memory"), logs_dir=str(tmp_path / "logs")))
+    config = AppConfig(paths=PathsSection(memory_dir=str(tmp_path / "memory"), logs_dir=str(tmp_path / "logs")),
+                       service=ServiceSection(port=0))
 
     def chat() -> None:
         sys.exit("the memory is damaged")

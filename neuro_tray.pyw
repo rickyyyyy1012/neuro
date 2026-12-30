@@ -8,8 +8,6 @@ opened next to it and uses the same service. Log: ``logs/tray.log``.
 from __future__ import annotations
 
 from collections.abc import Callable
-from http.client import HTTPException
-import json
 import logging
 import os
 from pathlib import Path
@@ -17,20 +15,20 @@ import subprocess
 import sys
 import threading
 from typing import Any
-import urllib.request
 import webbrowser
 
 from core.config import AppConfig, load_config
 from core.process_control import BOT_LOCK_NAME, claim_single_instance, live_pid, send_ctrl_break
-from core.service_link import read_service_file, service_file
+from core.service_link import HEALTH_TIMEOUT_S, read_service_file, service_file
 from discord_bot.config import DiscordConfig, load_discord_config
-from launcher import BOT_PYTHON, ROOT, Background, default_service_command, stop_all, wait_for_service
+from launcher import (
+    BOT_PYTHON, ROOT, Background, answers_and_stays, default_service_command, get_json, stop_all, wait_for_service,
+)
 
 log = logging.getLogger("neuro_tray")
 
 TITLE = "Neuro"
 INSTANCE_NAME = "neuro-chat-tray"
-HEALTH_TIMEOUT_S = 1.0
 STATUS_TIMEOUT_S = 5.0
 WATCH_INTERVAL_S = 2.0
 ICON_SIZE = 32  # one of those in the file
@@ -41,8 +39,6 @@ NAMES = {SERVICE: "The companion service", BOT: "The Discord bot"}
 BOT_COMMAND = (str(BOT_PYTHON), "-m", "discord_bot.bot")
 LOGS = {SERVICE: "service.log", BOT: "discord_bot.log"}
 
-_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through a proxy: it is this PC
-
 
 class Hidden(Background):
     """A process with a hidden console of its own: the tray has none to share."""
@@ -52,16 +48,6 @@ class Hidden(Background):
 
     def _interrupt(self) -> None:
         send_ctrl_break(self.proc.pid)
-
-
-def get_json(url: str, timeout_s: float, token: str | None = None) -> Any | None:
-    """The answer to a GET, or None if there is no usable one."""
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
-    try:
-        with _http.open(request, timeout=timeout_s) as response:
-            return json.load(response)
-    except (OSError, HTTPException, ValueError):  # refused, timed out, not a 200, not JSON
-        return None
 
 
 def created_at(pid: int) -> float | None:
@@ -152,7 +138,7 @@ class Tray:
 
     def start(self) -> None:
         """Start what is not running yet."""
-        if self.service_is_up():
+        if answers_and_stays(self.config, self.service_is_up, self._quitting.is_set):
             log.info("using the service that is already running")
         else:
             with self._lock:
