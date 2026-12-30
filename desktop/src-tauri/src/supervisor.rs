@@ -301,6 +301,11 @@ impl Worker {
             self.service_problem =
                 Some(format!("The companion service did not get ready in time. See {}", log.display()));
         }
+        if found == Found::Gone && self.service.is_none() && self.waiting.take().is_some() {
+            // What was there at the start was a service on its way out: it answers for some seconds after the end has
+            // begun. One that has been up since then is left alone.
+            self.service_problem = self.start_service(&config).err();
+        }
         let state = match found {
             Found::Up(file) => {
                 self.last = Some(file);
@@ -525,6 +530,42 @@ mod tests {
         let info = supervisor.info();
         assert_eq!(info.state, State::Down);
         assert!(info.problem.unwrap().starts_with("The companion service did not get ready in time."));
+    }
+
+    #[test]
+    fn a_service_that_was_only_closing_at_the_start_is_replaced() {
+        let temp = TempDir::new();
+        let closing = FakeService::new();
+        write(temp.path(), closing.port, 1, "");
+        fs::remove_file(temp.path().join("memory/service.json")).unwrap(); // the first thing that goes
+        python_in(temp.path(), "service", "where.exe");
+        let (supervisor, mut worker) = worker(temp.path());
+        worker.start();
+        worker.check(&|| {});
+        assert!(worker.service.is_none(), "not beside one that still answers");
+
+        drop(closing);
+        worker.check(&|| {});
+        assert!(worker.service.is_some() && worker.waiting.is_some());
+        assert_eq!((supervisor.info().state, supervisor.info().problem), (State::Starting, None));
+        wait_for_end(&mut worker.service);
+    }
+
+    #[test]
+    fn a_service_that_cannot_be_started_is_tried_once() {
+        let temp = TempDir::new();
+        let closing = FakeService::new();
+        write(temp.path(), closing.port, 1, "");
+        python_in(temp.path(), "service", "where.exe");
+        fs::write(temp.path().join("logs"), "a file where the folder should be").unwrap();
+        let (supervisor, mut worker) = worker(temp.path());
+        worker.start();
+        drop(closing);
+        worker.check(&|| {});
+        assert!(worker.service.is_none() && worker.waiting.is_none());
+        let info = supervisor.info();
+        assert_eq!(info.state, State::Down);
+        assert!(info.problem.unwrap().starts_with("The companion service could not be started: "));
     }
 
     #[test]
