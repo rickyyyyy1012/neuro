@@ -173,14 +173,15 @@ class Reminders:
         only_them = discord.AllowedMentions(
             everyone=False, roles=False, users=[discord.Object(reminder.user_id)], replied_user=False
         )
-        await channel.send(f"⏰ <@{reminder.user_id}> {text}", allowed_mentions=only_them, **options)
+        # No link previews: Neuro may have set it, with an address that something she read talked her into.
+        await channel.send(f"⏰ <@{reminder.user_id}> {text}", allowed_mentions=only_them, suppress_embeds=True, **options)
 
     async def _post_private(self, reminder: Reminder) -> bool:
         """True if it is done with: sent, or refused too often. Other errors are raised, and tried again soon."""
         try:
             async with asyncio.timeout(SEND_TIMEOUT_S):
                 user = self.bot.get_user(reminder.user_id) or await self.bot.fetch_user(reminder.user_id)
-                await user.send(f"⏰ Reminder: {reminder.text}{self._late(reminder)}", nonce=self._nonce(reminder))
+                await user.send(f"⏰ Reminder: {reminder.text}{self._late(reminder)}", nonce=self._nonce(reminder), suppress_embeds=True)
             return True
         except (discord.NotFound, discord.Forbidden) as exc:
             log.warning("the direct message of reminder %d was refused (%s)", reminder.id, type(exc).__name__)

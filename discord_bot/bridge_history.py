@@ -101,7 +101,7 @@ class HistoryViews:
             text = message["content"]
             if message["role"] == "user":
                 text = f"**{user.display_name}:** {text}"
-            if not await send(thread, text):
+            if not await send(thread, text, no_previews=True):  # nobody clicked on the links in it
                 await send(thread, f"Import stopped after {done} of {len(messages)} messages.")
                 return
         await send(thread, f"*{IMPORT_FOOTER}*")

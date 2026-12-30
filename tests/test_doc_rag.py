@@ -316,7 +316,7 @@ class FakeInteraction:
         self.followup = types.SimpleNamespace(send=self._send)
         self.extras: dict[str, Any] = {}
 
-    async def _send(self, text: str, *, ephemeral: bool = False) -> None:
+    async def _send(self, text: str, *, ephemeral: bool = False, suppress_embeds: bool = False) -> None:
         self.said.append(text)
 
     async def _defer(self, *, thinking: bool = False) -> None:

@@ -59,7 +59,7 @@ class RoleplayThreads:
         self.roleplays.add(
             thread.id, chat_id=chat["chat_id"], title=title, scenario_preview=one_line(scenario, SCENARIO_PREVIEW_CHARS)
         )
-        await send(thread, f"**{title}**\n_{scenario}_\n\nSet the scene — or I can open it for you.")
+        await send(thread, f"**{title}**\n_{scenario}_\n\nSet the scene — or I can open it for you.", no_previews=True)
         await respond(f"Roleplay started → {thread.mention}")
 
     async def rp_status(self, channel: Any, respond: Any) -> None:

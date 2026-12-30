@@ -602,7 +602,7 @@ class FakeInteraction:
     async def _defer(self, *, thinking: bool = False) -> None:
         self.log.append(("defer", thinking))
 
-    async def _followup(self, text: str) -> None:
+    async def _followup(self, text: str, *, suppress_embeds: bool = False) -> None:
         self.log.append(("followup", text))
 
 

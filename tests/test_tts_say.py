@@ -153,7 +153,7 @@ class FakeInteraction:
         self.followup = types.SimpleNamespace(send=self._send)
         self.extras: dict[str, Any] = {}
 
-    async def _send(self, text: str, *, ephemeral: bool = False, file: Any = None) -> None:
+    async def _send(self, text: str, *, ephemeral: bool = False, file: Any = None, suppress_embeds: bool = False) -> None:
         if file is not None and self.upload_error is not None:
             raise self.upload_error
         self.sent.append((text, None if file is None else (file.filename, file.fp.read())))

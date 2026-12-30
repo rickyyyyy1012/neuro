@@ -41,7 +41,7 @@ class Channel:
         self.sent: list[tuple[str, Any]] = []
         self.nonces: list[str | None] = []
 
-    async def send(self, text: str, *, allowed_mentions: Any = None, nonce: str | None = None) -> None:
+    async def send(self, text: str, *, allowed_mentions: Any = None, nonce: str | None = None, suppress_embeds: bool = False) -> None:
         if self.errors:
             raise self.errors.pop(0)
         self.sent.append((text, allowed_mentions))

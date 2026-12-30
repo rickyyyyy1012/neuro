@@ -118,7 +118,9 @@ class NeuroBot(discord.Client):
         await interaction.response.defer(thinking=True)
 
         async def respond(text: str, **extra: Any) -> None:  # ``file=discord.File(...)``
-            await interaction.followup.send(text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…", **extra)
+            # Without link previews, as in ``Bridge``: the text can be by the model, or from a file.
+            await interaction.followup.send(text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…",
+                                            suppress_embeds=True, **extra)
             interaction.extras[REPLY_KEY] = text  # for the command log
 
         try:

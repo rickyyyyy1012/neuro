@@ -267,7 +267,7 @@ class FakeInteraction:
     async def _defer(self, *, thinking: bool = False) -> None:
         pass
 
-    async def _send(self, text: str) -> None:
+    async def _send(self, text: str, *, suppress_embeds: bool = False) -> None:
         self.sent.append(text)
 
 
