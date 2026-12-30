@@ -79,7 +79,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 ## Brain, model and tools
 
 - A turn asks for one JSON object: `reply, mood_delta, new_memory, react`. The prompt has the chat's last 60 messages (`HISTORY_TURNS`), matching facts,
-  the summary, notes and the time. History, memory and mood are written only after a valid reply.
+  the summary, notes and the time. History, memory and mood are written only after a valid reply; a turn
+  that fails writes only what the user said to `memory/unanswered.json`.
 - Vocal cues such as `[laugh]` are limited in code (`enforce_cues`), and old ones are stripped from the prompt, because the model
   cannot count its own.
 - **Written and spoken:** a reply to something typed (`WRITTEN_SOURCES`) may have lines, short lists, links and code, up to `max_reply_chars` (1800), and has
@@ -121,8 +122,18 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `build_contents` adds notes such as `[9 hours later, Friday 25 December, 08:30]` where the chat paused for an hour, and `[image]` for a past
   picture. They are never stored, and cut off if she copies them into a reply.
 - `MEDIUM` lets the model skip the thinking, so the prompt itself asks it to work sums and dates out.
-- What the user said in a turn that failed is kept in the brain's memory (5 per chat): it goes into the next prompt and is stored with the next
-  answer. A restart loses it. After `busy`, `timeout` or without a service, the bot keeps it instead: each case has one owner, or it is there twice.
+- What the user said in a turn that failed is kept by the brain (5 per chat): it goes into the next prompt and is stored with the next
+  answer. It is also in `memory/unanswered.json`, written on every change and read when the brain is created, so a restart of the service keeps
+  it. Entries more than 24 hours from now, of a chat that is gone, that make no sense, or that the chat has since (answered, but the file
+  could not be told) are left out. A file that is in use at the start is read by the next turn, and nothing is written over it before. The
+  file is written after the chat has the messages, so a service that stops in between doubles nothing. Only the service writes it, and it is
+  not in the backups. After `busy`, `timeout` or without a service, the bot keeps the message instead: each case has one owner, or it is there twice.
+- The old conversations are searched through `CompanionBrain._episodes`: if the database or the embedding model fails there, the turn goes on
+  without them and prints `brain warning: could not search the old conversations (<type>)`. After a turn each of the five notes (her questions,
+  the summary, the episodes, the lesson, the reflection) is written by itself (`_noting`): one whose file is in use costs a warning, not the others.
+- `ChatHistory.append` tries a chat file that another program has open again: PermissionError only, six waits from 2 ms to 100 ms
+  (`_IN_USE_WAITS_S`, 0.19 s in all, on the event loop), and never after a part of the line reached the file, so nothing is written twice. A
+  "New chat" whose title cannot be set keeps its message and is named by the next user message.
 - **Personalities** (`core/personality.py`, `/personality`): the default is in the code, the user's own are in `memory/personalities.toml` (read at start). Only who she is and how she talks differs; the output rules in `core/persona.py` are
   shared. The brain reads `memory/personality.json` on every turn. The history notes the voice of each reply; while one in another voice is
   among the 60 messages, the prompt tells her not to copy it (`SWITCHED_PROMPT`), else a dry chat stays dry. The command is not recorded in
@@ -174,16 +185,20 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - A lesson must start with "Do" or "Do not". With a separate field for it, the model wrote "Avoid: Respect their boundaries".
   `scripts/reflection_check.py` shows what the real model makes of two made-up days (2 requests): run it after a change to the prompt.
 - Other files in `memory/`: `diary/` (one entry per local day, never rewritten: delete the file to redo it), `persona_notes.md` (`/note`,
-  written by the bot, may be edited by hand), `doc_vectors.db` (`/doc`, separate from the memory), `mood.json`, `brief_state.json`.
+  written by the bot, may be edited by hand), `doc_vectors.db` (`/doc`, separate from the memory), `mood.json`, `brief_state.json`,
+  `unanswered.json` (what the brain keeps of failed turns; the service's alone, not in the backups).
 - fastembed and sentence-transformers give the same vectors. The latter is the stand-in on 3.15, for a terminal without a service.
 
 ## Discord text
 
 - `[discord] channels` maps a channel id to a chat title. A Discord turn finds that chat by title or creates it. Turns without a chat go to
   `active_chat_id`. Answers go back to the channel that asked; the terminal mirror goes to `chat_channel_id`.
-- Titles never resolve to a roleplay, so one called "Companion" cannot take over a channel.
+- Titles never resolve to a roleplay, so one called "Companion" cannot take over a channel. Nor to a chat that took its title from its first
+  message: that title is marked `"auto_title": true` in the first line of the chat file (`find_titled` leaves the chat out) and in
+  `GET /history/list`, where the bot (for a channel's chat, not for `/import`) and the desktop app leave it out too. A title set by hand
+  removes the mark; a chat from before has none and is found as before.
 - Every slash command except `/personality`, and its answer, become two messages of the channel's chat, without a model call. They take
-  up some of the 60 messages in a prompt. `ChatHistory` keeps chats in memory until the file changes: do not change what `_read_lines` returns. `POST /history/append` never creates a chat, and a failed append is not tried again, because it
+  up some of the 60 messages in a prompt. `ChatHistory` keeps chats in memory until the file changes: do not change what `_read_lines` returns. `POST /history/append` never creates a chat, and the bot does not send a failed append again, because it
   may have been written.
 - An emoji on her message is feedback: it goes to the chat and the nightly reflection, without a model call or a reply, and past the queue.
 - When the bot's connection ends, the service drops what it asked, unless a tool was used, and the bot asks again when it is back. So a restart
@@ -191,7 +206,11 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - What Gemini's filters stop, or what is too long, is dropped: in the next prompt it would make that one fail too.
 - Posting is tried again for about 3 minutes, with a nonce, so that nothing is there twice. Messages of the owner from while the bot was away
   (24 h) get one answer (`_catch_up`), unless the chat has them already. What was dealt with is in `memory/discord_handled.json` (ids only), not guessed from her last
-  post: a reminder that came first hid them. The bot waits for the network and the service instead of ending.
+  post: a reminder that came first hid them. The mark stays behind the oldest message that still waits: a turn without its answer, what the bot keeps, and a message
+  that is still being taken in (`Bridge._arriving`). `Bridge._done` has how far the rest is dealt with. The next bot reads back to the mark
+  (without one: 20 messages) and asks what comes after the last message that the chat has, and what was written before that with words and
+  is not in the chat. So what the bot keeps itself is found again after a restart, but only for the owner in a mapped channel: there it says
+  `KEPT`, in a roleplay thread or to a guest `KEPT_FOR_NOW` ("… but a restart loses it"). A post that ends with either sentence is no answer. The bot waits for the network and the service instead of ending.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
 - Messages of one channel go to the service in their order (a lock per channel, up to the send), also if the first has a slow picture.
 - A posted reminder that is not private goes into that channel's chat, so that she knows what "done" is about. One whose channel is gone comes in the main
@@ -308,12 +327,23 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - In the desktop app, labels such as "Discord · Sam" are missing for messages that came while the app was not running: the history does not
   have them.
-- Found on 2026-12-26 and reproduced with fakes, not fixed yet. In each of them a message or a correction can get lost, all of them rarely:
-  - `core/brain.py`: `episodes_block` runs outside the `try` that keeps a failed message. If the memory search fails, every turn of the owner fails and is not kept.
-  - `core/brain.py`, `_learn_from`: five files are written in one `try`. If the first is in use, the correction after it is lost.
-  - `core/history.py`, `append`: a chat file that another program locks for a moment loses the exchange. And a new chat whose first message is exactly the
-    title of a Discord chat gets that name, and the channel's messages from then on.
-  - `discord_bot/bridge.py`, `client.py`: "I kept what you wrote" is not true after a restart, and the mark for what is handled can pass a message that still waits.
+- Four ways to lose a message or a correction were fixed on 2026-12-30 (`docs/history.md`). Found on the way and still open, all of them rare:
+  - `core/brain.py`, `_turn`: what runs before its `try` (`find_titled` on a chat file that cannot be read, `_facts`, `MoodState.load`) can fail
+    the turn without keeping the message, and the bot then says "I kept what you wrote" all the same: it cannot tell from the error code.
+  - `core/brain.py`: the brain keeps 5 messages per chat and for 24 hours, and a later message that Gemini's filters stop drops what was
+    kept before it. The bot has said "I kept what you wrote" for each.
+  - `core/brain.py`, `_turn`: a chat file that stays in use for longer than the 0.19 s of `append` loses that exchange, and what was kept
+    for it, with a warning. Each message waits that long on the event loop, so such a turn can hold it for up to 1.3 s.
+  - `core/learned.py`, `change_lessons`: an unreadable `lessons.md` counts as empty, so a correction noted just then replaces the older lessons.
+  - `core/history.py`, `append`: if the first line of a chat cannot be read at that moment, the chat counts as a "New chat" and is renamed after
+    the message.
+  - `discord_bot/bridge.py`, `_unanswered`: a waiting message without words (a picture, a voice note) that is older than one the chat has is
+    still not asked by the next bot. One with words that got an error which nobody keeps is asked once more, if an older one waited when
+    the bot stopped. A late message that the brain kept and the next bot asks again is in the chat twice (the note of how late differs).
+  - `discord_bot/client.py`: a message that comes after a new gateway session but before `on_ready` can move the mark past what was missed
+    in the outage. More than `REMEMBERED_REQUESTS` waiting turns drop the oldest without a word.
+  - The bot compares chat titles without regard to case and the service with it, and neither the bot nor the desktop app can tell a roleplay
+    in `/history/list`: only the service never takes one for a channel's chat.
 - Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service has no fallback for them.
 - `discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening goes on; the cause is unknown.
 - The history does not store who spoke, so everyone in a channel shares its last messages in the prompt.

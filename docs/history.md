@@ -70,6 +70,10 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
 - **Minimalist sidebar and palette** (2026-12-27): replaced the glowing left edge on the active sidebar item, `Ctrl+K` search palette row, Settings section, and Chat row with a pale-blue
   (`#cfe8ff`) rounded rectangle and faint glow, dropped the double backdrop blur and spring animations in the palette with a smooth fade in/out, and hid the Brain page's 3D canvas behind non-Mind tabs.
 - **Expanded search and transitions** (2026-12-27): `Ctrl+K` now searches quick actions, chats, settings (jumping straight to the field), and up to 8 memories with hints; added `.tab-enter` / `details-in` transitions across Memory, Backups, Chat, Status, and Brain tabs.
+- **Nothing lost** (2026-12-30): the four rare ways to lose a message or a correction that the second look had found. A memory search that fails no longer
+  fails the turn; each note after a turn is written by itself; a chat file in use is tried again; a chat that only began with the title of a channel's chat
+  no longer takes the channel over (`auto_title`); what the brain keeps of a failed turn is in `memory/unanswered.json` and survives a restart; the bot's mark
+  stays behind what waits, and the bot promises to keep only what a restart keeps.
 
 There were no phases 12b, 18 and 19 in the documents.
 
