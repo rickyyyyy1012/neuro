@@ -185,6 +185,7 @@ MAX_WAITING_PIECES = 15  # the same for one that will share a turn with the last
 TURN_TIMEOUT_S = 120.0  # everybody waits for a turn, so one that hangs must end. The slowest good answer so far took 52 s
 SEND_TIMEOUT_S = 5.0  # a client that takes nothing for this long is dropped
 STOP_TURN_S = 5.0  # what a turn that changed something gets to finish when the service stops. The launcher kills after 10 s
+STOP_REQUESTS_S = 1.5  # what an HTTP request gets then, such as /diary/today; aiohttp waits twice that long
 KEEP_ANSWERS_S = 600.0  # how long a reply waits for the bot that asked for it
 MAX_ANSWERS = 20  # that are remembered for that
 TYPED_SOURCES = ("terminal", "discord")  # a turn of these starts over with what is typed next
@@ -237,6 +238,13 @@ class Brain(Protocol):
 class TTS(Protocol):
     async def synthesize(self, text: str, voice_id: str | None = None) -> bytes: ...
     def stream(self, text: str, voice_id: str | None = None) -> AsyncIterator[bytes]: ...
+
+
+class Workers(ThreadPoolExecutor):
+    """The threads of ``asyncio.to_thread``. ``asyncio.run`` does not wait for them when the service ends: see ``main``."""
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        super().shutdown(wait=False, cancel_futures=True)
 
 
 class Speech:
@@ -535,7 +543,7 @@ class CompanionService:
         host = self.config.service.host
         if host not in LOOPBACK_HOSTS:
             raise ValueError(f"[service] host must be one of {', '.join(LOOPBACK_HOSTS)}, not {host!r}")
-        self._runner = web.AppRunner(self.make_app())
+        self._runner = web.AppRunner(self.make_app(), shutdown_timeout=STOP_REQUESTS_S)
         await self._runner.setup()
         site = web.TCPSite(self._runner, host, self.config.service.port if port is None else port)
         await site.start()
@@ -1456,7 +1464,7 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
     loop.set_exception_handler(ignore_lost_connections)
     # Requests that nobody waits for any more keep their thread for up to 30 s. The usual 8 threads would run out while Google is
     # slow and the user adds to a message, and the next request would have to wait for one.
-    loop.set_default_executor(ThreadPoolExecutor(32, "worker"))
+    loop.set_default_executor(Workers(32, "worker"))
     # Before numpy is imported: for each processor OpenBLAS sets aside 30 MB, for matrices far larger than any here.
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     ahead: list[Callable[[], Any]] = []
@@ -1534,9 +1542,29 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
                 await result
 
 
-if __name__ == "__main__":  # pragma: no cover
+def main() -> None:  # pragma: no cover - exercised via subprocess test
+    """Run the service, and end the process as soon as everything is put away.
+
+    Python would wait for every thread first, and one that waits for Gemini takes up to 30 s (120 s in the background): the
+    launcher kills after 10. Nothing in a thread has to finish. They ask Gemini, load, read, embed or compute. Memory, history
+    and backups are written on the event loop, and a key is stored within the request that ``stop`` waits for.
+    """
     stop_on_ctrl_break()
+    args = _parse_args()
+    code = 1
     try:
-        sys.exit(asyncio.run(_serve(_parse_args())))
+        code = asyncio.run(_serve(args))  # its end cancels what still waits for a thread, which logs those requests
     except KeyboardInterrupt:
-        sys.exit(0)
+        code = 0
+    except Exception:  # noqa: BLE001 - as Python would print it
+        traceback.print_exc()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):  # there is none, or nobody reads it any more
+            pass
+    os._exit(code)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
