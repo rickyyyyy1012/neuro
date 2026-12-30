@@ -426,6 +426,7 @@ class NeuroBot(discord.Client):
                 await asyncio.gather(task, return_exceptions=True)
         if self.bridge.voice.voice_client is not None:
             await self.bridge.leave_voice()  # before the socket closes
+        await self.bridge.finish_speech()
         await self.service.close()
         self.bridge.stop_waiting()
         self.bridge.stop_all_typing()

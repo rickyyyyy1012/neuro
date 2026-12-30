@@ -47,6 +47,7 @@ REPLY_QUOTE_CHARS = 300  # how much of a replied-to message is sent along
 # first, also for a message behind the five turns that can wait and the one that runs: this is only for a service that hangs.
 TYPING_TIMEOUT_S = 780.0
 SERVICE_LOST_S = 30.0  # how long a service that went away may take to come back before the user hears of it
+LAST_WORDS_S = 3.0  # how long the bot, when it closes, waits for what was just said in the call
 UNREAD_S = 24 * 3600.0  # how long a message that got no answer waits for the service, or the next one of the same person
 LATE_START = "[written "  # the remark before such a message begins with this
 OLD_PICTURE = "[the picture is from then, not from now]"
@@ -684,6 +685,10 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         if not await self._send_turn(text, channel, speaker, message=posted[0] if posted else None, chat_id=chat_id,
                                      image=image, own=own, source="discord-voice"):
             await send(channel, SERVICE_DOWN)
+
+    async def finish_speech(self) -> None:
+        """The bot closes: what was said last in the call is still taken in, if that does not take long."""
+        await self.voice.receiver.finish(LAST_WORDS_S)
 
     async def _speak_reply(self, reply_id: str, number: int, *, spoken_turn: bool = False) -> None:
         def wanted() -> bool:  # no newer reply, and not muted in the meantime

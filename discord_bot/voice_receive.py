@@ -41,6 +41,7 @@ BARGE_RMS = 300  # while the bot speaks a frame must be louder than SPEECH_RMS t
 BARGE_IN_S = 0.4  # this much of it interrupts her; less is a cough, and is dropped
 TICK_S = 0.1
 MAX_WAITING = 4  # sentences waiting for Whisper
+FINISH_S = 30.0  # after a call: how long what was said in it may still take
 MAX_FILE_S = 300  # only the start of a longer file is transcribed: 10 MB of Opus can be hours
 
 Transcribe = Callable[[bytes], str]
@@ -230,7 +231,7 @@ class Whisper:
 class VoiceReceiver:
     """Listens in the bot's call and reports what people say who may talk to Neuro.
 
-    The Whisper model is in memory only while the bot is in a call and listening.
+    The Whisper model is in memory only while the bot is in a call and listening, and until what was said there is transcribed.
     What someone says while the bot is speaking, or ``ECHO_TAIL_S`` after, interrupts her once there are ``BARGE_IN_S`` of loud
     speech, and is then heard from its first word. Less than that is dropped, and so is everything with ``barge_in`` off.
     A sentence that began before she spoke is always heard.
@@ -256,7 +257,10 @@ class VoiceReceiver:
         self._began_over_bot: set[int] = set()  # whose sentence began while she spoke; one that began before is never dropped
         self._deaf_until = 0.0
         self._sentences: asyncio.Queue[tuple[int, str, bytes, float]] = asyncio.Queue(MAX_WAITING)
-        self._tasks: list[asyncio.Task[None]] = []
+        self._ticker: asyncio.Task[None] | None = None
+        self._worker: asyncio.Task[None] | None = None  # transcribes what is in ``_sentences``
+        self._transcribing: set[asyncio.Task[None]] = set()  # the workers that are at a sentence now
+        self._finishing: set[asyncio.Task[None]] = set()  # wait for the workers of calls that have ended
         self._turn: SpokenTurn | None = None  # the last sentence that became a turn, until its answer is heard
 
     def take_turn(self) -> SpokenTurn | None:
@@ -292,7 +296,10 @@ class VoiceReceiver:
         return {"self_deaf": False, "cls": voice_recv.VoiceRecvClient}
 
     def start(self, voice_client: Any) -> None:
-        """Listen on a client that was connected with ``connect_options``. Does nothing if that said deafened."""
+        """Listen on a client that was connected with ``connect_options``. Does nothing if that said deafened.
+
+        What was said in an earlier call may still be transcribed: this one's sentences come after it.
+        """
         self.stop()
         if not hasattr(voice_client, "listen"):
             return
@@ -305,23 +312,58 @@ class VoiceReceiver:
 
         voice_client.listen(make_sink(self.config, lambda *frame: loop.call_soon_threadsafe(self.hear, *frame)),
                             after=stopped)
-        self._tasks = [asyncio.create_task(self._tick_loop()), asyncio.create_task(self._transcribe_loop())]
+        self._ticker = asyncio.create_task(self._tick_loop())
+        self._worker = asyncio.create_task(self._transcribe_loop(self._sentences, tuple(self._finishing)))
         log.info("listening in the call (%s)", self.config.listen_mode)
 
     def stop(self) -> None:
-        for task in self._tasks:
-            task.cancel()
-        client, self._client, self._tasks = self._client, None, []
+        """Stop listening now. Every sentence that was complete by then is still transcribed and passed on, and then Whisper is freed."""
+        if self._ticker is not None:
+            self._ticker.cancel()
+        client, self._client, self._ticker = self._client, None, None
         self._people.clear()
         self._last_frame.clear()
         self._over_bot.clear()
         self._began_over_bot.clear()
         self._turn = None
-        self._sentences = asyncio.Queue(MAX_WAITING)
         if client is not None and client.is_listening():
             client.stop_listening()
-        if self.whisper is not None:
+        worker, self._worker = self._worker, None
+        if worker is not None and worker not in self._transcribing and self._sentences.empty():
+            worker.cancel()
+        elif worker is not None:
+            finishing = asyncio.create_task(self._finish(self._sentences))
+            self._finishing.add(finishing)
+            finishing.add_done_callback(lambda task: self._finished(task, worker))
+        self._sentences = asyncio.Queue(MAX_WAITING)
+        self._unload_if_unused()
+
+    @staticmethod
+    async def _finish(sentences: asyncio.Queue[Any]) -> None:
+        try:
+            async with asyncio.timeout(FINISH_S):
+                await sentences.join()
+        except TimeoutError:
+            log.warning("what was said last in a call took too long to transcribe: it is dropped")
+
+    def _finished(self, task: asyncio.Task[None], worker: asyncio.Task[None]) -> None:
+        """Also if it was given up. A thread in which Whisper hangs cannot be stopped, but nobody listens to it any more."""
+        worker.cancel()
+        self._finishing.discard(task)
+        self._unload_if_unused()
+
+    def _unload_if_unused(self) -> None:
+        """Not while the bot listens in another call by now, or still transcribes."""
+        if self.whisper is not None and self._client is None and not self._finishing:
             self.whisper.unload()
+
+    async def finish(self, within_s: float) -> None:
+        """The bot closes: wait this long for what was said last, and drop the rest."""
+        if self._finishing:
+            _, late = await asyncio.wait(self._finishing, timeout=within_s)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
 
     # -------------------------------------------------------------- hearing
 
@@ -385,14 +427,19 @@ class VoiceReceiver:
             await asyncio.sleep(TICK_S)
             self.tick()
 
-    async def _transcribe_loop(self) -> None:
+    async def _transcribe_loop(self, sentences: asyncio.Queue[tuple[int, str, bytes, float]], before: tuple[asyncio.Task[None], ...]) -> None:
+        """``before`` is what is still finishing from earlier calls."""
         if self.whisper is not None:
             try:
                 await asyncio.to_thread(self.whisper.load)
             except Exception as exc:  # noqa: BLE001 - e.g. the download failed; the first sentence tries again
                 log.error("could not load the Whisper model (%s)", type(exc).__name__)
+        if before:
+            await asyncio.wait(before)
+        this: Any = asyncio.current_task()
         while True:
-            user_id, name, pcm, ended = await self._sentences.get()
+            user_id, name, pcm, ended = await sentences.get()
+            self._transcribing.add(this)
             try:
                 text = await asyncio.to_thread(self.transcribe, pcm)
                 if text and self.config.accepts_speech(user_id, text):
@@ -402,6 +449,9 @@ class VoiceReceiver:
                     log.debug("ignored %.1f s of speech", len(pcm) / BYTES_PER_S)  # never what was said
             except Exception as exc:  # noqa: BLE001 - one bad sentence must not end the listening
                 log.error("could not handle speech from the call (%s)", type(exc).__name__)
+            finally:
+                self._transcribing.discard(this)
+                sentences.task_done()
 
 
 def make_sink(config: DiscordConfig, deliver: Callable[[int, str, bytes, float], Any]) -> Any:
