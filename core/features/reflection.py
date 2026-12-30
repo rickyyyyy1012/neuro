@@ -38,7 +38,7 @@ from typing import Any
 
 from core.features._clock import zone_of
 from core.features._registry import FeatureContext
-from core.features._retry import Backoff, latest_night
+from core.features._retry import MAX_BLOCKED, Backoff, is_blocked, latest_night, read_state
 from core.features.consolidation import CURRENT, is_pinned, read_forgotten
 from core.history import one_line, parse_ts
 from core.learned import IMPRESSION, OWNER, Learned, read_lesson
@@ -58,7 +58,6 @@ MAX_OUTPUT_TOKENS = 8192  # the thinking counts too
 THINKING_LEVEL = "MEDIUM"  # a chat reply must be quick, this need not be
 PAUSE = timedelta(hours=1)  # between two passes for one long day
 QUIET = timedelta(minutes=30)  # since the last message: not in the middle of a conversation
-MAX_BLOCKED = 3  # so often the filters may refuse all of the exchanges, before fewer are sent
 
 REFLECTION_PROMPT = f"""\
 You are the reflective side of Neuro, a sharp-tongued, playful AI companion. Her day with her user is over. You get what they \
@@ -164,7 +163,7 @@ def build_input(conn: sqlite3.Connection, learned: Learned, now: datetime, at_mo
         left -= len(line)
         facts[int(entry_id)] = str(content)
         lines.append(line)
-    lessons, corrections = learned.lessons(), learned.corrections()
+    lessons, corrections = learned.lessons(strict=True), learned.corrections(strict=True)
     text = f"Now: {now:%A %Y-%m-%d %H:%M}\n\nFacts about the user:\n{''.join(lines) or '(none)'}\n"
     forgotten = [] if bare else read_forgotten(conn)
     text += "\nForgotten on purpose:\n" + ("".join(f"- {_quoted(t, FACT_MAX_CHARS)}\n" for t in forgotten) or "(nothing)\n")
@@ -320,9 +319,15 @@ class Reflection:
         self._at_most: int | None = None  # exchanges per pass, while the filters refuse them all together
         self._bare = self._passed = False  # see _was_blocked
         self._backoff = Backoff()
-        self._load_state()
+        self._known = False  # whether all this is what the file says
+        try:
+            self._load_state()
+        except OSError as exc:
+            print(f"reflection: state not read ({type(exc).__name__}), trying again", file=sys.stderr)
 
     async def tick(self, now: datetime) -> None:
+        if not self._known:
+            self._load_state()  # OSError: still in use. Without it this night's pass could be done twice
         if self._running or not self._due(now):
             return
         self._running = True
@@ -381,9 +386,12 @@ class Reflection:
                 learned.write_reflection(now.date().isoformat(), text)
             learned.reflected(sent.used)
         except Exception as exc:  # noqa: BLE001 - the exchanges are still waiting, and it is tried again later
-            if type(exc).__name__ == "GeminiBlockedError":  # by name: core/features does not import the provider
+            if is_blocked(exc):
                 lone = len(sent.exchanges) == 1 and not self._passed
-                entry["skipped"] = self._was_blocked(learned, sent)
+                try:
+                    entry["skipped"] = self._was_blocked(learned, sent)
+                except OSError as in_use:  # then the same one is refused, and dropped, once more
+                    print(f"reflection: the exchanges were not changed ({type(in_use).__name__})", file=sys.stderr)
                 if self._blocked >= MAX_BLOCKED and not lone:
                     self._backoff.succeeded()  # the next request is another one, so it need not wait longer and longer
             self._backoff.failed(exc, now)
@@ -425,12 +433,8 @@ class Reflection:
     # --------------------------------------------------------------- files
 
     def _load_state(self) -> None:
-        try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if not isinstance(raw, dict):
-            return
+        raw = read_state(self.state_path)
+        self._known = True
         self._last_run, self._more, self._backoff = parse_ts(raw.get("last_run")), raw.get("more") is True, Backoff.load(raw)
         blocked, at_most = raw.get("blocked"), raw.get("at_most")
         if type(blocked) is int and blocked > 0:

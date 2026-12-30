@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import json
+from pathlib import Path
 import socket
 from typing import Any
 
@@ -21,6 +23,7 @@ SOON = timedelta(minutes=5)
 OFFLINE_TRIES = 6
 RETRY_AFTER = timedelta(hours=1)  # doubled with each failure
 LONGEST = timedelta(hours=8)
+MAX_BLOCKED = 3  # so often the filters may refuse all of it, before less is sent
 
 
 def is_offline(exc: BaseException) -> bool:
@@ -37,6 +40,21 @@ def is_offline(exc: BaseException) -> bool:
             return True
         cause = cause.__cause__
     return False
+
+
+def is_blocked(exc: BaseException) -> bool:
+    """Whether Gemini's filters refused it. By name: core/features does not import the provider."""
+    return type(exc).__name__ == "GeminiBlockedError"
+
+
+def read_state(path: Path) -> dict[str, Any]:
+    """A job's state file, ``{}`` if there is none or it is damaged. OSError if it cannot be read now: then the job has to wait, or it
+    would begin again and write that over what is in there."""
+    try:
+        raw = json.loads(read_if_there(path) or "{}")
+    except (ValueError, RecursionError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 def latest_night(now: datetime, hour: int) -> datetime:

@@ -273,7 +273,9 @@ class Episodes:
         self._running = True
         try:
             learned: Learned = memory.learned
-            if not learned.episodes_path.exists():
+            try:
+                learned.episodes_path.stat()
+            except FileNotFoundError:  # and nothing else: with a file that is only in use, all of it would be noted again
                 self._backfill(learned)
             await self._index(memory)
             if self._not_before is not None and now < self._not_before <= now + PAUSE:
@@ -316,7 +318,7 @@ class Episodes:
         waiting = learned.waiting_exchanges()
         if not waiting:
             return []
-        every = learned.episodes()
+        every = learned.episodes(strict=True)
         # Noted, and then the service stopped before they were dropped.
         done = {(every[-1].get("chat_id"), every[-1].get("start"), every[-1].get("end"))} if every else set()
         useless: set[int] = set()
