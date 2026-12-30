@@ -13,6 +13,8 @@ import type { ChatInfo, ErrorEvent, HistoryMessage, InputSource, ReplyEvent, Ser
 const STORED_BEFORE_MS = 10_000;
 /** A message is stored with its answer, which can take minutes if Gemini fails a few times. */
 const STORED_AFTER_MS = 15 * 60_000;
+/** A turn of the service ends after two minutes. One more is for the turn that it may have waited for. */
+const STILL_COMING_MS = 3 * 60_000;
 const MAX_LABELS = 300; // of one chat
 const QUOTE_CHARS = 60;
 const EMPTY_TITLE = "New chat"; // the service's title for a chat without a message
@@ -23,6 +25,7 @@ const IMAGE_ONLY = "[image]"; // what it stores for a message that is only an im
 const NOT_KEPT = new Set(["busy", "timeout", "GeminiBlockedError", "PromptBudgetExceeded"]);
 
 const NOT_ANSWERED = "The connection was lost before an answer came.";
+const NOT_SENT = "This was not sent: the app was closed before its chat was made.";
 const PROBLEMS: Partial<Record<string, string>> = {
   busy: "Neuro still has other messages to answer. Try again in a moment.",
   timeout: "Neuro took too long to answer, so she stopped. Gemini may be slow right now. Try again.",
@@ -86,6 +89,10 @@ export interface Outgoing {
   problem?: string;
   /** Of a failed one: Neuro (probably) still has it, and will read it with the next message of its chat. */
   kept?: boolean;
+  /** Of a failed one: the connection was lost while it waited, so nobody said what became of it. `fateOf` tells what is known. */
+  lost?: boolean;
+  /** When something else was last answered in its chat while it waited: what was stored until then is not this one. */
+  after?: number;
   /** Of a failed one: something was answered in its chat since then. Whether this was read with it shows when the chat is loaded. */
   checking?: boolean;
 }
@@ -94,6 +101,8 @@ export interface ChatState {
   chats: ChatInfo[] | null;
   /** Where turns without a chat go. */
   activeChat: Status["active_chat"] | null;
+  /** Since when the service runs. null: not known. */
+  startedAt: number | null;
   /** null: a new chat, which is created with its first message. undefined: not known before the list is there. */
   openId: string | null | undefined;
   history: Entry[] | null;
@@ -114,7 +123,7 @@ export interface ChatState {
 
 export type ChatAction =
   | { type: "listed"; chats: ChatInfo[] }
-  | { type: "status"; activeChat: Status["active_chat"] }
+  | { type: "status"; activeChat: Status["active_chat"]; startedAt?: number | null }
   | { type: "open"; chatId: string | null }
   | { type: "loaded"; chatId: string; messages: HistoryMessage[]; askedAt: number }
   | { type: "send"; requestId: string; chatId: string | null; text: string; at: number; retryOf?: string }
@@ -125,13 +134,19 @@ export type ChatAction =
   | { type: "disconnected" }
   | { type: "event"; event: ServiceEvent; at: number };
 
-/** What the page has kept from the last time. A message that waited then may have been answered: the history will tell. */
+/**
+ * What the page has kept from the last time. A message that waited then may have been answered: the history will tell. But one whose
+ * chat was not made yet was never sent, and there is no history that could tell.
+ */
 export type Kept = Partial<Pick<ChatState, "labels" | "outgoing">> & { openId?: string };
 
 export function initialState({ openId, labels = {}, outgoing = [] }: Kept = {}): ChatState {
   return {
-    chats: null, activeChat: null, openId, history: null, live: [], labels, unread: [], visited: {}, view: 0, reloads: 0, lastKey: 0,
-    outgoing: outgoing.map((message) => (message.state === "waiting" ? { ...message, state: "lost" } : message)),
+    chats: null, activeChat: null, startedAt: null, openId, history: null, live: [], labels, unread: [], visited: {}, view: 0, reloads: 0, lastKey: 0,
+    outgoing: outgoing.map((message) => {
+      if (message.state === "failed") return message;
+      return message.chatId === null ? { ...message, state: "failed", problem: NOT_SENT } : { ...message, state: "lost" };
+    }),
   };
 }
 
@@ -141,7 +156,7 @@ export function reduce(state: ChatState, action: ChatAction): ChatState {
       return rescued(withOpenChat(nameChats({ ...state, chats: action.chats, labels: labelsOf(state, action.chats) })));
     }
     case "status":
-      return { ...state, activeChat: action.activeChat };
+      return { ...state, activeChat: action.activeChat, startedAt: action.startedAt ?? state.startedAt };
     case "open":
       return openChat(state, action.chatId);
     case "loaded":
@@ -220,13 +235,20 @@ function created(state: ChatState, chatId: string, title: string, at: number): C
   };
 }
 
-/** What got no answer in a chat that was deleted meanwhile moves to the open one, or its text would be gone. */
+/**
+ * What got no answer in a chat that was deleted meanwhile moves to the open one, or its text would be gone. What Neuro kept of it was
+ * for that chat, and the history of the open one cannot tell whether it was answered.
+ */
 function rescued(state: ChatState): ChatState {
   const { chats, openId = null } = state;
   const isGone = ({ chatId, state: its }: Outgoing) =>
     its !== "waiting" && chatId !== null && !!chats && !chats.some((chat) => chat.chat_id === chatId);
   if (!state.outgoing.some(isGone)) return state;
-  return { ...state, outgoing: state.outgoing.map((message) => (isGone(message) ? { ...message, chatId: openId } : message)) };
+  return {
+    ...state,
+    outgoing: state.outgoing.map((message) =>
+      isGone(message) ? { ...(message.state === "lost" ? givenUp(message) : message), chatId: openId, kept: false } : message),
+  };
 }
 
 /** The chat that an event names: by its id, by its title (Discord), or not at all, which means the active one. */
@@ -371,6 +393,9 @@ function makeUnique(entries: Entry[]): void {
   }
 }
 
+/** A lost one that no history has. A service that stops keeps nothing of the turn it breaks off, so it is not said to be kept. */
+const givenUp = (message: Outgoing): Outgoing => ({ ...message, state: "failed", problem: NOT_ANSWERED, lost: true });
+
 /** The history replaces what is shown, except for what came in after it was read. Messages of other chats go. */
 function load(state: ChatState, messages: HistoryMessage[], askedAt: number): ChatState {
   const history = messages.map(stored);
@@ -384,16 +409,23 @@ function load(state: ChatState, messages: HistoryMessage[], askedAt: number): Ch
     next = index + 1;
     return false;
   });
+  // The words of each entry that answers for none of the messages shown. Each answers for one message only, or people could not say
+  // the same twice; but an entry can be made of several messages, so only the words of that one are taken out.
+  const said = history.filter((entry) => entry.role === "user");
+  const free = new Map(said.map((entry) => [entry, entry.key.startsWith(STORED) ? `\n${entry.text}\n` : ""]));
   const outgoing = state.outgoing.flatMap((message): Outgoing[] => {
     if (message.chatId !== state.openId || message.state === "waiting") return [message];
-    const answered = history.find((entry) =>
-      entry.role === "user" && (entry.at ?? 0) >= message.at - 1000 && `\n${entry.text}\n`.includes(`\n${message.text.trim()}\n`));
+    const words = `\n${message.text.trim()}\n`;
+    const since = (entry: Entry) => (entry.at ?? 0) >= message.at - 1000 && (entry.at ?? 0) > (message.after ?? 0);
+    // What Neuro kept is not stored by itself if its words were sent again: then the one entry is of both.
+    const answered = said.find((entry) => since(entry) && (message.kept ? `\n${entry.text}\n` : free.get(entry)!).includes(words));
     if (answered) {
+      if (!message.kept) free.set(answered, free.get(answered)!.replace(words, () => "\n\0\n"));
       if (answered.key.startsWith(STORED)) answered.key = message.requestId;
       return [];
     }
     if (message.state === "failed") return [message.checking ? { ...message, checking: false } : message];
-    return [{ ...message, state: "failed", problem: NOT_ANSWERED, kept: true }];
+    return [givenUp(message)];
   });
   makeUnique(history);
   return { ...state, history, live, outgoing };
@@ -459,7 +491,7 @@ function onError(state: ChatState, event: ErrorEvent): ChatState {
   // They were one turn, so they are one message to try again.
   const failed: Outgoing = {
     ...last, text: mine.map((message) => message.text).join("\n"), state: "failed", problem: problemText(event),
-    kept: !NOT_KEPT.has(event.error),
+    kept: !NOT_KEPT.has(event.error), lost: false,
   };
   return rescued({
     ...state, unread: markUnread(state, last.chatId),
@@ -492,11 +524,11 @@ function onReply(state: ChatState, event: ReplyEvent, at: number): ChatState {
   if (mine.length) {
     const { chatId } = mine[0];
     next = { ...state, outgoing: state.outgoing.filter((message) => !mine.includes(message)), unread: markUnread(state, chatId) };
-    next = checkFailed(next, event, chatId);
+    next = checkOthers(next, event, chatId, at);
     if (chatId !== state.openId) return next; // it is there when that chat is opened
   } else {
     chat = otherChat(state, event.chat_id);
-    next = checkFailed(next, event, chat ? chat.id : (state.openId ?? null));
+    next = checkOthers(next, event, chat ? chat.id : (state.openId ?? null), at);
   }
   next = append(next, turn, chat);
   // An event does not say which roleplay character speaks, only the history does. Before the first answer nobody knows whether it is one.
@@ -504,13 +536,18 @@ function onReply(state: ChatState, event: ReplyEvent, at: number): ChatState {
   return !chat && maybeRoleplay ? { ...next, reloads: next.reloads + 1 } : next;
 }
 
-/** An answer in a chat may also have been to what failed there before: then it is in the history now, and must not be sent again. */
-function checkFailed(state: ChatState, event: ReplyEvent, chatId: string | null): ChatState {
-  const isDue = (message: Outgoing) => message.chatId === chatId && message.state === "failed";
-  if (event.type !== "reply" || chatId === null || !state.outgoing.some(isDue)) return state;
+/**
+ * An answer in a chat may also have been to what failed there before: then it is in the history now, and must not be sent again.
+ * It was not to what still waits there.
+ */
+function checkOthers(state: ChatState, event: ReplyEvent, chatId: string | null, at: number): ChatState {
+  const others = state.outgoing.filter((message) => message.chatId === chatId && message.state !== "lost");
+  if (event.type !== "reply" || chatId === null || !others.length) return state;
+  const failed = others.some((message) => message.state === "failed");
   return {
-    ...state, reloads: chatId === state.openId ? state.reloads + 1 : state.reloads,
-    outgoing: state.outgoing.map((message) => (isDue(message) ? { ...message, checking: true } : message)),
+    ...state, reloads: failed && chatId === state.openId ? state.reloads + 1 : state.reloads,
+    outgoing: state.outgoing.map((message) =>
+      !others.includes(message) ? message : message.state === "failed" ? { ...message, checking: true } : { ...message, after: at }),
   };
 }
 
@@ -580,7 +617,19 @@ export function blocksOf(entries: Entry[], unanswered: Outgoing[], now: number):
 
 /** Whether Neuro reads it right now with a later message, or may just have done so. Sent again, it would be answered twice. */
 export const isBeingRead = (message: Outgoing, unanswered: Outgoing[]): boolean =>
-  message.state === "failed" && (!!message.checking || (!!message.kept && unanswered.some(({ state }) => state === "waiting")));
+  message.state === "failed"
+  && (!!message.checking || (!!(message.kept || message.lost) && unanswered.some(({ state }) => state === "waiting")));
+
+/**
+ * What became of a failed message. "kept": Neuro reads it with the next one of its chat. "coming": only the connection was lost, as far
+ * as we know, so she may be answering it now. The service does not say what it works on, so this is for as long as a turn can take.
+ * "unknown": it can have failed there, and be kept. "gone": she does not have it, which is also so once another service runs.
+ */
+export function fateOf({ kept, lost, at }: Outgoing, startedAt: number | null, now: number): "kept" | "coming" | "unknown" | "gone" {
+  if (kept) return "kept";
+  if (!lost || (startedAt !== null && startedAt > at)) return "gone";
+  return now < at + STILL_COMING_MS ? "coming" : "unknown";
+}
 
 function cut(text: string): string {
   const letters = [...text.trim().replace(/\s+/g, " ")]; // not half an emoji
