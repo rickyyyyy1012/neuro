@@ -46,6 +46,8 @@ import sys
 import time
 from typing import Any
 
+from core.files import while_in_use
+
 DEFAULT_HISTORY_DIR = Path("history")
 DEFAULT_TITLE = "New chat"
 LEGACY_TITLE = "Legacy"
@@ -104,6 +106,7 @@ class ChatInfo:
     updated_at: datetime
     message_count: int
     auto_title: bool = False  # the title is the chat's first message: shown, but the chat is not found by it
+    roleplay: bool = False
 
 
 class ChatHistory:
@@ -159,16 +162,24 @@ class ChatHistory:
     # ------------------------------------------------------------------ api
 
     def get_meta(self, chat_id: str) -> dict[str, Any]:
-        """The chat's metadata line, or ``{}`` if there is no such chat or no readable metadata."""
-        try:
+        """The chat's metadata line, or ``{}`` if there is no such chat or its first line is damaged.
+
+        Raises OSError for a chat that is there but cannot be read now, as on Windows while another program has it open:
+        it may be a roleplay, and must not be taken for a normal chat.
+        """
+
+        def first_line() -> bytes:
             with self._path(chat_id).open("rb") as f:
-                meta = json.loads(f.readline())
-        except (OSError, ValueError):  # ValueError: not a chat id, not JSON, or not UTF-8
+                return f.readline()
+
+        try:
+            meta = json.loads(while_in_use(first_line))
+        except (FileNotFoundError, ValueError):  # ValueError: not a chat id, not JSON, or not UTF-8
             return {}
         return meta if isinstance(meta, dict) and meta.get("type") == "meta" else {}
 
     def roleplay_scenario(self, chat_id: str) -> str | None:
-        """The scenario of a roleplay chat; None for a normal (or missing) chat."""
+        """The scenario of a roleplay chat; None for a normal (or missing) chat. Raises OSError like ``get_meta``."""
         meta = self.get_meta(chat_id)
         return str(meta.get("scenario") or "") if meta.get("mode") == ROLEPLAY_MODE else None
 
@@ -213,10 +224,11 @@ class ChatHistory:
             entry["image"] = True
         size, size_now = _add_line(path, _to_line(entry))
         self._keep_appended(chat_id, entry, size, size_now)
-        if role == "user" and self.get_meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
-            title = default_title(content)
+        if role == "user":
             try:
-                self.set_title(chat_id, title, auto=title != DEFAULT_TITLE)  # a message without words gave no title
+                if self.get_meta(chat_id).get("title", DEFAULT_TITLE) == DEFAULT_TITLE:
+                    title = default_title(content)
+                    self.set_title(chat_id, title, auto=title != DEFAULT_TITLE)  # a message without words gave no title
             except OSError as exc:
                 # On Windows the file cannot be replaced while anything reads it, even our own backup. The message is
                 # saved, so the append has not failed: the next user message names the chat.
@@ -304,6 +316,7 @@ class ChatHistory:
             updated_at=updated or created,
             message_count=len(messages),
             auto_title=has_auto_title(meta),
+            roleplay=meta.get("mode") == ROLEPLAY_MODE,
         )
 
     def list_chats(self) -> list[ChatInfo]:
@@ -327,7 +340,7 @@ class ChatHistory:
         is meant for the chat of that name, such as a Discord channel's messages.
         """
         for info in self.list_chats():
-            if info.title == title and not info.auto_title and self.roleplay_scenario(info.id) is None:
+            if info.title == title and not info.auto_title and not info.roleplay:
                 return info.id
         return None
 

@@ -756,13 +756,13 @@ class CompanionBrain:
             return None
         for turn in turns:
             self.history.append(chat_id, turn["role"], turn["content"])
-        if self.history.roleplay_scenario(chat_id) is None and getattr(self.memory, "enabled", False):
-            in_terminal = chat_id == self.history.last_chat_id()  # whose recent buffer it is
-            try:
+        try:
+            if getattr(self.memory, "enabled", False) and self.history.roleplay_scenario(chat_id) is None:
+                in_terminal = chat_id == self.history.last_chat_id()  # whose recent buffer it is
                 for turn in turns:
                     self.memory.add_turn(turn["role"], turn["content"], speaker_key(speaker), recent=in_terminal)
-            except Exception as exc:  # noqa: BLE001 - it is in the history, and must not be sent again
-                print(f"brain warning: turns not in long-term memory ({type(exc).__name__})", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - it is in the history, and must not be sent again
+            print(f"brain warning: turns not in long-term memory ({type(exc).__name__})", file=sys.stderr)
         return len(turns)
 
     def companion_chat_id(self) -> str:
@@ -910,7 +910,22 @@ class CompanionBrain:
 
         history_messages = self._load_messages(chat_id)
         memory_of = speaker_key(speaker)
-        scenario = self.history.roleplay_scenario(chat_id)
+        spoken_to = user_text_to_save is not None  # not a proactive turn
+        self._save_unanswered()  # does something only if the file could not be read or written before
+        # A message that is sent again, alone or in one turn with the next, takes the place of its first try.
+        missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and f"\n{m['content']}\n" not in f"\n{user_text_to_save}\n"]
+
+        def keep_unanswered() -> None:
+            if user_text_to_save is not None and keep_if_failed:
+                said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None, "of": memory_of, "own": own_words}
+                self._unanswered[chat_id] = [*missed, said][-MAX_UNANSWERED:]
+                self._save_unanswered()
+
+        try:
+            scenario = self.history.roleplay_scenario(chat_id)
+        except OSError:  # the chat's file is in use: if it is a roleplay, it must not go on as a normal chat
+            keep_unanswered()
+            raise
         in_roleplay = scenario is not None
         max_reply_chars = (
             self.config.roleplay.reply_max_chars if in_roleplay else self.config.companion.max_reply_chars
@@ -918,10 +933,6 @@ class CompanionBrain:
         written = written and not in_roleplay
         if not written and not in_roleplay:
             max_reply_chars = min(max_reply_chars, SPOKEN_MAX_CHARS)
-        spoken_to = user_text_to_save is not None  # not a proactive turn
-        self._save_unanswered()  # does something only if the file could not be read or written before
-        # A message that is sent again, alone or in one turn with the next, takes the place of its first try.
-        missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and f"\n{m['content']}\n" not in f"\n{user_text_to_save}\n"]
         context = just_said(history_messages, now) if spoken_to else []
         context += [m["content"] for m in missed if m["of"] == memory_of][-MISSED_SEARCHED:]
         context += [_strip_cues(reply_to["content"])] if reply_to else []
@@ -1002,10 +1013,7 @@ class CompanionBrain:
             self._save_unanswered()
             raise
         except Exception:  # not a cancelled one: it starts over with more in it, or the client keeps what it asked
-            if user_text_to_save is not None and keep_if_failed:
-                said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None, "of": memory_of, "own": own_words}
-                self._unanswered[chat_id] = [*missed, said][-MAX_UNANSWERED:]
-                self._save_unanswered()
+            keep_unanswered()
             raise
         from_web = tools is not None and tools.read_the_web(turn_id)
         if from_web:
@@ -1110,11 +1118,12 @@ class CompanionBrain:
         elif not self.history.exists(chat_id):
             chat_id = self._chat_titled(chat_id)
         self._save_message(chat_id, "user", text)
-        learned = self._learned if self.history.roleplay_scenario(chat_id) is None else None
+        learned = self._learned
         if learned is None or speaker_key(speaker) != OWNER or not self.config.reflection.enabled:
             return
         try:
-            learned.log_for_reflection(text, "", self._clock().isoformat())
+            if self.history.roleplay_scenario(chat_id) is None:
+                learned.log_for_reflection(text, "", self._clock().isoformat())
         except (OSError, ValueError) as exc:
             print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 

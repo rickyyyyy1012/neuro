@@ -765,7 +765,10 @@ class ChatApp(App[None]):
 
         Not a roleplay: its Discord thread is waiting for the first message."""
         assert self.history is not None
-        if chat_id and self.history.roleplay_scenario(chat_id) is not None:
+        try:
+            if chat_id and self.history.roleplay_scenario(chat_id) is not None:
+                return
+        except OSError:  # in use, so it may be one
             return
         if chat_id and self.history.exists(chat_id) and self.history.get_chat(chat_id).message_count == 0:
             self.history.delete_chat(chat_id)

@@ -762,7 +762,11 @@ class CompanionService:
             info = file.stat()
             stamp = (info.st_mtime_ns, info.st_size)
             if known is None or known[0] != stamp:
-                meta = self.history.get_meta(chat_id)
+                try:
+                    meta = self.history.get_meta(chat_id)
+                except OSError:  # in use: what is known of it, with its old stamp, so that it is read again the next time
+                    seen[chat_id] = known or ((0, 0), None)
+                    continue
                 by_id_only = meta.get("mode") == ROLEPLAY_MODE or has_auto_title(meta)
                 known = (stamp, None if by_id_only else str(meta.get("title") or DEFAULT_TITLE))
             seen[chat_id] = known
@@ -773,7 +777,8 @@ class CompanionService:
         """The chat that ``CompanionBrain.companion_chat_id`` would choose now, but it is never created here."""
         wanted = self.config.discord.active_chat_id
         if self.history.exists(wanted):
-            return {"chat_id": wanted, "title": str(self.history.get_meta(wanted).get("title") or DEFAULT_TITLE)}
+            meta = _if_readable(lambda: self.history.get_meta(wanted), {})
+            return {"chat_id": wanted, "title": str(meta.get("title") or DEFAULT_TITLE)}
         found = [chat_id for chat_id, title in titles.items() if title == wanted]
         if len(found) > 1:  # rare, so only then whole chats are read: the most recent one, as in ``ChatHistory.find_titled``
             found = [max(found, key=lambda chat_id: (self.history.get_chat(chat_id).updated_at, chat_id))]
