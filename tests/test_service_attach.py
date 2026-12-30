@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -311,3 +313,18 @@ async def test_losing_the_service_falls_back_to_local_mode(rig: Rig) -> None:
         rig.app.query_one("#chat-input", PasteInput).focus()
         await pilot.press("y", "o", "enter")
         await _until(lambda: len(rig.history.load_messages(rig.app.chat_id)) == 2)  # answered locally
+
+
+def test_the_file_of_a_new_service_replaces_one_that_is_in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, real, tries = tmp_path / "service.json", os.replace, []
+    write_service_file(path, 1, "old")
+
+    def replace(source: Any, target: Any) -> None:
+        tries.append(target)
+        if len(tries) < 3:  # a client reads it at this moment
+            raise PermissionError(13, "in use")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    write_service_file(path, 2, "new")
+    assert json.loads(path.read_text(encoding="utf-8")) == {"port": 2, "token": "new", "pid": os.getpid()}

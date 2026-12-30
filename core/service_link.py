@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import AppConfig
+from core.files import replace_text
 
 SERVICE_FILE_NAME = "service.json"
 HEALTH_TIMEOUT_S = 1.0
@@ -47,10 +48,7 @@ def service_file(config: AppConfig) -> Path:
 
 
 def write_service_file(path: Path, port: int, token: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({"port": port, "token": token, "pid": os.getpid()}), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_text(path, json.dumps({"port": port, "token": token, "pid": os.getpid()}))
 
 
 def read_service_file(path: Path, host: str = "127.0.0.1") -> ServiceInfo | None:
