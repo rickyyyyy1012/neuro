@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from itertools import zip_longest
@@ -549,6 +550,16 @@ class _WithContext:
         return list(dict.fromkeys([*found, *(point for row in zip_longest(*others) for point in row if point)]))
 
 
+@contextmanager
+def _noting(what: str) -> Iterator[None]:
+    """Around the writing of one note for later; ``what`` names it in the warning. On Windows a file that is open elsewhere cannot
+    be written or replaced for a moment: that costs this note, and not the ones that follow."""
+    try:
+        yield
+    except (OSError, ValueError) as exc:
+        print(f"brain warning: could not note {what} ({type(exc).__name__})", file=sys.stderr)
+
+
 class CompanionBrain:
     """Runs companion turns against a ``generate_json`` model (GeminiProvider in production)."""
 
@@ -655,6 +666,18 @@ class CompanionBrain:
         learned = self._learned
         return learned.summary(speaker_id) if learned and self.config.memory.summaries.enabled else ""
 
+    def _episodes(self, query: str, now: datetime, chat_id: str, visible_since: datetime | None, context: Sequence[str]) -> str:
+        """The notes on old conversations for the owner's prompt (``episodes_block``), "" if they cannot be searched.
+
+        Like the facts, they need the database and the embedding model, and what fails there usually fails for a while. A turn that
+        ended here would keep nothing of what the user said, and so would the next one.
+        """
+        try:
+            return episodes_block(_WithContext(self.memory, context), query, now, chat_id, visible_since)
+        except Exception as exc:  # noqa: BLE001 - an answer without them is better than none
+            print(f"brain warning: could not search the old conversations ({type(exc).__name__})", file=sys.stderr)
+            return ""
+
     @property
     def _learned(self) -> Learned | None:
         """What the nightly pass wrote down, or None without a memory."""
@@ -664,7 +687,7 @@ class CompanionBrain:
         self, speaker_id: str, chat_id: str, text: str, reply: str, at: datetime, *, own_words: str, by_user: bool, from_web: bool,
         lesson: str = "",
     ) -> None:
-        """Notes for later about a turn that was answered. Losing them must not cost the user the reply.
+        """Notes for later about a turn that was answered. Losing one must not cost the user the reply, nor the other notes.
 
         ``own_words``: what of ``text`` the speaker said themselves, "" for a timer's turn. ``from_web``: the reply has what a web page says, so it is not noted.
         ``lesson``: what the speaker just said about how she should talk.
@@ -672,19 +695,21 @@ class CompanionBrain:
         learned = self._learned
         if learned is None:
             return
-        try:
+        with _noting("her questions"):
             learned.answered(speaker_id, reply)
-            reply = WEB_ANSWER if from_web else reply
-            if self.config.memory.summaries.enabled:
+        reply = WEB_ANSWER if from_web else reply
+        if self.config.memory.summaries.enabled:
+            with _noting("the exchange for the summary"):
                 learned.log_turn(speaker_id, text, reply, at.isoformat())
-                if by_user and speaker_id == OWNER:
+            if by_user and speaker_id == OWNER:
+                with _noting("the exchange for the episodes"):
                     learned.log_exchange(chat_id, text, reply, at.isoformat())
-            if own_words and not from_web and speaker_id == OWNER and self.config.reflection.enabled:
-                if lesson:
+        if own_words and not from_web and speaker_id == OWNER and self.config.reflection.enabled:
+            if lesson:
+                with _noting("the lesson"):
                     learned.change_lessons([lesson], [])
+            with _noting("the exchange for the reflection"):
                 learned.log_for_reflection(own_words, reply, at.isoformat())
-        except (OSError, ValueError) as exc:
-            print(f"brain warning: could not take notes ({type(exc).__name__})", file=sys.stderr)
 
     def _load_messages(self, chat_id: str) -> list[dict[str, str]]:
         """Stored messages with their ``ts``, or none (with a warning) if the chat file is missing or unreadable."""
@@ -765,7 +790,7 @@ class CompanionBrain:
             worn=() if in_roleplay else worn_phrases(history_messages),
             openers=() if in_roleplay else last_openers(history_messages),
             personality=personality, switched=to_owner and in_another_voice(history_messages, personality),
-            episodes=episodes_block(_WithContext(self.memory, context), query, now, chat_id, visible_since)
+            episodes=self._episodes(query, now, chat_id, visible_since, context)
             if learned and to_owner and self.config.memory.summaries.enabled else "",
             written=written,
         )
