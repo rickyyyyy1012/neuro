@@ -415,8 +415,7 @@ class ChatApp(App[None]):
         """The open chat's scenario if it is a roleplay (Discord ``/rp``), else None."""
         if self.history is None or self.chat_id is None:
             return None
-        chat_id = self.chat_id
-        return while_in_use(lambda: self.history.roleplay_scenario(chat_id))  # an OSError must not make it a normal chat
+        return self.history.roleplay_scenario(self.chat_id)
 
     def _build_request(self, user_text: str) -> tuple[list[dict[str, str]], str]:
         """Assemble outgoing messages and system instruction (memory folded in, except in a roleplay)."""
