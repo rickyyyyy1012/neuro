@@ -82,6 +82,7 @@ fn python_module(python: &Path, module: &str, root: &Path) -> Command {
     let mut command = Command::new(python);
     command.args(["-m", module]).current_dir(root);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.env("PYTHONIOENCODING", "utf-8"); // or its log is in Windows' code page, and read as UTF-8 a é in it is lost
     command
 }
 
@@ -230,6 +231,14 @@ mod tests {
         assert_eq!(program.log, logs.join("service.log"));
         let python = venv_in(root, "service");
         assert_eq!(parts(&Program::service(root, &logs)), (python, args, root.to_owned()));
+    }
+
+    #[test]
+    fn python_writes_its_log_as_the_app_reads_it() {
+        let temp = TempDir::new();
+        let command = Program::service(temp.path(), temp.path()).command();
+        let encoding = command.get_envs().find(|(name, _)| *name == "PYTHONIOENCODING");
+        assert_eq!(encoding.unwrap().1, Some(OsStr::new("utf-8")));
     }
 
     #[test]
