@@ -316,7 +316,7 @@ async def test_time_and_gap_are_rebuilt_every_turn_and_never_stored(tmp_path: Pa
 
 
 def test_default_clock_is_local_time_with_a_timezone_name(tmp_path: Path) -> None:
-    brain = CompanionBrain(_config(), _FakeModel(), ChatHistory(tmp_path / "history"))
+    brain = CompanionBrain(_config(), _FakeModel(), ChatHistory(tmp_path / "history"), mood_path=tmp_path / "memory" / "mood.json")
     now = brain._clock()
     assert now.utcoffset() == datetime.now().astimezone().utcoffset() and now.tzname()
 

@@ -599,7 +599,7 @@ def test_status_names_the_active_chat_without_creating_it(tmp_path: Path) -> Non
     history = server.history
     now = [datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)]
     history._clock = lambda: now[0]  # type: ignore[assignment]  # noqa: SLF001
-    brain = CompanionBrain(server.config, None, history, schema={})  # type: ignore[arg-type]
+    brain = CompanionBrain(server.config, None, history, mood_path=tmp_path / "memory" / "mood.json", schema={})  # type: ignore[arg-type]
 
     def active() -> tuple[str | None, str, int]:
         status = server._default_status()  # noqa: SLF001

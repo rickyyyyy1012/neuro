@@ -16,11 +16,14 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import zip_longest
+import json
+import os
 from pathlib import Path
 import re
 import sys
+import time
 import uuid
 from typing import Any, NamedTuple, Protocol
 
@@ -28,9 +31,9 @@ from core.config import AppConfig
 from core.emoji import is_emoji, strip_emoji
 from core.features.cast import parse_cast, split_speaker
 from core.features.episodes import episodes_block
-from core.features.persona_notes import notes_block
+from core.features.persona_notes import notes_block, retry_in_use
 from core.history import ChatHistory, parse_ts
-from core.learned import Learned, read_correction
+from core.learned import Learned, read_correction, valid_speaker
 from core.memory import CONTEXT_MAX_CHARS, OWNER, third_person, with_day, without_day
 from core.mood import DEFAULT_MOOD_PATH, MoodState
 from core.persona import build_system_instruction, pause_note, roleplay_block, with_tools, without_notes
@@ -42,6 +45,9 @@ CORE_FACTS = 8  # the most important facts about the owner, which are in every p
 PAUSE_S = 3600.0  # after a silence this long the prompt says that the chat paused there
 IMAGE_MARK = "[image]"  # before a past message that came with a picture, and what is stored if that was all of it
 MAX_UNANSWERED = 5
+UNANSWERED_NAME = "unanswered.json"  # in the memory folder: what a restart of the service must not lose of them
+UNANSWERED_RETRY_S = 0.002  # before a new try at its file while that is in use; short, because the brain is on the event loop
+UNANSWERED_MAX_AGE = timedelta(hours=24)  # of what that file brings back: an old one must not answer last week's message
 MISSED_SEARCHED = 3  # how many of those are searched for facts
 CHARS_PER_TOKEN = 4  # as the provider estimates it, which refuses a prompt over ``[model] max_prompt_tokens``
 OLD_MESSAGE_CHARS = 800  # what stays of a long past message when there is no room for all of it
@@ -529,6 +535,83 @@ def enforce_cues(reply: str, history_messages: Sequence[dict[str, str]]) -> str:
     return _CUE_TAG.sub(keep_or_drop, reply).strip() or EMPTY_REPLY_FALLBACK
 
 
+# ------------------------------------------------------------- kept messages
+
+
+def _kept_entry(raw: Any) -> dict[str, Any] | None:
+    """One entry of the file as the brain keeps it, or None if it makes no sense. The file is not ours alone: anybody can edit it."""
+    if not isinstance(raw, dict):
+        return None
+    content, ts, image, of, own = (raw.get(key) for key in ("content", "ts", "image", "of", "own"))
+    if not (isinstance(content, str) and content.strip() and isinstance(own, str) and isinstance(image, bool)):
+        return None
+    # ``of`` decides whose memories are searched for it, and becomes a file name.
+    if parse_ts(ts) is None or not isinstance(of, str) or not valid_speaker(of):
+        return None
+    return {"role": "user", "content": content, "ts": ts, "image": image, "of": of, "own": own}
+
+
+def _stored(entry: dict[str, Any], said: Sequence[dict[str, str]]) -> bool:
+    """Whether the chat has this kept message since it was kept, by itself or in one turn with what was written after it."""
+    since = parse_ts(entry["ts"])
+    return any(
+        line["role"] == "user" and (at := parse_ts(line["ts"])) is not None and at >= since
+        and f"\n{entry['content']}\n" in f"\n{line['content']}\n"
+        for line in said
+    )
+
+
+def read_unanswered(
+    path: Path, exists: Callable[[str], bool], now: datetime, said: Callable[[str], Sequence[dict[str, str]]] | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], bool]:
+    """What the file has of the turns that failed before the service stopped, per chat, and whether that is all that the file has.
+
+    A missing file is nothing. A damaged one, or entries that make no sense, are left out with one warning. What is further than
+    ``UNANSWERED_MAX_AGE`` from now by its own time is left out too, so that an old file, such as one that was copied back by
+    hand, does not bring back a message from last week, and so is what belongs to a chat that is gone. Nothing of the file is
+    ever printed.
+
+    ``said`` gives the messages of a chat with their times. What the chat has since it was kept is left out: it was answered,
+    and only the file did not hear of it, because it could not be written then or the service stopped before.
+
+    Raises OSError for a file that is there but cannot be opened now, as on Windows while another program has it: what it has
+    is not known then, and it is not nothing.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, True
+    except (ValueError, RecursionError) as exc:
+        print(f"brain warning: could not read {path.name} ({type(exc).__name__})", file=sys.stderr)
+        return {}, False
+    kept: dict[str, list[dict[str, Any]]] = {}
+    senseless = 0 if isinstance(raw, dict) else 1
+    for chat_id, entries in raw.items() if isinstance(raw, dict) else ():
+        read = [_kept_entry(entry) for entry in (entries if isinstance(entries, list) else [None])]
+        senseless += read.count(None)
+        fresh = [entry for entry in read if entry and abs(now - parse_ts(entry["ts"])) <= UNANSWERED_MAX_AGE]
+        try:
+            there = bool(fresh) and exists(chat_id)
+        except OSError:  # a key that no file can be called, such as one that is too long
+            there = False
+        if there and said is not None:
+            try:
+                lines = said(chat_id)
+            except OSError:  # then it cannot be told: better there twice than lost
+                lines = ()
+            fresh = [entry for entry in fresh if not _stored(entry, lines)]
+        if there and fresh:
+            kept[chat_id] = fresh[-MAX_UNANSWERED:]
+    if senseless:
+        print(f"brain warning: left out what makes no sense in {path.name} ({senseless})", file=sys.stderr)
+    return kept, kept == raw
+
+
+def _wait_for_file(_seconds: float) -> None:
+    """The wait of ``retry_in_use`` for the file of what was not answered: far shorter than what a feature can afford."""
+    time.sleep(UNANSWERED_RETRY_S)
+
+
 # --------------------------------------------------------------------- brain
 
 
@@ -585,14 +668,71 @@ class CompanionBrain:
         self._schema = schema
         self.tools = tools  # None: a turn is one model call, without tools
         # What the user said in turns that failed, per chat. It goes into the next prompt and is stored with the next
-        # answer, because a chat file has a message only together with its answer.
+        # answer, because a chat file has a message only together with its answer. A file next to the mood has it too,
+        # because the user was told that it is kept, and a restart of the service must not make that untrue.
         self._unanswered: dict[str, list[dict[str, Any]]] = {}
+        self._unanswered_saved: str | None = None  # what the file has, None if that is something else
+        self._unanswered_unread = True  # until the file is read nothing is written over it
+        self._unanswered_tmp_left = False  # a temporary file of it could not be removed
+        self._read_unanswered()  # creating a brain writes nothing: the next turn does
 
     @property
     def schema(self) -> Any:
         if self._schema is None:
             self._schema = build_schema()
         return self._schema
+
+    def _read_unanswered(self) -> None:
+        """Take what the file has of the turns that failed before the service stopped: when the brain is created, as a rule.
+
+        A file that is in use just then is read by the next turn that finds it free, and what it has comes before what the brain
+        has kept since. Until then nothing is written over it: the user was told that what is in it is kept.
+        """
+        if not self._unanswered_unread:
+            return
+        path = self.mood_path.parent / UNANSWERED_NAME
+        try:
+            kept, all_of_it = retry_in_use(
+                lambda: read_unanswered(path, self.history.exists, self._clock(), self.history.load_entries), _wait_for_file)
+        except OSError as exc:
+            print(f"brain warning: could not read {UNANSWERED_NAME} ({type(exc).__name__})", file=sys.stderr)
+            return
+        self._unanswered_unread = False
+        self._unanswered_saved = json.dumps(kept) if all_of_it else None
+        for chat_id, since in self._unanswered.items():
+            again = {entry["content"] for entry in since}  # sent once more meanwhile: that try takes the place of the first
+            before = [entry for entry in kept.get(chat_id, ()) if entry["content"] not in again]
+            kept[chat_id] = [*before, *since][-MAX_UNANSWERED:]
+        self._unanswered = kept
+
+    def _save_unanswered(self) -> None:
+        """Write what is kept to its file, unless the file has just that. A failure costs a warning, never the turn or its reply.
+
+        A file that is in use is tried again for a moment only (on Windows it cannot be replaced then): the next turn writes it.
+        """
+        self._read_unanswered()
+        if self._unanswered_unread:
+            return  # it could not be read yet, so it may have what is not here: the warning is printed
+        path = self.mood_path.parent / UNANSWERED_NAME
+        tmp = path.with_name(path.name + ".tmp")
+        text = json.dumps(self._unanswered)
+        try:
+            if self._unanswered_tmp_left:  # it has the user's words, and no later write may come that replaces it
+                tmp.unlink(missing_ok=True)
+                self._unanswered_tmp_left = False
+            if text == self._unanswered_saved:
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(text, encoding="utf-8")
+            retry_in_use(lambda: os.replace(tmp, path), _wait_for_file)
+        except OSError as exc:
+            print(f"brain warning: could not save what was not answered ({type(exc).__name__})", file=sys.stderr)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                self._unanswered_tmp_left = True  # in use as well: the next turn removes it
+        else:
+            self._unanswered_saved = text
 
     def _chat_titled(self, title: str) -> str:
         """Most recent chat with this title, created on first use. Never a roleplay: those go by id only,
@@ -766,6 +906,7 @@ class CompanionBrain:
         if not written and not in_roleplay:
             max_reply_chars = min(max_reply_chars, SPOKEN_MAX_CHARS)
         spoken_to = user_text_to_save is not None  # not a proactive turn
+        self._save_unanswered()  # does something only if the file could not be read or written before
         # A message that is sent again, alone or in one turn with the next, takes the place of its first try.
         missed = [m for m in self._unanswered.get(chat_id, ()) if spoken_to and f"\n{m['content']}\n" not in f"\n{user_text_to_save}\n"]
         context = just_said(history_messages, now) if spoken_to else []
@@ -845,11 +986,13 @@ class CompanionBrain:
             self.can_start_over = False
         except (GeminiBlockedError, PromptBudgetExceeded):  # with this in it the next prompt would fail too, and so on
             self._unanswered.pop(chat_id, None)
+            self._save_unanswered()
             raise
         except Exception:  # not a cancelled one: it starts over with more in it, or the client keeps what it asked
             if user_text_to_save is not None and keep_if_failed:
                 said = {"role": "user", "content": user_text_to_save, "ts": now.isoformat(), "image": image is not None, "of": memory_of, "own": own_words}
                 self._unanswered[chat_id] = [*missed, said][-MAX_UNANSWERED:]
+                self._save_unanswered()
             raise
         from_web = tools is not None and tools.read_the_web(turn_id)
         if from_web:
@@ -868,6 +1011,7 @@ class CompanionBrain:
                 self._save_message(chat_id, "user", m["content"], image=m["image"])
             self._unanswered.pop(chat_id, None)
             self._save_message(chat_id, "user", user_text_to_save, image=image is not None)
+            self._save_unanswered()  # after the chat has them: if the service stops in between, the chat tells that they are there
         self._save_message(
             chat_id, "assistant", result.reply, character.name if character else None,
             personality if personality != DEFAULT else None,
