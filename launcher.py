@@ -148,7 +148,12 @@ def run(
             started.append(Background("The Discord bot", bot_command, logs / "discord_bot.log"))
         elif ready:
             problems.append("The Discord bot is not set up. See discord_bot/README.md")
-        chat()
+        try:
+            chat()
+        except SystemExit as exc:  # it did not open: ``app.main`` says why
+            if not isinstance(exc.code, str):
+                raise
+            problems.append(exc.code)
     finally:
         problems += [process.problem for process in started if process.problem]
         if any(process.running for process in started):

@@ -98,6 +98,10 @@ class MemoryBudgetExceeded(RuntimeError):
     """Raised when assembled memory + system + query exceeds max_prompt_tokens."""
 
 
+class DamagedMemory(sqlite3.DatabaseError):
+    """vectors.db cannot be read any more. The message is for the user. One that is only locked is not damaged."""
+
+
 @dataclass(slots=True)
 class MemoryContext:
     """Assembled prompt context and per-layer token estimates."""
@@ -339,9 +343,22 @@ class MemoryStore:
             self._ensure_embedder()
 
     def _init_db(self) -> None:
+        conn = sqlite3.connect(str(self.vectors_path))
+        try:
+            self._prepare(conn)
+        except sqlite3.DatabaseError as exc:
+            conn.close()
+            if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise
+            raise DamagedMemory(
+                f"{self.vectors_path} is damaged ({exc}), and Neuro does not start without her memory. Close Neuro everywhere, look for a "
+                "backup with python -m core.restore, and put it back with python -m core.restore <name>."
+            ) from exc
+        self._conn = conn
+
+    def _prepare(self, conn: sqlite3.Connection) -> None:
         import sqlite_vec
 
-        conn = sqlite3.connect(str(self.vectors_path))
         conn.enable_load_extension(True)
         sqlite_vec.load(conn)
         conn.enable_load_extension(False)
@@ -369,7 +386,6 @@ class MemoryStore:
             """
         )
         conn.commit()
-        self._conn = conn
 
     @property
     def connection(self) -> sqlite3.Connection | None:

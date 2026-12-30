@@ -154,7 +154,9 @@ async def test_local_mode_loads_the_model_at_the_start(rig: Rig, loads: list[Any
     assert len(loads) == 1 and loads[0] is not threading.main_thread()
 
 
-def test_starting_the_app_does_not_load_the_model(rig: Rig, loads: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_starting_the_app_does_not_load_the_model(
+    rig: Rig, loads: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import app
 
     started: list[dict[str, Any]] = []
@@ -167,6 +169,7 @@ def test_starting_the_app_does_not_load_the_model(rig: Rig, loads: list[Any], mo
 
     monkeypatch.setattr(app, "load_config", lambda: rig.config)
     monkeypatch.setattr(app, "ChatApp", FakeApp)
+    monkeypatch.setattr(app, "REPO_ROOT", tmp_path)
     app.main()
     assert loads == [] and started[0]["memory"].enabled
 

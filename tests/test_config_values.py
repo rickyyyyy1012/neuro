@@ -227,5 +227,6 @@ async def test_the_service_names_what_it_does_not_use(
 def test_the_terminal_names_what_it_does_not_use(tmp_path: Path) -> None:
     _file(tmp_path, "[fake_provider]\nchunk_delay_seconds = -1\n")
     done = _run("import app\nclass Chat:\n    def __init__(self, **_options): ...\n    def run(self): print('open')\n"
-                "app.ChatApp = Chat\napp.MemoryStore = lambda config: open('config.toml')\napp.main()", tmp_path)
+                "app.ChatApp = Chat\napp.MemoryStore = lambda config: open('config.toml')\n"
+                "app.REPO_ROOT = __import__('pathlib').Path.cwd()\napp.main()", tmp_path)
     assert done.stdout.strip() == "open" and "fake_provider.chunk_delay_seconds must be a number from 0 to 5" in done.stderr

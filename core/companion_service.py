@@ -1495,12 +1495,16 @@ async def _serve(args: argparse.Namespace) -> int:  # pragma: no cover - exercis
     else:
         from core.brain import CompanionBrain
         from core.history import ChatHistory
-        from core.memory import MemoryStore
+        from core.memory import DamagedMemory, MemoryStore
         from core.tools import ToolBox
         from core.tts import FishTTS
         from providers.gemini import GeminiProvider
 
-        memory = MemoryStore(config)
+        try:
+            memory = MemoryStore(config)
+        except DamagedMemory as exc:
+            print(f"companion service: not started. {exc}", file=sys.stderr)
+            return 1
         model, history = GeminiProvider(config), ChatHistory()
         brain = CompanionBrain(config, model, history, memory, mood_path=memory_dir / "mood.json")
         tts = FishTTS(config)

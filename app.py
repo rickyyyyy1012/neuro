@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import sys
 
+from core.backups import REPO_ROOT
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, load_config, not_toml
 from core.history import ChatHistory
-from core.memory import MemoryStore
+from core.memory import DamagedMemory, MemoryStore
+from core.restore import RestoreError, finish_interrupted
 from core.service_link import attach_terminal
 from core.settings_schema import problems_in
 from providers.base import LLMProvider
@@ -39,11 +41,18 @@ def main() -> None:
         sys.exit(not_toml(DEFAULT_CONFIG_PATH, exc))
     for problem in problems_in(DEFAULT_CONFIG_PATH):
         print(problem, file=sys.stderr)
+    try:
+        finish_interrupted(REPO_ROOT)  # before anything reads or writes the memory, as the service does
+    except RestoreError as exc:
+        sys.exit(f"Not started. {exc}")
     provider = build_provider(config)
     # Always construct the store (cheap when disabled) so [memory] enabled can be
     # toggled live from the settings modal. ChatApp loads its embedding model, and only if
     # there is no service to attach to: the service has a model of its own.
-    memory = MemoryStore(config)
+    try:
+        memory = MemoryStore(config)
+    except DamagedMemory as exc:
+        sys.exit(f"Not started. {exc}")
     try:
         app = ChatApp(
             provider=provider,
