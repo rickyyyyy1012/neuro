@@ -514,6 +514,7 @@ def _bridge(**config: Any) -> tuple[Bridge, FakeChannel, FakeService]:
 async def test_speech_is_posted_and_becomes_a_chat_turn() -> None:
     bridge, channel, service = _bridge()
     await bridge.on_speech(OWNER_ID, "ricky", "how are you?")
+    await asyncio.sleep(0)  # the transcript is posted alongside
     assert channel.sent == ["**ricky (voice):** how are you?"]
     sent, = service.sent
     assert sent["text"] == "how are you?" and sent["source"] == "discord-voice" and sent["chat_id"] == "Companion"

@@ -138,6 +138,8 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         self._reported_voice: tuple[bool, bool, int | None] = (False, False, None)  # what the service knows
         self._speech = 0  # counts spoken replies, so that a slow older one cannot cut off a newer one
         self._speech_tasks: set[asyncio.Task[None]] = set()
+        self._transcripts: dict[str, asyncio.Task[None]] = {}  # request id -> posts what was said in the call
+        self._transcript_order = asyncio.Lock()  # one after the other, as they were said
         self.watch = ScreenWatch(config.watch)
         self._watch_request: str | None = None  # the last turn /watch sent
 
@@ -636,6 +638,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 task.add_done_callback(self._speech_tasks.discard)
             reply = str(event.get("reply") or "")
             if reply and self._shows(event):
+                await self._transcripts_posted(event)
                 # Discord fetches a link for its preview, without a click. One that a web page or a file made her write could
                 # carry something private out that way.
                 await send(target, reply, no_previews=True)
@@ -663,32 +666,58 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
                 text += self._keep_unread(asked)
             elif code not in HOPELESS and any(turn.typed for turn in asked):
                 text += KEPT  # the brain has it, and after a restart too, whoever wrote it and wherever
+            await self._transcripts_posted(event)
             await send(channel, text)
 
     # ----------------------------------------------------------------- voice
 
     async def on_speech(self, user_id: int, name: str, text: str) -> None:
-        """Someone who may talk to Neuro said something in the call: a chat turn, answered in the call."""
+        """Someone who may talk to Neuro said something in the call: a chat turn, answered in the call.
+
+        The transcript is posted alongside: Discord may take a moment for it, or minutes, and she answers aloud without it.
+        """
         if self.channel is None:
             return
         chat_id = self.config.voice_chat_id
         channel = self._channel(self.config.channel_for(chat_id))
         speaker = {"id": str(user_id), "name": name, "is_owner": user_id == self.config.owner_user_id}
-        posted: list[Any] = []
+        request_id = uuid.uuid4().hex
         if self.config.log_voice_transcripts:
-            await send(channel, voice_prefix(name) + text, posted)
+            self._transcripts[request_id] = asyncio.create_task(self._post_transcript(request_id, channel, voice_prefix(name) + text))
         image, own = None, text
         if self._asks_for_screen(user_id, text):
             image = await take_screenshot()
             if image is None:
                 text = f"{text}\n{SCREENSHOT_FAILED_NOTE}"
-        if not await self._send_turn(text, channel, speaker, message=posted[0] if posted else None, chat_id=chat_id,
+        if not await self._send_turn(text, channel, speaker, chat_id=chat_id, request_id=request_id,
                                      image=image, own=own, source="discord-voice"):
+            await self._transcripts_posted({"request_id": request_id})
             await send(channel, SERVICE_DOWN)
+
+    async def _post_transcript(self, request_id: str, channel: Any, text: str) -> None:
+        posted: list[Any] = []
+        try:
+            async with self._transcript_order:
+                await send(channel, text, posted)
+        except Exception as exc:  # noqa: BLE001 - the turn goes on without it
+            log.error("could not post what was said in the call (%s)", type(exc).__name__)
+        finally:
+            if posted:
+                self._track(request_id, posted[0])
+            del self._transcripts[request_id]
+
+    async def _transcripts_posted(self, event: dict[str, Any]) -> None:
+        """Returns once what this event answers stands in the channel, or could not be posted."""
+        ids = map(str, (event.get("request_id"), *(event.get("merged") or ())))
+        if posts := [self._transcripts[request_id] for request_id in ids if request_id in self._transcripts]:
+            await asyncio.wait(posts)
 
     async def finish_speech(self) -> None:
         """The bot closes: what was said last in the call is still taken in, if that does not take long."""
+        ends = time.monotonic() + LAST_WORDS_S
         await self.voice.receiver.finish(LAST_WORDS_S)
+        if self._transcripts:
+            await asyncio.wait(self._transcripts.values(), timeout=max(0.0, ends - time.monotonic()))
 
     async def _speak_reply(self, reply_id: str, number: int, *, spoken_turn: bool = False) -> None:
         def wanted() -> bool:  # no newer reply, and not muted in the meantime
