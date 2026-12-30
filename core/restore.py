@@ -9,7 +9,7 @@ backup and can be restored in the same way, to undo it. Those folders are never 
 
 The backup is first copied and checked beside the real files, which are then swapped by renaming. If a rename fails,
 the ones before it are taken back. While that goes on ``backups/restoring.json`` lists the renames: if the process is killed, the
-next start of the service, or the next restore, takes them back (``finish_interrupted``).
+next start of the service or the terminal, or the next restore, takes them back (``finish_interrupted``).
 
 ``config.toml`` is left alone, also if the backup has one. ``personalities.toml`` and the bot's ``thread_registry.json`` are left
 alone if the backup has none, because older backups were made without them, and so is a database that was damaged when the

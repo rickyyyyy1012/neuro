@@ -152,7 +152,7 @@ DETAILS: dict[str, Details] = {
              "Everywhere else Neuro always sees the last 30."),
     "memory.summarize_every_n_turns": Details(
         label="Summarize every", min=0, max=10_000, restart=TERMINAL,
-        help="In messages, for the terminal chat without the service. 0 = never."),
+        help="In messages, for the terminal chat without the service; sooner if \"Recent messages\" is not more than this. 0 = never."),
     "memory.retrieval_top_k": Details(
         label="Memories per message", min=1, max=50, restart=LIVE_TERMINAL,
         help="How many matching memories go into a prompt."),
