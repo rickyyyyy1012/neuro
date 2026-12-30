@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from textual import events, on
 from textual.app import ComposeResult
@@ -15,11 +16,25 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from core.history import ChatHistory, ChatInfo
+from core.files import while_in_use
+from core.history import ChatHistory, ChatInfo, is_chat_id
 from ui.theme import Icons
 from ui.widgets import fade_in_backdrop
 
 HELP_TEXT = "↑↓ move · Enter open · N new · R rename · D delete · Esc close"
+CHAT_GONE = "That chat is gone: it was deleted somewhere else."
+CHAT_IN_USE = "Another program is using that chat's file right now. Try again in a moment."
+SERVICE_PROBLEMS = {  # the error codes of core.service_link.TerminalLink
+    "not_found": CHAT_GONE,
+    "busy": "Neuro is answering a message. Try again in a moment.",
+    "unreachable": "The companion service did not answer. Try again in a moment.",
+}
+IN_USE_TITLE = "(in use right now)"
+
+
+def chat_problem(exc: OSError) -> str:
+    """Why nothing could be done with a chat's file, in a sentence."""
+    return CHAT_GONE if isinstance(exc, FileNotFoundError) else CHAT_IN_USE
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,12 +76,15 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         active_chat_id: str | None,
         icons: Icons,
         is_busy: Callable[[], bool],
+        link: Callable[[], Any] = lambda: None,
     ) -> None:
+        """``link``: the TerminalLink while attached to the service, which renames and deletes then, else None."""
         super().__init__()
         self.history = history
         self.active_chat_id = active_chat_id
         self.icons = icons
         self._is_busy = is_busy
+        self._link = link
         self._chats: list[ChatInfo] = []
         self._renaming: str | None = None
         self._pending_delete: str | None = None
@@ -115,7 +133,7 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         option_list = self.query_one("#history-list", OptionList)
         previous = self.selected_chat_id
         index = option_list.highlighted or 0
-        self._chats = self.history.list_chats()
+        self._chats = self._list_chats()
         now = datetime.now().astimezone()
         width = option_list.content_region.width or 76
         option_list.set_options(Option(self._row(chat, now, width), id=chat.id) for chat in self._chats)
@@ -128,6 +146,26 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         target = select or previous
         ids = [chat.id for chat in self._chats]
         option_list.highlighted = ids.index(target) if target in ids else min(index, len(ids) - 1)
+
+    def _list_chats(self) -> list[ChatInfo]:
+        """All chats. One that cannot be read now is shown as it was the last time, and does not hide the others."""
+        try:
+            return self.history.list_chats()
+        except OSError:
+            pass
+        known = {chat.id: chat for chat in self._chats}
+        chats = []
+        for path in self.history.base_dir.glob("*.jsonl"):
+            if not is_chat_id(path.stem):
+                continue
+            try:
+                chats.append(self.history.get_chat(path.stem))
+            except FileNotFoundError:
+                continue  # deleted at this moment
+            except OSError:
+                now = datetime.now().astimezone()
+                chats.append(known.get(path.stem) or ChatInfo(path.stem, IN_USE_TITLE, created_at=now, updated_at=now, message_count=0))
+        return sorted(chats, key=lambda chat: (chat.updated_at, chat.id), reverse=True)
 
     @property
     def selected_chat_id(self) -> str | None:
@@ -154,7 +192,15 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         if self._is_busy():
             self.app.notify("Streaming in progress", severity="warning", timeout=2)
             return
-        self.dismiss(HistoryResult("open", event.option.id))
+        chat_id = event.option.id
+        assert chat_id is not None
+        try:
+            while_in_use(lambda: self.history.load_messages(chat_id))
+        except OSError as exc:
+            self._reload()
+            self._set_status(chat_problem(exc), warn=True)
+            return
+        self.dismiss(HistoryResult("open", chat_id))
 
     def action_new_chat(self) -> None:
         if self._is_busy():
@@ -170,19 +216,35 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         self._renaming = chat_id
         title = next((c.title for c in self._chats if c.id == chat_id), "")
         box = self.query_one("#history-rename", Input)
-        box.value = title
+        box.value = "" if title == IN_USE_TITLE else title
         box.display = True
         box.focus()
         self._set_status("Renaming — Enter to save, Esc to cancel")
 
     @on(Input.Submitted, "#history-rename")
-    def _commit_rename(self, event: Input.Submitted) -> None:
+    async def _commit_rename(self, event: Input.Submitted) -> None:
         event.stop()
-        if self._renaming is not None and event.value.strip():
-            self.history.set_title(self._renaming, event.value)
-        chat_id = self._renaming
-        self._end_rename()
+        chat_id, title = self._renaming, event.value.strip()
+        if chat_id is None:
+            return
+        problem = await self._rename(chat_id, title) if title else ""
+        if not self.is_attached:
+            return  # closed while the service was asked
+        if self._renaming is not None and problem in ("", CHAT_GONE):  # else the box stays: Enter tries it again
+            self._end_rename()
         self._reload(select=chat_id)
+        self._set_status(problem, warn=bool(problem))
+
+    async def _rename(self, chat_id: str, title: str) -> str:
+        """What went wrong, in a sentence, or ""."""
+        if (link := self._link()) is not None:
+            code = await link.rename_chat(chat_id, title)
+            return SERVICE_PROBLEMS.get(code, CHAT_IN_USE) if code else ""
+        try:
+            while_in_use(lambda: self.history.set_title(chat_id, title))
+        except OSError as exc:
+            return chat_problem(exc)
+        return ""
 
     def _end_rename(self) -> None:
         self._renaming = None
@@ -192,12 +254,12 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         self._set_status("")
         self.query_one("#history-list", OptionList).focus()
 
-    def action_delete(self) -> None:
+    async def action_delete(self) -> None:
         chat_id = self.selected_chat_id
         if chat_id is None:
             return
         if self._pending_delete == chat_id:
-            self._confirm_delete(chat_id)
+            await self._confirm_delete(chat_id)
             return
         if chat_id == self.active_chat_id and self._is_busy():
             self.app.notify("Streaming in progress", severity="warning", timeout=2)
@@ -206,7 +268,7 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         self._pending_delete = chat_id
         self._set_status(f"Delete “{title}”?  Press D again to confirm, any other key cancels.", warn=True)
 
-    def on_key(self, event: events.Key) -> None:
+    async def on_key(self, event: events.Key) -> None:
         # Second key after D: confirm with d/y, anything else cancels (and is swallowed).
         if self._pending_delete is None:
             return
@@ -214,15 +276,29 @@ class HistoryScreen(ModalScreen[HistoryResult | None]):
         event.stop()
         event.prevent_default()
         if event.key in ("d", "y"):
-            self._confirm_delete(chat_id)
+            await self._confirm_delete(chat_id)
         else:
             self._set_status("Delete cancelled.")
 
-    def _confirm_delete(self, chat_id: str) -> None:
+    async def _confirm_delete(self, chat_id: str) -> None:
         self._pending_delete = None
-        self.history.delete_chat(chat_id)
-        self._set_status("Chat deleted.")
+        problem = await self._delete(chat_id)
+        if not self.is_attached:
+            return  # closed while the service was asked
         self._reload()
+        self._set_status(problem or "Chat deleted.", warn=bool(problem))
+
+    async def _delete(self, chat_id: str) -> str:
+        """What went wrong, in a sentence, or ""."""
+        if (link := self._link()) is not None:
+            code = await link.delete_chat(chat_id)
+            return SERVICE_PROBLEMS.get(code, CHAT_IN_USE) if code else ""
+        try:
+            while_in_use(lambda: self.history.delete_chat(chat_id))
+        except OSError as exc:
+            if self.history.exists(chat_id):  # else only the note of the last chat could not be removed
+                return chat_problem(exc)
+        return ""
 
     def action_close(self) -> None:
         if self._renaming is not None:

@@ -22,6 +22,7 @@ from core.files import replace_text
 SERVICE_FILE_NAME = "service.json"
 HEALTH_TIMEOUT_S = 1.0
 LINK_CONNECT_TIMEOUT_S = 5.0
+LINK_REQUEST_TIMEOUT_S = 5.0
 LINK_MAX_MSG_BYTES = 16 * 1024 * 1024
 
 
@@ -93,11 +94,15 @@ class TerminalLink:
     ``send_chat`` posts ``{"type": "chat", "text", "chat_id", "request_id"}``; ``events()`` yields every
     JSON object the service sends (replies to any client, proactive turns, ...) and ends when the
     socket closes.
+
+    ``rename_chat`` and ``delete_chat`` ask the service, because it may be adding a message to that chat. They return "" if it is
+    done, else the service's error code, ``failed`` if it gave none, or ``unreachable``.
     """
 
-    def __init__(self, http: Any, ws: Any) -> None:
+    def __init__(self, http: Any, ws: Any, info: ServiceInfo) -> None:
         self._http = http
         self._ws = ws
+        self._info = info
 
     @property
     def closed(self) -> bool:
@@ -114,6 +119,27 @@ class TerminalLink:
         except (ConnectionError, RuntimeError):
             return False
         return True
+
+    async def rename_chat(self, chat_id: str, title: str) -> str:
+        return await self._post("/rp/rename", {"chat_id": chat_id, "new_title": title})  # not only for roleplays
+
+    async def delete_chat(self, chat_id: str) -> str:
+        return await self._post("/history/delete", {"chat_id": chat_id})
+
+    async def _post(self, path: str, body: dict[str, str]) -> str:
+        import aiohttp
+
+        limit = aiohttp.ClientTimeout(total=LINK_REQUEST_TIMEOUT_S)
+        try:
+            async with self._http.post(self._info.base_url + path, json=body, headers=self._info.auth, timeout=limit) as response:
+                if response.status == 200:
+                    return ""
+                try:
+                    return str((await response.json())["error"])
+                except (aiohttp.ContentTypeError, ValueError, KeyError, TypeError):  # an error that the service did not expect
+                    return "failed"
+        except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError):  # RuntimeError: the link was closed meanwhile
+            return "unreachable"
 
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         from aiohttp import WSMsgType
@@ -146,7 +172,7 @@ async def open_terminal_link(port: int, token: str) -> TerminalLink:
     except BaseException:
         await http.close()
         raise
-    return TerminalLink(http, ws)
+    return TerminalLink(http, ws, ServiceInfo(port=port, token=token))
 
 
 @dataclass(slots=True)

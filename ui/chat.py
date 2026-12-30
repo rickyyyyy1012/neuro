@@ -23,13 +23,14 @@ from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 from core.clipboard import get_clipboard, set_clipboard
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, _read_toml, load_config, write_toml
+from core.files import while_in_use
 from core.history import ChatHistory, migrate_legacy_recent, write_recent_buffer
 from core.memory import MemoryStore
 from core.persona import roleplay_block
 from core.quota import daily_limit
 from core.telemetry import requests_today
 from providers.base import LLMProvider
-from ui.history import HistoryResult, HistoryScreen
+from ui.history import HistoryResult, HistoryScreen, chat_problem
 from ui.settings import SettingsScreen
 from ui.theme import THEMES, get_icons, next_theme_name, resolve_theme_name
 from ui.widgets import Entry, Palette, render_entry
@@ -410,7 +411,8 @@ class ChatApp(App[None]):
         """The open chat's scenario if it is a roleplay (Discord ``/rp``), else None."""
         if self.history is None or self.chat_id is None:
             return None
-        return self.history.roleplay_scenario(self.chat_id)
+        chat_id = self.chat_id
+        return while_in_use(lambda: self.history.roleplay_scenario(chat_id))  # an OSError must not make it a normal chat
 
     def _build_request(self, user_text: str) -> tuple[list[dict[str, str]], str]:
         """Assemble outgoing messages and system instruction (memory folded in, except in a roleplay)."""
@@ -433,7 +435,8 @@ class ChatApp(App[None]):
     async def _stream_response(self, user_text: str) -> None:
         log = self.query_one("#chat-pane", TranscriptLog)
         try:
-            if self._memory_enabled() and self._scenario() is None:
+            remembers = self._memory_enabled() and self._scenario() is None  # once: after the reply the file may be in use
+            if remembers:
                 assert self.memory is not None
                 # Still loading, or not loaded at all if the service was there until now.
                 await asyncio.to_thread(self.memory.preload)
@@ -459,7 +462,7 @@ class ChatApp(App[None]):
                 self.messages.pop()
                 self._add_entry("info", "(empty response)")
 
-            if self._memory_enabled() and full_response and self._scenario() is None:
+            if remembers and full_response:
                 assert self.memory is not None
                 self.memory.add_turn("user", user_text)
                 self.memory.add_turn("assistant", full_response)
@@ -531,6 +534,7 @@ class ChatApp(App[None]):
                 active_chat_id=self.chat_id,
                 icons=self.icons,
                 is_busy=lambda: self.is_streaming,
+                link=lambda: self._service.link if self._service is not None else None,
             ),
             self._apply_history_result,
         )
@@ -715,21 +719,33 @@ class ChatApp(App[None]):
             self._show_chat([])
             return
         if self.memory is not None:
-            migrate_legacy_recent(self.history, self.memory.recent_path)
-        chat_id = self.history.last_chat_id()
-        if chat_id is None:
+            try:
+                migrate_legacy_recent(self.history, self.memory.recent_path)
+            except OSError as exc:
+                self.notify(f"Old messages not taken over: {exc}", severity="warning", timeout=3, markup=False)
+        self._open_last_chat()
+        if self.chat_id is None:  # not even a new one: there is a notice about it
+            self._show_chat([])
+
+    def _open_last_chat(self) -> None:
+        """The chat that was used last, or a new one if there is none or it cannot be read now."""
+        assert self.history is not None
+        try:
+            chat_id = while_in_use(self.history.last_chat_id)
+        except OSError as exc:
+            self.notify(chat_problem(exc), severity="warning", timeout=5)
+            chat_id = None
+        if chat_id is None or not self._open_chat(chat_id):
             self._new_chat()
-        else:
-            self._open_chat(chat_id)
 
     def _record(self, role: str, content: str) -> None:
-        if self.history is None or self.chat_id is None:
+        if self.history is None:
             return
         try:
-            if not self.history.exists(self.chat_id):
-                # The active chat was deleted elsewhere; start a fresh file for it.
+            if self.chat_id is None or not self.history.exists(self.chat_id):
+                # The active chat was deleted elsewhere, or could not be made; start a fresh file for it.
                 self.chat_id = self.history.create_chat()
-                self.history.set_last_chat_id(self.chat_id)
+                self._remember_chat()
             self.history.append(self.chat_id, role, content)
         except OSError as exc:
             self.notify(f"History not saved: {exc}", severity="warning", timeout=3, markup=False)
@@ -754,7 +770,11 @@ class ChatApp(App[None]):
         """Scope memory's recent buffer to the active chat (summary + vectors stay global)."""
         if self.memory is None or self.history is None:
             return
-        write_recent_buffer(self.memory.recent_path, self.messages, self.memory.recent_buffer_size)
+        path, size = self.memory.recent_path, self.memory.recent_buffer_size
+        try:
+            while_in_use(lambda: write_recent_buffer(path, self.messages, size))
+        except OSError as exc:
+            self.notify(f"Recent messages not saved: {exc}", severity="warning", timeout=3, markup=False)
 
     def _drop_if_empty(self, chat_id: str | None) -> None:
         """Delete an abandoned chat that never got a message, so history stays tidy.
@@ -762,29 +782,61 @@ class ChatApp(App[None]):
         Not a roleplay: its Discord thread is waiting for the first message."""
         assert self.history is not None
         try:
-            if chat_id and self.history.roleplay_scenario(chat_id) is not None:
+            if not chat_id or not self.history.exists(chat_id) or self.history.roleplay_scenario(chat_id) is not None:
                 return
-        except OSError:  # in use, so it may be one
-            return
-        if chat_id and self.history.exists(chat_id) and self.history.get_chat(chat_id).message_count == 0:
-            self.history.delete_chat(chat_id)
+            if self.history.get_chat(chat_id).message_count:
+                return
+            if self._service is not None:  # it may be answering somebody else in there, and refuses then
+                self._delete_via_service(self._service.link, chat_id)
+            else:
+                self.history.delete_chat(chat_id)
+        except OSError:
+            pass  # in use: an empty chat too many does no harm
 
-    def _open_chat(self, chat_id: str) -> None:
+    @work(group="service-send")
+    async def _delete_via_service(self, link: Any, chat_id: str) -> None:
+        await link.delete_chat(chat_id)
+
+    def _remember_chat(self) -> None:
+        """Note which chat the next start opens."""
+        assert self.history is not None and self.chat_id is not None
+        chat_id = self.chat_id
+        try:
+            while_in_use(lambda: self.history.set_last_chat_id(chat_id))
+        except OSError:
+            pass  # then it opens another one
+
+    def _open_chat(self, chat_id: str) -> bool:
+        """False, with a notice, if it cannot be read. Then the chat that was open stays."""
         assert self.history is not None
+        try:
+            messages = while_in_use(lambda: self.history.load_messages(chat_id))
+        except OSError as exc:
+            self.notify(chat_problem(exc), severity="warning", timeout=5)
+            return False
         if chat_id != self.chat_id:
             self._drop_if_empty(self.chat_id)
         self.chat_id = chat_id
-        self.history.set_last_chat_id(chat_id)
-        self._show_chat(self.history.load_messages(chat_id))
+        self._remember_chat()
+        self._show_chat(messages)
+        return True
 
-    def _new_chat(self) -> None:
+    def _new_chat(self) -> bool:
+        """False, with a notice, if none could be made. Then the chat that was open stays."""
         if self.history is None:
             self._show_chat([])
-            return
-        self._drop_if_empty(self.chat_id)
-        self.chat_id = self.history.create_chat()
-        self.history.set_last_chat_id(self.chat_id)
+            return True
+        try:
+            chat_id = self.history.create_chat()
+        except OSError as exc:
+            self.notify(f"No new chat: {exc}", severity="warning", timeout=5, markup=False)
+            return False
+        if chat_id != self.chat_id:  # one that was just deleted leaves its id free
+            self._drop_if_empty(self.chat_id)
+        self.chat_id = chat_id
+        self._remember_chat()
         self._show_chat([])
+        return True
 
     def _apply_history_result(self, result: HistoryResult | None) -> None:
         assert self.history is not None
@@ -797,18 +849,17 @@ class ChatApp(App[None]):
                 self._refresh_chat_title()
         elif self.chat_id is not None and not self.history.exists(self.chat_id):
             # The active chat was deleted from the popup.
-            fallback = self.history.last_chat_id()
-            if fallback is not None:
-                self._open_chat(fallback)
-            else:
-                self._new_chat()
+            self._open_last_chat()
         else:
             self._refresh_chat_title()  # it may have been renamed
 
     def _refresh_chat_title(self) -> None:
         title = ""
         if self.history is not None and self.chat_id and self.history.exists(self.chat_id):
-            title = self.history.get_chat(self.chat_id).title
+            try:
+                title = self.history.get_chat(self.chat_id).title
+            except OSError:
+                return  # in use: the old one stays until the next message
         self.query_one("#chat-title", Static).update(f"{self.icons.separator} {title}" if title else "")
 
     # -------------------------------------------------------------- hot reload
