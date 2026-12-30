@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from itertools import count
@@ -34,6 +34,8 @@ OFFLINE_S = 60.0  # how long discord.py may try by itself after an outage; it th
 NETWORK_CHECK_S = 10.0
 MISSED_MESSAGES = 20  # how far back the bot looks for what it missed in a channel without a mark
 MISSED_FOR = timedelta(hours=24)  # an older message is not answered any more
+LOOK_AGAIN_S = 5.0  # after a channel could not be looked through; twice as long before each new try,
+LOOK_AGAIN_MAX_S = 600.0  # up to this
 SEEN_MESSAGES = 200
 IN_ORDER_S = 60.0  # how long a message waits for the one before it: a long voice note must not hold up everything
 REMINDER_MARK = "⏰"  # how the posts of discord_bot/features/reminders.py begin
@@ -48,6 +50,11 @@ async def network_up() -> bool:
         return False
     writer.close()
     return True
+
+
+def look_again_delay(attempt: int) -> float:
+    """``attempt`` counts from 0."""
+    return min(LOOK_AGAIN_MAX_S, LOOK_AGAIN_S * 2 ** min(attempt, 10))
 
 
 class NeuroBot(discord.Client):
@@ -74,6 +81,7 @@ class NeuroBot(discord.Client):
         self._order: dict[int, asyncio.Lock] = {}  # channel id -> held until its message has gone to the service
         self._catching_up = asyncio.Lock()
         self._catch_up_tasks: set[asyncio.Task[None]] = set()
+        self._looks = 0  # counts the calls of ``_catch_up``: the last one is the one that tries again
         self._closing = False
         self._ending: asyncio.Task[None] | None = None  # closes the bot after its service task failed
         self._service_task: asyncio.Task[None] | None = None
@@ -282,17 +290,38 @@ class NeuroBot(discord.Client):
         self._start_catch_up()  # not awaited: no reply is read before this returns, and a missed voice note takes a while to transcribe
 
     def _start_catch_up(self) -> asyncio.Task[None]:
+        return self._look_in_background(self._catch_up())
+
+    def _look_in_background(self, look: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         """In a task that ``close`` cancels: what it is cut off from must not count as dealt with."""
-        task = asyncio.create_task(self._catch_up())
+        task = asyncio.create_task(look)
         self._catch_up_tasks.add(task)
         task.add_done_callback(self._catch_up_tasks.discard)
         return task
 
     async def _catch_up(self) -> None:
         """Answer what the owner wrote while the bot was away, and what nobody could read while the service was."""
+        self._looks = look = self._looks + 1
+        left = await self._look_through((self.bridge.channel, *self.bridge.channels.values()))
+        if left is not None:
+            self._look_in_background(self._look_again(left, look))
+
+    async def _look_through(self, channels: Iterable[Any]) -> list[Any] | None:
+        """Returns the channels that could not be looked through, or None if there is nothing left to do."""
         async with self._catching_up:
-            await self._find_missed()
-            await self.bridge.send_unread()
+            failed = [channel for channel in channels if not await self._find_missed(channel)]
+            all_sent = await self.bridge.send_unread()
+        return None if all_sent and not failed else failed
+
+    async def _look_again(self, left: list[Any], look: int) -> None:
+        """What failed once may work a moment later. Without the service ``_service_back`` does it, and a newer look takes over."""
+        for attempt in count():
+            await asyncio.sleep(look_again_delay(attempt))
+            if look != self._looks or not self.service.connected:
+                return
+            if (still_left := await self._look_through(left)) is None:
+                return
+            left = still_left
 
     def _is_an_answer(self, message: Any) -> bool:
         """Whether this shows that the owner's messages before it were read. Only asked in a channel that ``Handled`` does not know.
@@ -303,32 +332,37 @@ class NeuroBot(discord.Client):
             return False
         return not message.content.startswith((SERVICE_DOWN, REMINDER_MARK))
 
-    async def _find_missed(self) -> None:
+    async def _find_missed(self, channel: Any) -> bool:
+        """Ask what the owner wrote in this channel while the bot was away. False if that did not work, but may work later."""
         since = datetime.now(timezone.utc) - MISSED_FOR
-        for channel in (self.bridge.channel, *self.bridge.channels.values()):
-            missed: list[Any] = []
-            try:
-                handled, newest = self.bridge.handled.get(channel.id), 0
-                async with self._in_order(channel.id):
-                    # Newest first. With a mark the bot reads back to it, or the mark would pass what lies further back.
-                    async for message in channel.history(limit=MISSED_MESSAGES if handled is None else None):
-                        newest = max(newest, message.id)
-                        if message.created_at < since:
-                            break
-                        if message.id <= handled if handled is not None else self._is_an_answer(message):
-                            break
-                        if message.id not in self._seen and message.author.id == self.config.owner_user_id:
-                            missed.append(message)
-                    self._seen.extend(message.id for message in missed)
-                    missed.reverse()
-                    await self.bridge.on_missed(missed, self._feature_takes, read=self._read_files)
-                    self.bridge.caught_up(channel, newest)
-            except ServiceUnavailable as exc:  # nothing was asked yet, so the next time finds them again
-                log.warning("could not see whether missed messages were answered (%s)", exc)
-                for message in missed:
-                    self._seen.remove(message.id)
-            except Exception as exc:  # noqa: BLE001 - the rest of the start must go on
-                log.warning("could not look for messages from while the bot was away (%s)", type(exc).__name__)
+        missed: list[Any] = []
+        seen_before: tuple[int, ...] = ()
+        try:
+            handled, newest = self.bridge.handled.get(channel.id), 0
+            async with self._in_order(channel.id):
+                # Newest first. With a mark the bot reads back to it, or the mark would pass what lies further back.
+                async for message in channel.history(limit=MISSED_MESSAGES if handled is None else None):
+                    newest = max(newest, message.id)
+                    if message.created_at < since:
+                        break
+                    if message.id <= handled if handled is not None else self._is_an_answer(message):
+                        break
+                    if message.id not in self._seen and message.author.id == self.config.owner_user_id:
+                        missed.append(message)
+                seen_before = tuple(self._seen)
+                self._seen.extend(message.id for message in missed)
+                missed.reverse()
+                await self.bridge.on_missed(missed, self._feature_takes, read=self._read_files)
+                self.bridge.caught_up(channel, newest)
+        except Exception as exc:  # noqa: BLE001 - the rest of the start must go on
+            log.warning("could not look for messages from while the bot was away (%s)",
+                        exc if isinstance(exc, ServiceUnavailable) else type(exc).__name__)
+            # What was not asked is not seen yet: the next look must find it again.
+            open_ids = {message.id for message in missed if not self.bridge.waits_for(message)}
+            kept = dict.fromkeys(i for i in (*seen_before, *self._seen) if i not in open_ids)
+            self._seen = deque(kept, SEEN_MESSAGES)
+            return isinstance(exc, (discord.Forbidden, discord.NotFound))  # Discord would say the same again
+        return True
 
     async def _other_channels(self) -> dict[int, Any]:
         """The mapped channels besides the main one; one that cannot be opened is logged and left out."""
@@ -422,10 +456,14 @@ class NeuroBot(discord.Client):
         self._closing = True
         await self.bridge.follow.stop()
         await self.bridge.watch.stop()
-        for task in (self._sync_task, self._service_task, *self._loop_tasks, *self._catch_up_tasks):
+        for task in (self._sync_task, self._service_task, *self._loop_tasks):
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        while self._catch_up_tasks:
+            task = self._catch_up_tasks.pop()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self.bridge.voice.voice_client is not None:
             await self.bridge.leave_voice()  # before the socket closes
         await self.bridge.finish_speech()

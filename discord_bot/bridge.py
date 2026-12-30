@@ -254,6 +254,10 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
         self._caught_up.add(channel.id)
         self._dealt_with(channel, (newest,))
 
+    def waits_for(self, message: Any) -> bool:
+        """Whether this message was asked, or is kept here, and has no answer yet."""
+        return any(message.id in turn.ids for turn in (*self._turns.values(), *(turn for turn, _ in self._unread.values())))
+
     def may_have_missed(self) -> None:
         """There may be messages again that Discord did not send."""
         self._caught_up.clear()
@@ -336,8 +340,11 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             self._pending[request_id] = turn.channel
             await self._ask(request_id, turn)  # if it is gone again already, ``service_lost`` comes next
 
-    async def send_unread(self, now: datetime | None = None) -> None:
-        """The service is back, so what was typed meanwhile need not wait for the next message. Oldest first, and only once."""
+    async def send_unread(self, now: datetime | None = None) -> bool:
+        """The service is back, so what was typed meanwhile need not wait for the next message. Oldest first, and only once.
+
+        False if the service could not say whether it has it already.
+        """
         now = now or datetime.now(timezone.utc)
         waiting = [(key, turn) for key, (turn, _) in self._unread.items() if not turn.again]
         for key, turn in sorted(waiting, key=lambda item: item[1].at or now):
@@ -345,7 +352,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             try:
                 has_it = bool(turn.text) and self._has(await self._entries(turn.extra["chat_id"]), turn.text, since)
             except ServiceUnavailable:
-                return  # gone again: all of them go on waiting
+                return False  # gone again: all of them go on waiting
             if (kept := self._unread.get(key)) is None or kept[0] is not turn:
                 continue  # it went along with another message meanwhile
             del self._unread[key]
@@ -360,6 +367,7 @@ class Bridge(ScreenTurns, RoleplayThreads, HistoryViews):
             self._pending[request_id], self._turns[request_id] = turn.channel, turn
             if not await self._ask(request_id, turn):
                 self._keep_unread(replace(lost, again=False) for lost in self._forget([request_id]))
+        return True
 
     def stop_waiting(self) -> None:
         if self._lost_task is not None:
