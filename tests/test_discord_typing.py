@@ -134,6 +134,7 @@ async def test_the_bot_hands_the_disconnect_to_the_bridge_and_closing_ends_typin
         async def close(self) -> None: ...
         async def run(self, *given: Any) -> None:
             handlers.extend(given)
+            await asyncio.Event().wait()  # like the real one: the bot closes if it returns
 
     bot = NeuroBot(DiscordConfig(guild_id=1, chat_channel_id=CHANNEL_ID), Service())  # type: ignore[arg-type]
     channel = FakeChannel()

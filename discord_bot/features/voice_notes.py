@@ -66,7 +66,7 @@ class VoiceNotes:
         finally:
             typing.cancel()
         if self._closing:
-            return True
+            return True  # broken off, and nobody marks it as handled now: the next bot finds it again
         if not all(texts):
             await self._say_not_heard(message.channel)
         heard = " ".join(filter(None, texts))

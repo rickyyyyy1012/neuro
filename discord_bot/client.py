@@ -221,7 +221,7 @@ class NeuroBot(discord.Client):
         if self._started:  # discord.py fires this again after a gateway reconnect
             if self.bridge.channel is not None:
                 self.bridge.may_have_missed()
-                await self._catch_up()  # in a new session Discord does not send what was missed
+                await self._start_catch_up()  # in a new session Discord does not send what was missed
             return
         self._started = True
         try:
@@ -246,7 +246,7 @@ class NeuroBot(discord.Client):
         self._loop_tasks = [asyncio.create_task(self._run_loop(run)) for run in self._loops]
         log.info("bridging the companion service and #%s, plus %d more channel(s)", channel, len(self.bridge.channels))
         if connected:
-            await self._catch_up()
+            await self._start_catch_up()
 
     def _service_ended(self, task: asyncio.Task[None]) -> None:
         """It runs for ever. Without it the bot would be online but deaf, so it ends, and whatever started it starts it again."""
@@ -277,10 +277,14 @@ class NeuroBot(discord.Client):
 
     async def _service_back(self) -> None:
         await self.bridge.service_back()
-        # Not awaited: no reply is read before this returns, and a missed voice note takes a while to transcribe.
+        self._start_catch_up()  # not awaited: no reply is read before this returns, and a missed voice note takes a while to transcribe
+
+    def _start_catch_up(self) -> asyncio.Task[None]:
+        """In a task that ``close`` cancels: what it is cut off from must not count as dealt with."""
         task = asyncio.create_task(self._catch_up())
         self._catch_up_tasks.add(task)
         task.add_done_callback(self._catch_up_tasks.discard)
+        return task
 
     async def _catch_up(self) -> None:
         """Answer what the owner wrote while the bot was away, and what nobody could read while the service was."""
@@ -345,7 +349,8 @@ class NeuroBot(discord.Client):
         async with self._in_order(message.channel.id):
             if not await self._feature_takes(message):
                 await self.bridge.on_message(message)
-            self.bridge.looked_at(message)
+            if not self._closing:  # else a feature may have broken off: the next bot finds the message again
+                self.bridge.looked_at(message)
 
     @asynccontextmanager
     async def _in_order(self, channel_id: int) -> AsyncIterator[None]:
