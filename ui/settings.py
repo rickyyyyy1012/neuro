@@ -7,6 +7,7 @@ API key in the OS keyring only. The key is never echoed, logged or written to di
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 
 from textual import on
@@ -20,11 +21,13 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, Select, Static, Switch, TextArea
 
 from core.config import DEFAULT_CONFIG_PATH, AppConfig, save_config
+from core.keys import stored_secret
 from ui.theme import ICON_SETS, THEME_NAMES, resolve_theme_name
 from ui.widgets import fade_in_backdrop
 
 KEYRING_SERVICE = "neuro-chat"
 KEYRING_USERNAME = "api_key"
+ENV_API_KEY = "GEMINI_API_KEY"
 
 THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH")
 PROVIDERS: tuple[str, ...] = ("fake", "gemini")
@@ -41,14 +44,11 @@ _INT_FIELDS: dict[str, tuple[str, int]] = {
 # --------------------------------------------------------------------- keyring
 
 
-def has_stored_api_key() -> bool:
-    """Return True if an API key exists in the OS keyring, without exposing it."""
-    try:
-        import keyring
-
-        return bool(keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME))
-    except Exception:  # noqa: BLE001
-        return False
+def api_key_state() -> str:
+    """Where the key comes from, in words and without the key. The environment variable wins over a stored one."""
+    if os.environ.get(ENV_API_KEY, "").strip():
+        return f"set by the environment variable {ENV_API_KEY}, which wins over a stored one"
+    return "stored" if stored_secret(KEYRING_SERVICE, KEYRING_USERNAME) else "not stored"
 
 
 def store_api_key(value: str) -> None:
@@ -125,7 +125,8 @@ def validate_settings(
     cfg.model.fallback = model_fallback.strip()
     cfg.model.thinking_level = level
     cfg.model.max_prompt_tokens = tokens
-    cfg.app.provider = provider_name
+    if provider_name != base_config.app.provider.strip().lower():  # "Gemini" is the same one: not a change, so no restart
+        cfg.app.provider = provider_name
     cfg.memory.enabled = bool(memory_enabled)
     cfg.memory.recent_buffer_size = recent
     cfg.memory.summarize_every_n_turns = summarize
@@ -167,7 +168,8 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
 
     def compose(self) -> ComposeResult:
         cfg = self.config
-        key_state = "stored" if has_stored_api_key() else "not stored"
+        provider = cfg.app.provider.strip().lower()  # as app.build_provider reads it
+        icon_set = cfg.ui.icon_set.strip().lower()  # as get_icons does
         with Vertical(id="settings-dialog") as dialog:
             dialog.border_title = "Settings"
             dialog.border_subtitle = "Esc cancel · Ctrl+S save"
@@ -201,7 +203,7 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
                     "Provider",
                     Select(
                         [(name, name) for name in PROVIDERS],
-                        value=cfg.app.provider if cfg.app.provider in PROVIDERS else "fake",
+                        value=provider if provider in PROVIDERS else "fake",
                         allow_blank=False,
                         id="provider-select",
                     ),
@@ -246,7 +248,7 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
                     "Icon set",
                     Select(
                         [("nerd (braille / unicode)", "nerd"), ("ascii", "ascii")],
-                        value=cfg.ui.icon_set if cfg.ui.icon_set in ICON_SETS else "nerd",
+                        value=icon_set if icon_set in ICON_SETS else "nerd",
                         allow_blank=False,
                         id="icon-set-select",
                     ),
@@ -272,7 +274,7 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
                         id="api-key-input",
                     ),
                 )
-                yield Static(f"Key is currently: {key_state}", id="api-key-status")
+                yield Static(f"Key is currently: {api_key_state()}", id="api-key-status")
 
             yield Static("", id="settings-error", markup=False)  # shows error texts
             with Horizontal(id="settings-actions"):
@@ -407,6 +409,8 @@ class SettingsScreen(ModalScreen[AppConfig | None]):
             finally:
                 key_input.value = ""
             self.query_one("#api-key-status", Static).update("Key is currently: stored")
+            if os.environ.get(ENV_API_KEY, "").strip():
+                self.app.notify(f"Key stored, but the environment variable {ENV_API_KEY} wins over it", severity="warning", timeout=6)
         try:
             save_config(updated, self.config_path, base=self.config)
         except OSError as exc:

@@ -818,6 +818,7 @@ class ChatApp(App[None]):
         if updated is None:
             # Cancelled: make sure any live theme preview is reverted.
             self.theme = resolve_theme_name(self.config.ui.theme)
+            self._update_provider()  # a new key is stored before config.toml is written, which may have failed
             return
         previous = self.config
         restart_needed = [
@@ -832,9 +833,7 @@ class ChatApp(App[None]):
         self.config = updated
         self.system_prompt = updated.personality.system_prompt
         self.model_label = updated.model.default or self.provider.name
-        update_provider = getattr(self.provider, "update_config", None)
-        if callable(update_provider):
-            update_provider(updated)
+        self._update_provider()
         self._reload_memory(updated)
 
         self.icons = get_icons(updated.ui.icon_set)
@@ -856,6 +855,11 @@ class ChatApp(App[None]):
         if self._service is not None:
             message += " — restart the companion service for it to use them"
         self.notify(message, timeout=3)
+
+    def _update_provider(self) -> None:
+        update_config = getattr(self.provider, "update_config", None)
+        if callable(update_config):
+            update_config(self.config)
 
     def _reload_memory(self, updated: AppConfig) -> None:
         memory = self.memory

@@ -20,6 +20,12 @@ from ui.settings import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_key_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F1 names the variable if it is set, and it may be on the PC that runs this."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+
 def _write_seed_config(path: Path) -> None:
     path.write_text(
         """

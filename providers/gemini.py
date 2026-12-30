@@ -305,6 +305,7 @@ class GeminiProvider(LLMProvider):
             config.paths.requests_log or DEFAULT_REQUESTS_LOG
         )
         self._client = client
+        self._client_key: str | None = None  # the key that it was made with; None for one that was passed in
         self._client_lock = threading.Lock()
         self._usage = DailyUsage(self._log_path)
         self._overtaken: set[asyncio.Task[Any]] = set()  # requests whose answer is no longer needed
@@ -321,8 +322,17 @@ class GeminiProvider(LLMProvider):
         return model, other, used.get(other, 0) < self._config.quota.daily_limit
 
     def update_config(self, config: AppConfig) -> None:
-        """Hot-reload runtime configuration (model, fallback, thinking_level, budget)."""
+        """Hot-reload runtime configuration (model, fallback, thinking_level, budget), and the key if there is another one now."""
         self._config = config
+        if self._client_key is None:
+            return
+        try:
+            key = resolve_api_key()
+        except MissingAPIKeyError:  # or the store cannot be read now: the client that works stays
+            return
+        with self._client_lock:
+            if key != self._client_key:
+                self._client = self._client_key = None  # the next request makes a new one; one that runs keeps its own
 
     async def warm_up(self) -> None:
         """Load the SDK and the key now, so that the first message does not wait for it. Problems show up there."""
@@ -339,6 +349,7 @@ class GeminiProvider(LLMProvider):
                 from google import genai
 
                 self._client = genai.Client(api_key=api_key)
+                self._client_key = api_key
             return self._client
 
     def _build_generate_config(self, system: str) -> Any:
