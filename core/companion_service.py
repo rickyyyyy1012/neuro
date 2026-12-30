@@ -36,8 +36,8 @@ Endpoints (``token`` = random per-start secret, passed as ``?token=`` or
                                          message, but no chat is created: 400 ``unknown_chat``. 400 ``invalid_turns`` too.
 - ``POST /history/new``               -> ``{"ok", "chat_id", "title"}``: a new, empty chat, which its first message names.
                                          A chat message for an id that does not exist goes to the active chat.
-- ``POST /history/delete`` ``{"chat_id"}`` -> ``{"ok"}``: deletes the chat's file, for good. Facts and backups keep what they
-                                         have. 404 ``not_found``; 409 ``busy`` during a turn, which could belong to it.
+- ``POST /history/delete`` ``{"chat_id"}`` -> ``{"ok"}``: deletes the chat's file, for good, and what the brain kept of its
+                                         turns that failed. Facts and backups keep what they have. 404 ``not_found``; 409 ``busy`` during a turn, which could belong to it.
 - ``POST /rp/start``  ``{"scenario", "title"?}`` -> ``{"ok", "chat_id", "title", "scenario"}``: a new roleplay chat.
                                          Without a title the model makes one. 400 for a bad scenario.
 - ``POST /rp/rename`` ``{"chat_id", "new_title"}`` -> ``{"ok"}``; 404 if unknown, 400 without a title.
@@ -233,6 +233,7 @@ class Brain(Protocol):
     async def proactive_turn(self, seed_text: str, chat_id: str | None = None, image: Any = None) -> Any: ...
     async def roleplay_title(self, scenario: str) -> str: ...
     async def record_turns(self, chat: str, turns: Any, speaker: dict[str, Any]) -> int | None: ...
+    def forget_chat(self, chat_id: str) -> None: ...
 
 
 class TTS(Protocol):
@@ -858,6 +859,7 @@ class CompanionService:
             print(f"companion service: could not delete a chat ({type(exc).__name__})", file=sys.stderr)
             return web.json_response(
                 {"error": "not_deleted", "message": "The chat's file could not be deleted. Try again in a moment."}, status=500)
+        self.brain.forget_chat(chat_id)
         return web.json_response({"ok": True})
 
     async def rp_start(self, request: web.Request) -> web.Response:

@@ -734,6 +734,11 @@ class CompanionBrain:
         else:
             self._unanswered_saved = text
 
+    def forget_chat(self, chat_id: str) -> None:
+        """This chat was deleted. What it got no answer to goes with it: a chat made in the same minute can get the same id."""
+        self._unanswered.pop(chat_id, None)
+        self._save_unanswered()
+
     def _chat_titled(self, title: str) -> str:
         """Most recent chat with this title, created on first use. Never a roleplay: those go by id only,
         so one that happens to be called like a channel's chat cannot take the channel over. Nor a chat that took

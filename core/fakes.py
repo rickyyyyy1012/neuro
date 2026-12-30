@@ -60,6 +60,9 @@ class FakeBrain:
         self.speakers.append(speaker)
         return len(turns)
 
+    def forget_chat(self, chat_id: str) -> None:
+        self.calls.append(("forget", chat_id, None))
+
     async def roleplay_title(self, scenario: str) -> str:
         self.calls.append(("title", scenario, None))
         return "A Fake Title"

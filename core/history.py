@@ -279,7 +279,10 @@ class ChatHistory:
         self._path(chat_id).unlink(missing_ok=True)
         self._forget_lines(chat_id)
         if self._read_last() == chat_id:
-            (self.base_dir / _LAST_FILE).unlink(missing_ok=True)
+            try:
+                (self.base_dir / _LAST_FILE).unlink(missing_ok=True)
+            except OSError:
+                pass  # in use. The chat is gone all the same, and the name of one that is gone counts for nothing
 
     def get_chat(self, chat_id: str) -> ChatInfo:
         stamp = self._stamp(chat_id)
