@@ -74,6 +74,10 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   fails the turn; each note after a turn is written by itself; a chat file in use is tried again; a chat that only began with the title of a channel's chat
   no longer takes the channel over (`auto_title`); what the brain keeps of a failed turn is in `memory/unanswered.json` and survives a restart; the bot's mark
   stays behind what waits, and the bot promises to keep only what a restart keeps.
+- **The 42** (2026-12-30): nine reviewers read the whole project and found 42 bugs, all fixed. Many had one cause: on Windows a file that is in use was taken
+  for a missing or empty one, and written over (`core/files.py`). Also: roleplays stay out of the memory when their file is in use, a deleted chat takes its unanswered
+  messages with it, one thing that Gemini's filters refuse no longer stops the summaries and the nightly pass, the id hook works from a worktree, a wrong value in
+  `config.toml` costs only itself, and a restart right after quitting works.
 
 There were no phases 12b, 18 and 19 in the documents.
 

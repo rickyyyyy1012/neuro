@@ -41,7 +41,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - They usually send a spec per phase, often with a scope guard and a "Do NOT" list. If it says to stop at a risk check, stop and report.
 - In their main folder `git status` always shows ` M config.toml` (their real ids). That is expected: never commit it. It got to the public repository once
-  (2026-12-26), so a hook refuses it now: `python scripts/check_ids.py --install`, once per clone.
+  (2026-12-26), so a hook refuses it now: `python scripts/check_ids.py --install`, once per clone. It also knows the ids of the
+  main checkout when you commit from a worktree, reads every kind of file, and refuses if `config.toml` cannot be read.
 
 ## Decided (do not re-litigate)
 
@@ -75,6 +76,15 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Proactive turns are off (`[idle] proactive_max_per_hour = 0`): the user found them double texts, often off topic. If on, the only activity signal is the user's last message on any client (`/watch` does not count, starting the service does).
   The limits are in `[idle]`; the quota reserve is in `[quota]`. After one she waits until the user has said something.
 - Never block a thread in `stdin.read()` in the service: on Windows that hangs every subprocess it starts.
+- At the end `main()` leaves with `os._exit` once everything is closed, because Python would wait for threads that still wait for Gemini, and the
+  launcher kills after 10 s. So nothing that must finish may run in a thread that nobody waits for. An HTTP request gets 3 s.
+- A value in `config.toml` that makes no sense counts as missing: the default is used, and `service.log` names the key and what is allowed, never the
+  value (`usable` in `core/settings_schema.py`). What works is left alone, also outside the limits of the pages. A switch in quotes is what it says
+  (`"false"`, `"no"`, `"off"`). A wrong `voice_listen` or `whisper_model` stops the bot instead: with the default it could listen to somebody.
+- **Files in use** (`core/files.py`): on Windows a file that another program has open raises PermissionError. That is not a missing or an empty file. Whatever is read
+  to be written back goes through `read_if_there` (None only if there is none; else it tries again for 0.19 s and then raises) and `replace_text`,
+  and the caller comes back later. Taking it for empty, and writing that, was behind many of the bugs of 2026-12-30.
+- A damaged `vectors.db` stops the service and the terminal with a sentence that names `python -m core.restore`. The file is not touched.
 
 ## Brain, model and tools
 
@@ -114,13 +124,15 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - Fish Audio: the model (`s3-pro-free`) is an HTTP header, not a body field. A 429 is retried once after 1.5 s. The audio is passed on while it
   arrives (`FishTTS.stream`, `Speech` in the service, `VoiceController.play_stream`), so she starts to speak about 0.5 s after a reply is ready.
   That needs `"latency": "balanced"`, mp3, and ffmpeg's `-probesize 32`; a few requests take over 5 s at Fish itself.
-- **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down.
+- **Mood:** every turn settles 12% back to neutral and quiet time halves the rest every 2 hours, because the model nudges up far more often than down. If `mood.json` cannot be
+  read, the turn has a neutral mood and does not save one.
 - She sees only 60 messages, so she cannot notice her habits: `worn_phrases` lists what she said three times in 150 replies (without plain
   English such as "i want to"), `last_openers` how her last replies began, and the openings that she used three times in 40.
 - A prompt over `max_prompt_tokens` loses its oldest messages instead of failing (`fit_messages`); before, a few pasted files silenced her.
 - Before the model call a turn takes about 60 ms with 1000 messages and 600 facts. Whatever is added there runs on every turn: measure it.
 - `build_contents` adds notes such as `[9 hours later, Friday 25 December, 08:30]` where the chat paused for an hour, and `[image]` for a past
-  picture. They are never stored, and cut off if she copies them into a reply.
+  picture. They are never stored, and cut off if she copies them into a reply. Older moments are shown in the PC's own zone
+  (`zone_of` in `core/history.py`): `now` has only today's offset, which is wrong for what was before the clocks changed.
 - `MEDIUM` lets the model skip the thinking, so the prompt itself asks it to work sums and dates out.
 - What the user said in a turn that failed is kept by the brain (5 per chat): it goes into the next prompt and is stored with the next
   answer. It is also in `memory/unanswered.json`, written on every change and read when the brain is created, so a restart of the service keeps
@@ -134,6 +146,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `ChatHistory.append` tries a chat file that another program has open again: PermissionError only, six waits from 2 ms to 100 ms
   (`_IN_USE_WAITS_S`, 0.19 s in all, on the event loop), and never after a part of the line reached the file, so nothing is written twice. A
   "New chat" whose title cannot be set keeps its message and is named by the next user message.
+- A chat whose file cannot be read now is never taken for a normal one: `get_meta` raises, the turn fails and the message is kept. Only a missing or
+  damaged first line counts as a normal chat. Else a roleplay could reach her memory.
 - **Personalities** (`core/personality.py`, `/personality`): the default is in the code, the user's own are in `memory/personalities.toml` (read at start). Only who she is and how she talks differs; the output rules in `core/persona.py` are
   shared. The brain reads `memory/personality.json` on every turn. The history notes the voice of each reply; while one in another voice is
   among the 60 messages, the prompt tells her not to copy it (`SWITCHED_PROMPT`), else a dry chat stays dry. The command is not recorded in
@@ -210,12 +224,14 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   that is still being taken in (`Bridge._arriving`). `Bridge._done` has how far the rest is dealt with. The next bot reads back to the mark
   (without one: 20 messages) and asks what comes after the last message that the chat has, and what was written before that with words and
   is not in the chat. So what the bot keeps itself is found again after a restart, but only for the owner in a mapped channel: there it says
-  `KEPT`, in a roleplay thread or to a guest `KEPT_FOR_NOW` ("… but a restart loses it"). A post that ends with either sentence is no answer. The bot waits for the network and the service instead of ending.
+  `KEPT`, in a roleplay thread or to a guest `KEPT_FOR_NOW` ("… but a restart loses it"). A post that ends with either sentence is no answer. If a channel could not
+  be looked through, the bot tries again after 5 s, then after twice as long each time, up to 10 minutes. A message that was cut short because the bot closed is not marked. The bot waits for the network and the service instead of ending.
 - Commands are registered in the background: Discord rate-limits that, and waiting for it kept a restarted bot offline.
 - Messages of one channel go to the service in their order (a lock per channel, up to the send), also if the first has a slow picture.
 - A posted reminder that is not private goes into that channel's chat, so that she knows what "done" is about. One whose channel is gone comes in the main
   channel, a private one without its text.
-- Her own replies are sent without link previews: Discord would fetch an address that a web page may have talked her into.
+- Her replies, answers to commands, `/import`, the first post of a roleplay and reminders are sent without link previews: Discord would fetch an
+  address that a web page may have talked her into.
 - If the connection to the service ends in an error that nobody expected, the bot ends with code 1, and the desktop app starts it again.
 - The bot refuses to run twice (a named mutex), else every message is answered twice.
 - `discord_bot/bot.py` is only the entry point and runs as `__main__`: never import it. `NeuroBot` is in `client.py`, `Bridge` in `bridge.py` (with
@@ -238,16 +254,20 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `BARGE_IN_S` in `voice_receive.py`. The history keeps the whole answer, also if she was cut off.
 - The bot follows the owner (`voice_follow.py`): their voice events, plus a check every 25 s for what was missed. That check only joins. So if
   the event of the owner leaving is lost, the bot stays until `/leave`.
-- A lost voice connection is repaired by discord.py; our own check waits 40 s (`RECONNECT_S`) before it rejoins, else the two fight. After a long
+- A lost voice connection is repaired by discord.py; our own check waits 40 s (`RECONNECT_S`) before it rejoins, else the two fight. If someone
+  moves the bot while it is joining, discord.py cancels our `connect` and joins the new channel by itself: `VoiceController._after_move` waits for that
+  and takes it over, because leaving does not stop it. After a long
   outage of the internet discord.py waits up to minutes between its attempts: restarting the bot is faster.
 - `logs/discord_bot.log` has a line `spoken turn: transcription …, answer …, first audio …` for each answer in a call.
-- Whisper is loaded on joining a call or by a voice note, and freed afterwards.
+- Whisper is loaded on joining a call or by a voice note, and freed afterwards. What was said completely before the bot left is
+  transcribed first (at most 30 s, 3 s if the bot closes); a sentence still being spoken is dropped.
+- A spoken turn goes to the service before its transcript is posted. Her written reply waits for the transcript, her voice does not.
 - faster-whisper cannot open files with PyAV 19, so voice notes go through our own `decode_audio`.
 
 ## Roleplay
 
 - `/rp start` makes a chat with `mode` and `scenario` in its first line, and a public thread. `discord_bot/thread_registry.json` maps thread
-  to chat. The chat decides that it is a roleplay, whichever client sends the turn.
+  to chat. If it is in use, it is read or written again later and never written over; only a damaged one is set aside as `.bad`. The chat decides that it is a roleplay, whichever client sends the turn.
 - `Cast: Name | voice_id` in the scenario gives a character a voice. The model starts its reply with `[as: Name]`, which is cut off and kept as
   `"as"` in the history.
 
@@ -273,7 +293,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `desktop/src/` is the page (React), `desktop/src-tauri/` the Rust side. `lib/native.ts` is everything that goes between the two, `lib/types.ts` what
   the service sends. The page talks to the service itself: WebSocket directly, HTTP through Tauri's plugin, because the service has no CORS headers.
 - `supervisor.rs` does what the tray does, on one thread: use what runs, start what does not, stop only what it started, and start that again after a crash (`Revival`: 5 s, then longer, at most 5 times an hour, never after a
-  clean end). Ending the service or bot in the Task Manager counts as a crash: use Quit Neuro.
+  clean end). It also starts a service if the one it found was only closing. Ending the service or bot in the Task Manager counts as a crash: use Quit Neuro.
 - `placement.rs` keeps the window's place and size in `%LOCALAPPDATA%\dev.neuro.desktop\window.json`. `native.rs` opens http and https links of our page in the
   browser and colours the title bar. `--hidden` starts in the tray. A log over 1 MB becomes `<name>.old.log` at the next start.
 - The brain page is a second webview over ours (`brain.rs`, Tauri's `unstable` feature), since it forbids to be framed. It has no permission for
@@ -282,13 +302,17 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   would stay in the wrong place. Under 960 px the sidebar has only icons.
 - **Its light** is `--mood` (`lib/mood.ts`), a registered property, so it glides when her mood changes. `--glow`, `--tint`, `--spring` and the class `rise` (one after the
   other, by `--i`) are in `base.css`. Nothing moves for ever except what waits, and her blink, which is one short movement each time (`blinkNowAndThen`): an app in the tray must not cost anything.
-- **Ctrl+K** (`lib/palette.ts`, `lib/paletteDialog.tsx`) opens pages, quick actions (new chat, forgotten memories, conversation notes), chats, settings (scrolling straight to the control), and up to 8 memories, with an opacity-only fade in/out (no stacked backdrop blur or spring animations). While it is open the brain page is taken away, or its webview would cover it. The active sidebar item (`shell.css`), the selected palette row (`palette.css`), the active Settings section (`settings.css`), and the open Chat row (`chat.css`) all use the same pale-blue (`--nav-active: #cfe8ff`) rounded border with a faint glow.
+- **Ctrl+K** (`lib/palette.ts`, `lib/paletteDialog.tsx`) opens pages, quick actions (new chat, forgotten memories, conversation notes), chats, settings (scrolling straight to the control, read-only ones too), and up to 8 memories (the Memory page goes to that one), with an opacity-only fade in/out (no stacked backdrop blur or spring animations). While it is open the brain page is taken away, or its webview would cover it. The active sidebar item (`shell.css`), the selected palette row (`palette.css`), the active Settings section (`settings.css`), and the open Chat row (`chat.css`) all use the same pale-blue (`--nav-active: #cfe8ff`) rounded border with a faint glow.
+- A jump is part of the place in `App.tsx` (`placeOf`), and any other change of the page ends it.
 - Chats are grouped by age with starter ideas for a new chat (`lib/chat.ts`), and the Memory page filters facts by topic (`lib/topics.ts`).
 - The start screen (`lib/splash.tsx`) is there once per start, until the service is connected. It never holds up what is wrong: with the service down it goes at once.
 - "Starts again" on the Status page is midnight in Los Angeles (`lib/quota.ts`), as in `core/telemetry.py`.
 - A turn for an unknown `chat_id` goes to the active chat, so a new chat comes from `POST /history/new`, with its first message only.
 - `POST /history/delete` deletes a chat's file, but not during a turn (409 `busy`): the answer would be lost, and what waits would go to
-  the active chat. Facts and backups are left alone.
+  the active chat. What got no answer in it is forgotten too (`forget_chat`). Facts and backups are left alone.
+- A message that waited when the connection was lost is not called kept: the service keeps a turn that fails, not one that is cancelled or cut off by
+  a crash. If `service_started_at` is later than the message, it can be sent again at once. Else Retry is off for 3 minutes (`fateOf` in `lib/chat.ts`),
+  because the same service may still answer it and does not say what it works on. Each stored entry answers for one lost message (`load`).
 - **Settings** (`core/settings_schema.py`): fields and types come from the dataclasses in `core/config.py`. A new one also needs an entry in `DETAILS`: its
   text, its limits, and who must restart, looked up in the code that reads it. A test fails until then. Discord ids are strings there, because
   JavaScript cannot hold them, and read-only.
@@ -303,8 +327,12 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 ## Terminal
 
 - It looks for the service once, at startup, and then all turns go through it. If the service starts later, restart the terminal; if it
-  stops, the terminal goes on by itself.
+  stops, the terminal goes on by itself, and a message that was not saved comes back into the input box.
+- While attached, F4 lets the service rename and delete (`POST /rp/rename`, for any chat, and `POST /history/delete`), because it may be writing to that
+  chat. A message for a chat that is gone starts a new one: the service would take it into the main Discord chat.
+- A Gemini key saved with F1 is used at once by the terminal; `GEMINI_API_KEY` wins over it, and F1 says so.
 - Alone it streams its replies, writes the history itself, and loads the embedding model with torch (about 550 MB; the first message waits).
+  Its own summary comes every `summarize_every_n_turns` messages, or sooner if `recent_buffer_size` is smaller.
 - A failed reply is not written to the history, and neither is the message that caused it.
 - F1 opens with what is in `config.toml` now and writes only what was changed in it (`save_config(..., base=...)`), so that it does not undo what the
   desktop app has saved. Whoever writes that file replaces it in one step (`write_toml`): the service may read it at any moment.
@@ -319,8 +347,10 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   `python -m core.restore [name]` puts one back while nothing runs. It swaps by renaming, deletes nothing (what was there goes to
   `backups/before-restore-<time>/`, which can be restored too and is never rotated away) and leaves `config.toml` alone.
 - A damaged `vectors.db` no longer stops a backup: it is left out and named in `incomplete.json`, and the last complete backup always stays. A restore that
-  was killed half-way (`backups/restoring.json`) is undone when the service starts next. The roleplay threads' registry is in the backups.
-- Launcher and tray use what already runs and stop only what they started. They send Ctrl+Break, which `core/process_control.py` turns into a
+  was killed half-way (`backups/restoring.json`) is undone when the service or the terminal starts next.
+  A restore cannot go to a `memory_dir` on another drive, and says so before it touches anything. The roleplay threads' registry is in the backups.
+- Launcher and tray use what already runs and stop only what they started. If `/health` answers but `service.json` is gone, the service is closing: they
+  wait up to 12 s and then start a new one. They send Ctrl+Break, which `core/process_control.py` turns into a
   clean Ctrl+C.
 
 ## Known issues
@@ -328,15 +358,12 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - In the desktop app, labels such as "Discord · Sam" are missing for messages that came while the app was not running: the history does not
   have them.
 - Four ways to lose a message or a correction were fixed on 2026-12-30 (`docs/history.md`). Found on the way and still open, all of them rare:
-  - `core/brain.py`, `_turn`: what runs before its `try` (`find_titled` on a chat file that cannot be read, `_facts`, `MoodState.load`) can fail
-    the turn without keeping the message, and the bot then says "I kept what you wrote" all the same: it cannot tell from the error code.
+  - `core/brain.py`: a turn that names its chat by title reads the list of chats first. If a chat file is in use just then, the turn fails without
+    keeping the message, and the bot says "I kept what you wrote" all the same: it cannot tell from the error code.
   - `core/brain.py`: the brain keeps 5 messages per chat and for 24 hours, and a later message that Gemini's filters stop drops what was
     kept before it. The bot has said "I kept what you wrote" for each.
   - `core/brain.py`, `_turn`: a chat file that stays in use for longer than the 0.19 s of `append` loses that exchange, and what was kept
     for it, with a warning. Each message waits that long on the event loop, so such a turn can hold it for up to 1.3 s.
-  - `core/learned.py`, `change_lessons`: an unreadable `lessons.md` counts as empty, so a correction noted just then replaces the older lessons.
-  - `core/history.py`, `append`: if the first line of a chat cannot be read at that moment, the chat counts as a "New chat" and is renamed after
-    the message.
   - `discord_bot/bridge.py`, `_unanswered`: a waiting message without words (a picture, a voice note) that is older than one the chat has is
     still not asked by the next bot. One with words that got an error which nobody keeps is asked once more, if an older one waited when
     the bot stopped. A late message that the brain kept and the next bot asks again is in the chat twice (the note of how late differs).
@@ -344,7 +371,15 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
     in the outage. More than `REMEMBERED_REQUESTS` waiting turns drop the oldest without a word.
   - The bot compares chat titles without regard to case and the service with it, and neither the bot nor the desktop app can tell a roleplay
     in `/history/list`: only the service never takes one for a channel's chat.
-- Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service has no fallback for them.
+- Left open by the review of 2026-12-30 (42 bugs, all fixed), all of them rare:
+  - Desktop app: Retry after 3 minutes can still bring a second answer if several slow turns were queued.
+  - Terminal: a chat that it deletes itself, without a service, does not reach the brain of a service that starts at that moment. If only the link drops while
+    the service runs, it goes on locally beside it.
+  - What is said in a call just before the bot itself closes is posted, but usually gets no answer.
+  - A tray that starts while the last bot is just closing counts it as running, and starts none.
+  - F1 cannot switch the memory on if `vectors.db` is damaged. Damage in a data page of it is not noticed at the start.
+- Gemini's 5xx errors were frequent (30 of 147 calls on 2026-12-22). The terminal without a service asks the other model
+  once, and not after a part of the reply was shown.
 - `discord_bot.log` shows a few `CryptoError decoding packet data` lines from voice_recv in a call. Listening goes on; the cause is unknown.
 - The history does not store who spoke, so everyone in a channel shares its last messages in the prompt.
 - Answers to slash commands are public in their channel, also those of `/diary`, `/reminders` and `/note`.
@@ -362,6 +397,8 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
   lessons tools`), catch-up after sleep, reminders in the chat's history, an answer kept for a bot that comes back, and in the app: links, the remembered window place, the
   title bar, the brain page in the new look, `--hidden`.
 - The restart of a crashed service or bot by the desktop app (its tests use stand-ins), sleep and wake of the PC.
+- Everything from the review of 2026-12-30: tests, fakes and simulated files in use only, on Linux. On Windows and live, look first at: a restart right after quitting,
+  being moved while joining a call, the last words of a call, the repeated look for missed messages, and a file held open by another program.
 - The brain page, and the tray with the real service.
 - The new recall in a real chat (compared with the old one on a copy of the real memory, 2026-12-25), and the nightly reflection on real
   conversations (the real model was tried on made-up days only).

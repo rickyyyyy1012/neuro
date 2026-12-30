@@ -246,7 +246,7 @@ DETAILS: dict[str, Details] = {
     "tts.voice_id": Details(label="Voice id", restart=LIVE, help="From fish.audio. Empty = Fish Audio's own voice."),
     "tts.format": Details(
         label="Audio format", read_only=True, restart=LIVE, help="Calls and /say are made for mp3. It can only be changed in config.toml."),
-    "tts.timeout_s": Details(label="Give up after", min=1, max=300, restart=LIVE, help="In seconds, for one spoken reply."),
+    "tts.timeout_s": Details(label="Give up after", min=1, max=300, restart=LIVE, help="In seconds without any sound from Fish Audio, for one spoken reply."),
     "quota.daily_limit": Details(
         label="Requests per day", min=1, max=1_000_000, restart=LIVE_TERMINAL,
         help="Of each model. The free tier has 500. Google counts too, so a higher number here does not give you more."),
