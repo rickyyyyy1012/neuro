@@ -9,6 +9,12 @@ export interface ChatInfo {
   auto_title?: boolean;
 }
 
+/** The ids of the memories that Neuro had before her when she wrote a reply. `always`: the most important ones, which are there anyway. */
+export interface Memories {
+  found?: number[];
+  always?: number[];
+}
+
 export interface HistoryMessage {
   ts: string;
   role: "user" | "assistant";
@@ -18,6 +24,8 @@ export interface HistoryMessage {
   personality?: string;
   /** "True" if a picture came with it. */
   image?: string;
+  /** Of a reply that had any. */
+  memories?: Memories;
 }
 
 export interface Mood {
@@ -215,6 +223,7 @@ export interface ReplyEvent {
   display: "terminal" | "all";
   speak: boolean;
   react?: string;
+  memories?: Memories;
   request_id?: string | null;
   /** As the sender wrote it: an id, a title, or null for the active chat. */
   chat_id?: string | null;

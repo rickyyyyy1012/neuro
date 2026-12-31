@@ -646,3 +646,18 @@ describe("texts", () => {
     expect([0, 1, 2, 400].map((n) => dayLabel(noon - n * day, noon))).toEqual(["Today", "Yesterday", "Mon 21 Dec", "Tue, 18 Nov 2025"]);
   });
 });
+
+describe("the memories behind a reply", () => {
+  const memories = { found: [3, 1], always: [2] };
+  const last = (state: ChatState) => entriesOf(state).at(-1)?.memories;
+
+  it("come with the event, and are there again when the chat is loaded", () => {
+    const live = start(reply({ chat_id: A, memories }));
+    expect(last(live)).toEqual(memories);
+    expect(last(run(live, loaded([message("user", "hi"), { ...message("assistant", "hello"), memories }])))).toEqual(memories);
+  });
+
+  it("are not there for a reply without any", () => {
+    expect(last(start(reply({ chat_id: A })))).toBeUndefined();
+  });
+});

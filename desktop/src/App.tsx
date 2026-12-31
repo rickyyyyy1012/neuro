@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Boundary } from "./lib/boundary";
 import { Icon } from "./lib/icons";
@@ -85,6 +85,7 @@ function Outdated() {
 export default function App() {
   const [{ page, jump }, setPlace] = useState<{ page: Page; jump: Jump | null }>({ page: "chat", jump: null });
   const setPage = (next: Page) => setPlace({ page: next, jump: null }); // a jump is over then, or it would come again with each visit
+  const openBrain = useCallback(() => setPlace({ page: "brain", jump: null }), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const jumpSeq = useRef(0);
   const openFromPalette = (row: Row) => setPlace(placeOf(row, ++jumpSeq.current) as { page: Page; jump: Jump | null });
@@ -134,7 +135,7 @@ export default function App() {
         {outdated ? <div><Outdated /></div> : (
           <>
             {/* The chat stays: it keeps the draft, and goes on receiving. */}
-            <div hidden={page !== "chat"}><Boundary><ChatPage active={page === "chat"} jump={page === "chat" ? jump : null} /></Boundary></div>
+            <div hidden={page !== "chat"}><Boundary><ChatPage active={page === "chat"} jump={page === "chat" ? jump : null} onBrain={openBrain} /></Boundary></div>
             {/* The brain page is a window that lies over ours, so it would hide the palette. */}
             {page === "brain" && !paletteOpen && <div className="still"><Boundary><BrainPage /></Boundary></div>}
             {page === "memory" && <div><Boundary><MemoryPage jump={jump} /></Boundary></div>}

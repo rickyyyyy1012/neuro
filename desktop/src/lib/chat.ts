@@ -7,7 +7,7 @@
  * and stores it with that. So after each answer the history is asked for those too.
  */
 import { parseTime } from "./format";
-import type { ChatInfo, ErrorEvent, HistoryMessage, InputSource, ReplyEvent, ServiceEvent, Status, UserMessageEvent } from "./types";
+import type { ChatInfo, ErrorEvent, HistoryMessage, InputSource, Memories, ReplyEvent, ServiceEvent, Status, UserMessageEvent } from "./types";
 
 /** A turn is stored a moment before its event arrives. Both clocks are this PC's. */
 const STORED_BEFORE_MS = 10_000;
@@ -59,6 +59,8 @@ export interface Entry {
   /** The message that it answers. */
   quote?: { name: string; text: string };
   image?: boolean;
+  /** What a reply can be explained with on the brain page. */
+  memories?: Memories;
   /** Set if it belongs to another chat than the open one. */
   chat?: ChatRef;
   requestId?: string;
@@ -365,6 +367,7 @@ function stored(message: HistoryMessage, index: number): Entry {
   return {
     key: `${STORED}${index}`, role: message.role, text: imageOnly ? "" : message.content, at: parseTime(message.ts),
     ...(image && { image }), ...(message.as && { as: message.as }),
+    ...(message.memories && { memories: message.memories }),
   };
 }
 
@@ -517,7 +520,7 @@ function onReply(state: ChatState, event: ReplyEvent, at: number): ChatState {
   const text = event.user_text ?? mine.map((message) => message.text).join("\n");
   if ((text || event.has_image) && !isShown(state, event, text)) turn.push(said(event, text, at, mine[0]));
   if (event.reply) {
-    turn.push({ role: "assistant", text: event.reply, at, ...(event.input_source === "brief" && { via: VIA.brief }) });
+    turn.push({ role: "assistant", text: event.reply, at, ...(event.input_source === "brief" && { via: VIA.brief }), ...(event.memories && { memories: event.memories }) });
   }
   let next = state;
   let chat: ChatRef | undefined;

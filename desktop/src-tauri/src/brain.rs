@@ -1,11 +1,12 @@
 //! The service's brain page, as a second webview that lies over our own page: it forbids to be framed.
 //!
-//! It gets no permission (`capabilities/default.json` names the main webview only), goes nowhere else and opens no windows.
+//! It gets no permission (`capabilities/default.json` names the main webview only), goes nowhere else and opens no windows. All that it
+//! can save is what it has made itself: the video of a recap.
 
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Url, WebviewUrl};
 
 use crate::supervisor::{ServiceInfo, State, Supervisor};
@@ -107,11 +108,19 @@ fn place(
             .on_navigation(move |to| lock(&allowed).as_ref() == Some(to))
             .on_new_window(|_, _| NewWindowResponse::Deny)
             .browser_accelerator_keys(tauri::is_dev())
-            .on_download(|_, _| false);
+            .on_download(|_, event| match event {
+                DownloadEvent::Requested { url, .. } => is_own_file(&url), // into the user's folder for downloads
+                _ => true,
+            });
         window.add_child(page, bounds.position(), bounds.size())?;
     }
     *shown = Some((new, bounds));
     Ok(())
+}
+
+/// Whether a download is a file that the page has made, and not something from an address.
+fn is_own_file(url: &Url) -> bool {
+    url.scheme() == "blob"
 }
 
 fn address(info: &ServiceInfo) -> Option<Url> {
@@ -126,6 +135,15 @@ fn address(info: &ServiceInfo) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_the_page_has_made_can_be_saved() {
+        let allowed = |url: &str| is_own_file(&Url::parse(url).unwrap());
+        assert!(allowed("blob:http://127.0.0.1:8903/5a3f"));
+        for url in ["http://127.0.0.1:8903/brain/data", "https://example.com/a.exe", "data:text/plain,a", "file:///C:/a.exe"] {
+            assert!(!allowed(url), "{url}");
+        }
+    }
 
     #[test]
     fn the_address_has_the_token_and_exists_only_while_the_service_is_up() {

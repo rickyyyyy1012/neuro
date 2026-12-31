@@ -1,5 +1,5 @@
 import {
-  type CSSProperties, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
+  createContext, type CSSProperties, type KeyboardEvent, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from "react";
 
 import { ApiError } from "../lib/api";
@@ -27,7 +27,16 @@ const AT_END_PX = 48;
 
 const textOf = (error: unknown) => (error instanceof Error && error.message ? error.message : UNREACHABLE);
 
-export default function ChatPage({ active, jump = null }: { active: boolean; jump?: Jump | null }) {
+/** Opens the brain page with the memories behind a reply. */
+const Explain = createContext<(entry: Entry) => void>(() => {});
+
+interface ChatPageProps {
+  active: boolean;
+  jump?: Jump | null;
+  onBrain: () => void;
+}
+
+export default function ChatPage({ active, jump = null, onBrain }: ChatPageProps) {
   const { info, api, connected, sendChat, subscribe } = useService();
   const [kept] = useState(readKept);
   const [state, dispatch] = useReducer(reduce, kept, initialState);
@@ -116,6 +125,11 @@ export default function ChatPage({ active, jump = null }: { active: boolean; jum
   useEffect(() => {
     if (active) composer.current?.focus();
   }, [active, openId]);
+
+  const explain = useCallback(({ text, memories }: Entry) => {
+    if (!api || !memories) return;
+    api.explain(text, memories).then(onBrain, (error) => toast(textOf(error), { bad: true })); // the page asks for it when it opens
+  }, [api, onBrain, toast]);
 
   const open = useCallback((chatId: string | null) => {
     dispatch({ type: "open", chatId });
@@ -238,10 +252,10 @@ export default function ChatPage({ active, jump = null }: { active: boolean; jum
             <button className="btn small" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
           </p>
         )}
-        <Transcript
+        <Explain value={explain}><Transcript
           key={state.view} entries={entries} unanswered={unanswered} startedAt={state.startedAt} connected={connected} isNew={openId === null}
           loading={history === null && !loadProblem} offline={offline} onRetry={retry} onDiscard={discard} onOpen={open} onSuggest={suggest}
-        />
+        /></Explain>
         <Composer
           ref={composer} text={draft} offline={offline} ready={openId !== undefined}
           onChange={(text) => setDrafts((old) => ({ ...old, [key]: text }))}
@@ -580,6 +594,7 @@ const Entries = memo(function Entries({ entries, unanswered, startedAt, connecte
 const Message = memo(function Message({ entry, state = "", children }: { entry: Entry; state?: Outgoing["state"] | ""; children?: ReactNode }) {
   const { role, text, at, via, speaker, quote, image } = entry;
   const label = [entry.as, via, speaker, image && "Image"].filter(Boolean).join(" · ");
+  const explain = useContext(Explain);
   const element = useRef<HTMLElement>(null);
   useLayoutEffect(() => arrive(element.current!, entry), []); // only what is new at the time
   return (
@@ -597,6 +612,11 @@ const Message = memo(function Message({ entry, state = "", children }: { entry: 
           <>
             {at !== null && <time dateTime={new Date(at).toISOString()}>{timeLabel(at)}</time>}
             {role === "assistant" && <CopyButton text={text} label="Copy message" />}
+            {entry.memories && (
+              <button type="button" className="copy" onClick={() => explain(entry)} aria-label="Why did you say that?" title="Show the memories behind this on the brain">
+                Why?
+              </button>
+            )}
           </>
         )}
       </footer>
