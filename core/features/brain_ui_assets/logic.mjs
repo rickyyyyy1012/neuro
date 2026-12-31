@@ -226,3 +226,108 @@ export function topLayer({ confirming, zoomed, drawer, focus, group, query, time
   if (query) return "query";
   return timeline ? "timeline" : null;
 }
+
+// ------------------------------------------------------------------ the look
+//
+// A look has only what differs from the design: {dots: 1.4, glow_on: true, colors: {food: "#AABBCC"}, names: {food: "Cooking"}}.
+// So {} is the design, and the design can change without anybody's saved look getting in its way. The service cleans it: brain_view.py.
+
+export const DIALS = [ // each multiplies what was designed. The ranges are those of brain_view.py
+  { key: "dots", label: "Dot size", low: 0.4, high: 2.5 }, { key: "lines", label: "Lines", low: 0, high: 2.5 },
+  { key: "text", label: "Text size", low: 0.7, high: 1.8 }, { key: "glow", label: "Glow strength", low: 0, high: 2 },
+  { key: "dust", label: "Stars behind", low: 0, high: 2 }, { key: "spin", label: "Turning speed", low: 0, high: 4 },
+];
+
+export const STARTERS = [ // looks to begin with. They leave the colours alone: those are about somebody's own groups
+  { name: "Original", look: {} },
+  { name: "Quiet", look: { dots: 0.8, lines: 0.5, dust: 0.3, spin: 0.4, glow_on: false } },
+  { name: "Neon", look: { dots: 1.15, lines: 1.8, glow: 1.7, dust: 1.6, glow_on: true } },
+  { name: "Easy to read", look: { dots: 1.3, text: 1.5, dust: 0.4, spin: 0, labels_on: true } },
+];
+
+const own = (object, key) => (object && Object.hasOwn(object, key) ? object[key] : undefined); // a group can be called "constructor"
+
+export const dialOf = (look, key) => own(look, key) ?? 1;
+export const colorOf = (look, group) => own(look.colors, group.name) ?? group.color;
+export const shownName = (look, name) => own(look.names, name) ?? name;
+
+export function withPart(look, key, value, designed) { // a new look; what is as designed is left out
+  const { [key]: _before, ...rest } = look;
+  return value === designed ? rest : { ...rest, [key]: value };
+}
+
+export function withGroup(look, part, name, value, designed) { // `part`: "colors" or "names"
+  const values = withPart(look[part] || {}, name, value, designed);
+  return withPart(look, part, Object.keys(values).length ? values : undefined, undefined);
+}
+
+// The names stay with every preset, because they say what the groups are and not how they look. A starter leaves the colours too.
+export function applyPreset(look, preset, keepColors = false) {
+  const { names: _names, ...chosen } = preset;
+  return { ...chosen, ...(keepColors && look.colors && { colors: look.colors }), ...(look.names && { names: look.names }) };
+}
+
+export function presetLook(look) { // what a preset keeps of it
+  const { names: _names, ...rest } = look;
+  return rest;
+}
+
+const inOrder = (value) => (value && typeof value === "object" && !Array.isArray(value)
+  ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, inOrder(value[key])])) : value);
+export const sameLook = (a, b) => JSON.stringify(inOrder(a)) === JSON.stringify(inOrder(b));
+
+// The group that somebody means by what they typed: one that is there, by either of its names, or a new one. "" for nothing.
+export function groupMeant(typed, names, look) {
+  const text = typed.trim();
+  const same = (name) => name.toLowerCase() === text.toLowerCase();
+  return names.find((name) => same(shownName(look, name))) ?? names.find(same) ?? text.toLowerCase();
+}
+
+// ------------------------------------------------------------------ why she said that
+
+// `reply`: one of the service's {found, always}, lists of ids. Those that are on the map, and how many are not (any more).
+export function reasons(reply, nodes) {
+  const there = (ids) => ids.filter((id) => nodes.has(id));
+  const found = there(reply.found);
+  const always = there(reply.always);
+  return { found, always, gone: reply.found.length + reply.always.length - found.length - always.length };
+}
+
+// ------------------------------------------------------------------ the recap
+
+export const PERIODS = { week: { days: 7, title: "Neuro's week" }, month: { days: 30, title: "Neuro's month" }, year: { days: 365, title: "Neuro's year" } };
+const RECAP_INTRO_MS = 1800;
+const RECAP_OUTRO_MS = 4500;
+
+// What there is to tell: the memories of that time, oldest first. `groups`: those of the service, for the order.
+export function recapPlan(nodes, groups, period, now = Date.now()) {
+  const from = now - PERIODS[period].days * DAY_MS;
+  const came = [...nodes].map((node) => ({ id: node.id, group: node.group, at: createdMs(node) }))
+    .filter(({ at }) => at !== null && at > from && at <= now).sort((a, b) => a.at - b.at);
+  const counts = groups.map(({ name }) => ({ name, count: came.filter((memory) => memory.group === name).length }));
+  return { period, from, came, groups: counts.filter(({ count }) => count).sort((a, b) => b.count - a.count), growMs: clamp(came.length * 320, 4000, 16000) };
+}
+
+export const recapLength = (plan) => RECAP_INTRO_MS + plan.growMs + RECAP_OUTRO_MS;
+
+// Where the recap is after so many ms: how many memories have come, up to when the map shows them, and whether it sums up yet.
+export function recapAt(plan, ms) {
+  const { came, from } = plan;
+  if (ms < RECAP_INTRO_MS) return { phase: "intro", count: 0, cutoff: from };
+  const share = (ms - RECAP_INTRO_MS) / plan.growMs;
+  if (share >= 1) return { phase: ms < recapLength(plan) ? "sum" : "done", count: came.length, cutoff: Infinity };
+  const count = Math.min(came.length, Math.floor(share * came.length) + 1);
+  return { phase: "grow", count, cutoff: came[count - 1].at };
+}
+
+// What stands on the picture. Never a memory's text, and the names of the groups only if somebody asked for them.
+export function recapCard(plan, { phase, count, cutoff }, { withNames, look }) {
+  const day = (ms) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "long" }); // the day first, as formatWhen
+  const most = Math.max(1, ...plan.groups.map((group) => group.count));
+  return {
+    title: PERIODS[plan.period].title, number: String(count), words: count === 1 ? "new memory" : "new memories",
+    date: phase === "grow" || phase === "intro" ? day(cutoff) : `since ${day(plan.from)}`,
+    bars: phase === "sum" || phase === "done"
+      ? plan.groups.map((group) => ({ group: group.name, share: group.count / most, count: group.count, name: withNames ? shownName(look, group.name) : "" })) : [],
+  };
+}

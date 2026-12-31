@@ -171,3 +171,67 @@ test("one Esc undoes one layer", () => {
   }
   assert.deepEqual(order, ["confirming", "zoomed", "drawer", "focus", "group", "query", "timeline"]);
 });
+
+test("a look has only what differs from the design", () => {
+  const look = logic.withPart(logic.withPart({}, "dots", 1.4, 1), "lines", 1, 1);
+  assert.deepEqual(look, { dots: 1.4 });
+  assert.deepEqual(logic.withPart(look, "dots", 1, 1), {});
+  assert.deepEqual([logic.dialOf(look, "dots"), logic.dialOf(look, "glow")], [1.4, 1]);
+});
+
+test("groups get another colour and name, and their own back", () => {
+  const group = { name: "food", color: "#338CED" };
+  const look = logic.withGroup(logic.withGroup({}, "names", "food", "Yum", "food"), "colors", "food", "#FF00FF", group.color);
+  assert.deepEqual([logic.shownName(look, "food"), logic.colorOf(look, group), logic.shownName(look, "pets")], ["Yum", "#FF00FF", "pets"]);
+  assert.deepEqual(logic.withGroup(logic.withGroup(look, "names", "food", "food", "food"), "colors", "food", group.color, group.color), {});
+  assert.equal(logic.shownName({ names: {} }, "constructor"), "constructor"); // what every object has is not a name
+  assert.equal(logic.colorOf(look, { name: "toString", color: "#111111" }), "#111111");
+});
+
+test("a preset leaves the names, and a starter the colours too", () => {
+  const look = { dots: 2, colors: { food: "#FF00FF" }, names: { food: "Yum" } };
+  assert.deepEqual(logic.applyPreset(look, { lines: 2 }), { lines: 2, names: { food: "Yum" } });
+  assert.deepEqual(logic.applyPreset(look, { lines: 2 }, true), { lines: 2, colors: look.colors, names: look.names });
+  assert.deepEqual(logic.presetLook(look), { dots: 2, colors: look.colors });
+  assert.ok(logic.sameLook({ dots: 2, colors: { a: 1, b: 2 } }, { colors: { b: 2, a: 1 }, dots: 2 }));
+  assert.ok(!logic.sameLook({ dots: 2 }, {}));
+  assert.deepEqual(logic.STARTERS[0], { name: "Original", look: {} });
+  for (const { look: starter } of logic.STARTERS) {
+    for (const { key, low, high } of logic.DIALS) assert.ok(logic.dialOf(starter, key) >= low && logic.dialOf(starter, key) <= high, key);
+  }
+});
+
+test("a typed group is one that is there, by either of its names", () => {
+  const look = { names: { food: "Yum" } };
+  const meant = (typed) => logic.groupMeant(typed, ["food", "Pets"], look);
+  assert.deepEqual([meant(" yum "), meant("FOOD"), meant("pets"), meant("New One"), meant("  ")], ["food", "food", "Pets", "new one", ""]);
+});
+
+test("the reasons that are still on the map", () => {
+  const nodes = new Map([["mem:1", 1], ["mem:3", 3]]);
+  assert.deepEqual(logic.reasons({ found: ["mem:1", "mem:2"], always: ["mem:3"] }, nodes), { found: ["mem:1"], always: ["mem:3"], gone: 1 });
+});
+
+test("the recap tells what came in that time, one memory after the other", () => {
+  const now = Date.UTC(2026, 11, 20, 12);
+  const at = (days, group) => ({ ...node(`d${days}`, { created: new Date(now - days * 86400000).toISOString() }), group });
+  const groups = [{ name: "food" }, { name: "pets" }, { name: "games" }];
+  const plan = logic.recapPlan([at(1, "pets"), at(3, "food"), at(2, "pets"), at(8, "games"), node("undated")], groups, "week", now);
+  assert.deepEqual(plan.came.map(({ id }) => id), ["d3", "d2", "d1"]);
+  assert.deepEqual(plan.groups, [{ name: "pets", count: 2 }, { name: "food", count: 1 }]);
+  const end = logic.recapLength(plan);
+  const seen = Array.from({ length: 201 }, (_, i) => logic.recapAt(plan, (end * i) / 200));
+  assert.deepEqual([...new Set(seen.map(({ phase }) => phase))], ["intro", "grow", "sum", "done"]);
+  assert.deepEqual([...new Set(seen.map(({ count }) => count))], [0, 1, 2, 3]);
+  assert.ok(seen.every(({ cutoff }, i) => !i || cutoff >= seen[i - 1].cutoff));
+  assert.equal(logic.recapPlan([], groups, "year", now).came.length, 0);
+});
+
+test("the recap never has a memory's text, and names only if asked", () => {
+  const now = Date.now();
+  const secret = { ...node("a", { created: new Date(now - 1000).toISOString(), content: "secret", label: "secret" }), group: "health" };
+  const plan = logic.recapPlan([secret], [{ name: "health" }], "week", now);
+  const card = (withNames) => logic.recapCard(plan, logic.recapAt(plan, logic.recapLength(plan) - 1), { withNames, look: {} });
+  assert.ok(!JSON.stringify(card(true)).includes("secret"));
+  assert.deepEqual([card(false).bars[0].name, card(true).bars[0].name, card(false).words], ["", "health", "new memory"]);
+});

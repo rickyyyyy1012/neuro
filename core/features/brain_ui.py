@@ -1,9 +1,11 @@
-"""The brain dashboard ("Constellation Brain"): a page that shows what Neuro remembers, as a cloud of points in 3D.
+"""The brain dashboard ("Constellation Brain"): a page that shows what Neuro remembers, as a cloud of points in 3D or 2D.
 
 - ``GET /brain``                 the page, and ``GET /brain/assets/<name>`` its files. No token: they hold no data.
 - ``GET /brain/data``            what it shows (token needed), see ``BrainUI.snapshot``.
   ``200 {"error": "database_unreadable"}`` if ``vectors.db`` is locked or damaged.
 - ``POST /brain/action``         what the owner does to one fact (token needed, in the header), see ``BrainUI.action``.
+- ``GET /brain/view`` and ``POST /brain/view``   how the page is set up: look, 2D or 3D, dragged memories (``brain_view.py``).
+- ``POST /brain/why``            show the memories behind a reply, see ``BrainUI.show_reply``.
 
 The page is opened as ``/brain?token=...`` and sends the token as a header. What it shows is read through a read-only
 connection of its own. Only an action uses the memory's connection, on the event loop like everything else that writes.
@@ -26,8 +28,10 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 from typing import Any
 from urllib.parse import quote
+from uuid import uuid4
 
 from aiohttp import web
 import numpy as np
@@ -35,15 +39,20 @@ import numpy as np
 from core import mood, quota, telemetry
 from core.features import brain_layout
 from core.features._registry import FeatureContext, Route
-from core.features.consolidation import MAX_IMPORTANCE, PINNED, read_topics
+from core.features.brain_view import BrainView
+from core.features.consolidation import LABEL_MAX_CHARS, MAX_IMPORTANCE, PINNED, read_topics
+from core.features.diary import strip_cues
 from core.history import one_line, parse_ts, zone_of
 from core.learned import Learned
-from core.memory import DEFAULT_IMPORTANCE, OWNER
+from core.memory import DEFAULT_IMPORTANCE, OWNER, serialize_vector, without_day
 
 ASSETS_DIR = Path(__file__).resolve().parent / "brain_ui_assets"
 ASSETS = {  # everything that is served; a name from a request is only ever looked up here
     "app.js": (ASSETS_DIR / "app.js", "text/javascript"),
     "cloud.js": (ASSETS_DIR / "cloud.js", "text/javascript"),
+    "studio.js": (ASSETS_DIR / "studio.js", "text/javascript"),
+    "recap.js": (ASSETS_DIR / "recap.js", "text/javascript"),
+    "dom.js": (ASSETS_DIR / "dom.js", "text/javascript"),
     "logic.mjs": (ASSETS_DIR / "logic.mjs", "text/javascript"),
     "app.css": (ASSETS_DIR / "app.css", "text/css"),
     "three.module.min.js": (ASSETS_DIR / "vendor" / "three.module.min.js", "text/javascript"),
@@ -69,7 +78,12 @@ MAX_FACT_NODES = 600
 RETRIEVED_DAYS = 30
 BOOST = 0.5
 FORGOTTEN = "manual"  # in superseded_by: forgotten on the page, not replaced by another fact
-ACTIONS = ("pin", "boost", "forget", "restore")
+ACTIONS = ("pin", "boost", "forget", "restore")  # and "edit", which needs more than the id: see BrainUI.action
+FACT_MAX_CHARS = 1000  # of one that is written on the page: what a prompt has of a memory
+REPLIES = 25  # of hers, the newest, with the memories behind them
+REPLY_CHARS = 300
+ASKED_CHARS = 120
+SHOW_REPLY_S = 60  # how long a reply that was clicked in the app waits for the page to open
 LABEL_CHARS = 40
 DETAIL_CHARS = 120
 DIARY_SHOWN = 30  # entries, the newest; whole ones, and the page asks for them every 5 seconds
@@ -259,17 +273,59 @@ async def read_change(request: web.Request, enabled: bool) -> dict[str, Any]:
     return body
 
 
+def _open_for_change(conn: sqlite3.Connection, needed: set[str]) -> set[str]:
+    """The columns of the facts, once it is certain that one can be changed."""
+    present = _columns(conn, "memory_entries")
+    if not needed <= present:
+        raise ActionError("database_too_old", 409)
+    if conn.in_transaction:  # left open by a write that failed, see consolidation.apply_to_database
+        conn.commit()
+    return present
+
+
+def read_edit(body: dict[str, Any]) -> tuple[str, str | None]:
+    """The new wording and group of a fact. Null is no group of its own: then its first topic is its group again."""
+    content, category = body.get("content"), body.get("category")
+    if not isinstance(content, str) or not (content := without_day(" ".join(content.split())).strip()) or len(content) > FACT_MAX_CHARS:
+        raise ActionError("bad_content", 400)
+    if category is not None:
+        category = one_line(category, LABEL_MAX_CHARS) if isinstance(category, str) else ""
+        if not category or category.lower() == PINNED:
+            raise ActionError("bad_group", 400)
+    return content, category
+
+
+def apply_edit(conn: sqlite3.Connection, entry_id: int, content: str, category: str | None, vector: bytes) -> None:
+    """Give a fact another wording and another group, in a transaction. It keeps its id, so its links and its place stay.
+
+    ``vector`` is the embedding of ``content``: without a new one the fact would still be found by what it said before.
+    """
+    _open_for_change(conn, {"category", "superseded_by", "speaker_id"})
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT content, speaker_id FROM memory_entries WHERE id = ? AND kind = 'fact' AND superseded_by IS NULL", (entry_id,)
+        ).fetchone()
+        if row is None:
+            raise ActionError("not_found", 404)
+        if content != row[0]:
+            if conn.execute(
+                "SELECT 1 FROM memory_entries WHERE kind = 'fact' AND superseded_by IS NULL AND content = ? AND speaker_id = ? AND id != ?",
+                (content, row[1], entry_id),
+            ).fetchone():
+                raise ActionError("already_known", 409)
+            conn.execute("DELETE FROM memory_vectors WHERE entry_id = ?", (entry_id,))
+            conn.execute("INSERT INTO memory_vectors (entry_id, embedding) VALUES (?, ?)", (entry_id, vector))
+        conn.execute("UPDATE memory_entries SET content = ?, category = ? WHERE id = ?", (content, category, entry_id))
+
+
 def apply_action(conn: sqlite3.Connection, action: str, entry_id: int) -> None:
     """Pin, boost, forget or restore one fact, in a transaction. No row is ever deleted.
 
     Only a fact that still counts can be changed, and only one that was forgotten here can be restored: what the nightly
     pass replaced stays replaced.
     """
-    present = _columns(conn, "memory_entries")
-    if not {"importance", "topics", "superseded_by"} <= present:
-        raise ActionError("database_too_old", 409)
-    if conn.in_transaction:  # left open by a write that failed, see consolidation.apply_to_database
-        conn.commit()
+    present = _open_for_change(conn, {"importance", "topics", "superseded_by"})
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         state, value = ("superseded_by = ?", (FORGOTTEN,)) if action == "restore" else ("superseded_by IS NULL", ())
@@ -355,7 +411,7 @@ def build_groups(facts: Sequence[Fact]) -> tuple[list[dict[str, Any]], dict[int,
 
 
 def build_edges(
-    facts: Sequence[Fact], relations: Iterable[tuple[int, int, str]], positions: dict[int, brain_layout.Position],
+    facts: Sequence[Fact], relations: Iterable[tuple[int, int, str]], positions: Places,
     groups: dict[int, str],
 ) -> list[dict[str, Any]]:
     """The relations, then the close pairs of one group that have none, up to ``EDGES_PER_NODE`` for each fact on average."""
@@ -374,23 +430,30 @@ def build_edges(
     return edges[: brain_layout.EDGES_PER_NODE * len(facts)]
 
 
+Places = dict[int, tuple[float, ...]]
+
+
 class Layout:
-    """The last layout, kept while the same facts are shown: with some hundred of them it takes a third of a second.
+    """The last layout in 3D and in 2D, kept while the same facts are shown: with some hundred of them it takes a third of a second.
 
     Two threads may use it at once, so what belongs together is replaced together.
     """
 
     def __init__(self) -> None:
-        self._last: tuple[object, dict[int, brain_layout.Position]] = (None, {})
+        self._last: tuple[object, tuple[Places, Places]] = (None, ({}, {}))
 
-    def of(self, shown: Sequence[Fact], memory: Memory, groups: dict[int, int]) -> dict[int, brain_layout.Position]:
+    def of(self, shown: Sequence[Fact], memory: Memory, groups: dict[int, int]) -> tuple[Places, Places]:
         facts = [(fact.id, fact.speaker_id) for fact in shown]
         speakers = {speaker for _, speaker in facts}
         guests = [guest for guest in memory.guests if guest in speakers]
-        key = (facts, guests, set(memory.embeddings), groups)  # the vector of a fact never changes
+        # The vector of a fact changes only with its wording.
+        key = (facts, guests, set(memory.embeddings), groups, [fact.content for fact in shown])
         known, positions = self._last
         if key != known:
-            positions = brain_layout.lay_out(facts, memory.embeddings, guests, groups)
+            positions = (
+                brain_layout.lay_out(facts, memory.embeddings, guests, groups),
+                brain_layout.lay_out(facts, memory.embeddings, guests, groups, flat=True),
+            )
             self._last = key, positions
         return positions
 
@@ -404,17 +467,53 @@ def build_graph(memory: Memory, limit: int = MAX_FACT_NODES, layout: Layout | No
     groups, names = build_groups(shown)
     slots = {group["name"]: n for n, group in enumerate(groups) if group["name"] != OTHER_GROUP}
     places = {key: slots[name] for key, name in names.items() if name in slots}
-    positions = (layout or Layout()).of(shown, memory, places)
+    positions, flat = (layout or Layout()).of(shown, memory, places)
     nodes = [
         {
             "id": fact.node_id, "type": "fact", "label": _shorten(fact.content, LABEL_CHARS), "content": fact.content,
             "speaker_id": fact.speaker_id, "importance": fact.importance, "retrieve_count": fact.retrieve_count,
             "last_retrieved": _iso(fact.last_retrieved), "created": _iso(fact.created), "updated_at": _iso(fact.updated),
             "topics": list(fact.topics), "category": fact.category, "group": names[fact.id], "pos": list(positions[fact.id]),
+            "flat": list(flat[fact.id]),
         }
         for fact in shown
     ]
     return nodes, build_edges(shown, memory.relations, positions, names), groups
+
+
+# ---------------------------------------------------------------- why she said that
+
+
+def _node_ids(raw: object) -> list[str]:
+    ids = raw if isinstance(raw, list) else []
+    return [f"mem:{entry_id}" for entry_id in dict.fromkeys(ids[:100]) if type(entry_id) is int and entry_id > 0]
+
+
+def explained(entry: dict[str, Any], asked: str = "") -> dict[str, Any] | None:
+    """A reply with the memories behind it, for the page. None without any, as one from before they were noted."""
+    memories = entry.get("memories")
+    if not isinstance(memories, dict):
+        return None
+    found, always = _node_ids(memories.get("found")), _node_ids(memories.get("always"))
+    if not found and not always:
+        return None
+    return {
+        "ts": entry["ts"], "asked": _shorten(strip_cues(asked), ASKED_CHARS), "reply": _shorten(strip_cues(entry["content"]), REPLY_CHARS),
+        "found": found, "always": always,
+    }
+
+
+def explained_replies(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest replies of one chat that have memories behind them, oldest first. Each with what was said before it."""
+    found, asked = [], ""
+    for entry in entries:
+        if entry["role"] == "user":
+            asked = entry["content"]
+            continue
+        if reply := explained(entry, asked):
+            found.append(reply)
+        asked = ""  # a second reply in a row, such as one that nobody asked for
+    return found[-REPLIES:]
 
 
 # ---------------------------------------------------------------- what happened
@@ -510,9 +609,13 @@ class BrainUI:
         self.ctx = ctx
         self.memory_dir = Path(ctx.memory_dir)
         self.learned = Learned(self.memory_dir)
+        self.view = BrainView(self.memory_dir)
         self._layout = Layout()
+        self._clicked: dict[str, Any] | None = None  # the reply that was clicked in the app last, see show_reply
+        self._clicked_at = 0.0
         # The page asks every 5 seconds, and these files only grow: read again what has changed.
-        self._chats: dict[str, tuple[_Stamp, Counter[date]]] = {}  # chat id -> user messages per local day
+        # chat id -> user messages per local day, and the replies that can be explained
+        self._chats: dict[str, tuple[_Stamp, Counter[date], list[dict[str, Any]]]] = {}
         self._requests: tuple[tuple[_Stamp | None, date], int] | None = None
         self._diary: dict[str, tuple[_Stamp, str]] = {}  # day -> its entry
         self._mood: tuple[_Stamp | None, list[tuple[datetime, dict[str, Any]]]] = (None, [])  # when, and the point
@@ -528,6 +631,9 @@ class BrainUI:
             Route("GET", "/brain/assets/{name}", self.asset, public=True),
             Route("GET", "/brain/data", self.data),
             Route("POST", "/brain/action", self.action),
+            Route("GET", "/brain/view", self.get_view),
+            Route("POST", "/brain/view", self.post_view),
+            Route("POST", "/brain/why", self.show_reply),
         ]
 
     async def page(self, _request: web.Request) -> web.Response:
@@ -553,17 +659,26 @@ class BrainUI:
         return web.json_response(answer, headers=COMMON_HEADERS)
 
     async def action(self, request: web.Request) -> web.Response:
-        """``{"action": "pin" | "boost" | "forget" | "restore", "node_id": "mem:<id>"}`` -> ``{"ok": true}``.
+        """``{"action": "pin" | "boost" | "forget" | "restore", "node_id": "mem:<id>"}`` -> ``{"ok": true}``, and
+        ``{"action": "edit", "node_id", "content", "category"}`` with what the fact shall say and be about.
 
         Otherwise ``{"error": "<code>"}`` with a status that fits. The page asks for the data again after it, and nothing
         has to be dropped for that: only the layout is kept, and it notices when a fact comes or goes.
         """
         try:
-            action, entry_id = await self._read_action(request)
-            conn = self._connection()
+            body = await read_change(request, self.ctx.config.brain_ui.actions_enabled)
+            action, entry_id = self._read_action(body)
+            edit = read_edit(body) if action == "edit" else None
+            if self._connection() is None:
+                raise ActionError("memory_unavailable", 503)
+            vector = await self._vector(edit[0]) if edit else b""
+            conn = self._connection()  # again: the service may have closed it meanwhile
             if conn is None:
                 raise ActionError("memory_unavailable", 503)
-            apply_action(conn, action, entry_id)
+            if edit:
+                apply_edit(conn, entry_id, *edit, vector)
+            else:
+                apply_action(conn, action, entry_id)
         except ActionError as exc:
             return web.json_response({"error": exc.code}, status=exc.status, headers=COMMON_HEADERS)
         except sqlite3.Error as exc:
@@ -571,10 +686,58 @@ class BrainUI:
             return web.json_response({"error": "database_unwritable"}, status=503, headers=COMMON_HEADERS)
         return web.json_response({"ok": True}, headers=COMMON_HEADERS)
 
-    async def _read_action(self, request: web.Request) -> tuple[str, int]:
-        body = await read_change(request, self.ctx.config.brain_ui.actions_enabled)
+    async def _vector(self, text: str) -> bytes:
+        """In a thread: the first one after a start loads the model, which takes seconds."""
+        try:
+            return serialize_vector(await asyncio.to_thread(self.ctx.memory.embed, text))
+        except Exception as exc:  # noqa: BLE001 - no model, no network for its download, or anything else that it raises
+            print(f"brain dashboard: no embedding for a changed fact ({type(exc).__name__})", file=sys.stderr)
+            raise ActionError("memory_unavailable", 503) from None
+
+    async def get_view(self, _request: web.Request) -> web.Response:
+        """How the page is set up: ``core/features/brain_view.py``. ``revision`` is also in ``/brain/data``."""
+        try:
+            return web.json_response({"revision": self.view.revision(), "view": self.view.read()}, headers=COMMON_HEADERS)
+        except OSError as exc:
+            return self._view_failed(exc)
+
+    async def post_view(self, request: web.Request) -> web.Response:
+        """Replace some parts of it: ``{"flat"?, "look"?, "places"?, "presets"?}`` -> ``{"ok": true, "revision"}``.
+
+        It changes no memory, so it does not ask for ``actions_enabled``.
+        """
+        try:
+            revision = self.view.change(await read_change(request, enabled=True))
+        except ActionError as exc:
+            return web.json_response({"error": exc.code}, status=exc.status, headers=COMMON_HEADERS)
+        except OSError as exc:
+            return self._view_failed(exc)
+        return web.json_response({"ok": True, "revision": revision}, headers=COMMON_HEADERS)
+
+    @staticmethod
+    def _view_failed(exc: OSError) -> web.Response:
+        print(f"brain dashboard: its view could not be read or saved ({type(exc).__name__})", file=sys.stderr)
+        return web.json_response({"error": "view_in_use"}, status=503, headers=COMMON_HEADERS)
+
+    async def show_reply(self, request: web.Request) -> web.Response:
+        """The page that is open, or opens within a minute, shows the memories behind this reply: ``{"reply", "memories"}``.
+
+        The desktop app sends it before it opens the page. It cannot tell the page itself, which is another webview.
+        """
+        try:
+            body = await read_change(request, enabled=True)
+        except ActionError as exc:
+            return web.json_response({"error": exc.code}, status=exc.status, headers=COMMON_HEADERS)
+        text = body.get("reply")
+        found = explained({"ts": None, "content": text if isinstance(text, str) else "", "memories": body.get("memories")})
+        if found is None:
+            return web.json_response({"error": "no_memories"}, status=400, headers=COMMON_HEADERS)
+        self._clicked, self._clicked_at = {**found, "id": uuid4().hex}, time.monotonic()
+        return web.json_response({"ok": True}, headers=COMMON_HEADERS)
+
+    def _read_action(self, body: dict[str, Any]) -> tuple[str, int]:
         action, node_id = body.get("action"), body.get("node_id")
-        if action not in ACTIONS:
+        if action not in (*ACTIONS, "edit"):
             raise ActionError("unknown_action", 400)
         found = _NODE_ID.fullmatch(node_id) if isinstance(node_id, str) else None
         if found is None:
@@ -614,6 +777,11 @@ class BrainUI:
             "nodes": nodes,
             "edges": edges,
             "groups": groups,
+            "view_revision": self.view.revision(),
+            "clicked_reply": self._clicked if time.monotonic() - self._clicked_at < SHOW_REPLY_S else None,
+            "replies": sorted(  # of the chats that the stats above have just read
+                (reply for _stamp_, _per_day, replies in self._chats.values() for reply in replies), key=lambda reply: reply["ts"], reverse=True,
+            )[:REPLIES],
             "mood": {"energy": round(feeling.energy, 4), "mischief": round(feeling.mischief, 4)},
             "mood_history": self._mood_history(now),
             "recent_events": build_events(memory.facts, {node["id"] for node in nodes}, passes, written, now),
@@ -680,7 +848,7 @@ class BrainUI:
     def _activity_stats(self, now: datetime) -> dict[str, Any]:
         self._read_changed_chats(now)
         days: Counter[date] = Counter()
-        for _stamp_, per_day in self._chats.values():
+        for _stamp_, per_day, _replies in self._chats.values():
             days.update(per_day)
         return {
             "turns_total": days.total(),
@@ -698,7 +866,7 @@ class BrainUI:
         if history is None:
             return
         zone = zone_of(now)
-        seen: dict[str, tuple[_Stamp, Counter[date]]] = {}
+        seen: dict[str, tuple[_Stamp, Counter[date], list[dict[str, Any]]]] = {}
         for path in Path(history.base_dir).glob("*.jsonl"):
             stamp = _stamp(path)
             if stamp is None or not history.exists(path.stem):  # gone meanwhile, or not the name of a chat
@@ -710,7 +878,8 @@ class BrainUI:
                 except (OSError, ValueError):  # ValueError: not UTF-8
                     entries = []
                 moments = (parse_ts(entry["ts"]) for entry in entries if entry["role"] == "user")
-                known = (stamp, Counter(at.astimezone(zone).date() if at else date.min for at in moments))
+                per_day = Counter(at.astimezone(zone).date() if at else date.min for at in moments)
+                known = (stamp, per_day, explained_replies(entries))
             seen[path.stem] = known
         self._chats = seen
 

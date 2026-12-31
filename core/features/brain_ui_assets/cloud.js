@@ -1,8 +1,11 @@
-// The 3D scene: a dot is a memory, its colour is its group. It knows nothing of the page around it; app.js gives it the
-// data and hears about hovers and clicks. Drag the background to turn it, with the right button (or Shift, or two fingers)
-// to move it, and a dot to pull that one somewhere else.
+// The map: a dot is a memory, its colour is its group. It knows nothing of the page around it; app.js gives it the data and
+// the look, and hears about hovers, clicks and dots that were dragged. Drag the background to turn it, with the right button (or
+// Shift, or two fingers) to move it, and a dot to pull that one somewhere else, with Alt its whole group.
+//
+// 2D is the same scene: every dot lies in one plane (z = 0) and the camera looks straight at it, so dragging moves the map instead
+// of turning it. Nothing else knows the difference.
 import * as THREE from "./three.module.min.js";
-import { clamp, createdMs, discSize, hexToRgb, lobeView, shadeOf, usedRecently } from "./logic.mjs";
+import { clamp, createdMs, dialOf, discSize, hexToRgb, lobeView, shadeOf, shownName, usedRecently } from "./logic.mjs";
 
 const BACKGROUND = "#0C0C0D"; // as --ground in app.css
 const SHAPE = [1, 0.74, 0.74]; // the server's places are in a ball; a window is wider than high
@@ -10,6 +13,8 @@ const VIEW_ANGLE = 45; // degrees, of the camera from top to bottom
 const DISTANCE = { start: 1.9, min: 0.45, max: 3.4 };
 const ORBIT_SPEED = 0.025; // rad/s, until somebody takes hold of it: text is hard to read while it moves
 const HOME = { theta: 0.35, phi: 1.36, distance: DISTANCE.start, x: 0, y: 0, z: 0 }; // x, y, z: what the camera looks at
+const HOME_FLAT = { ...HOME, theta: 0, phi: Math.PI / 2 }; // straight from the front
+const TOUR_SPEED = 0.12; // rad/s, during a recap
 const REACH = 1.2; // how far from the middle it can be moved
 const CLOSE_UP = 0.85; // distance to a memory that was searched for
 const FLIGHT_MS = 550;
@@ -100,7 +105,10 @@ function geometryOf(count, sizes) {
 const EDGE_ATTRIBUTES = { position: 3, aColor: 3, aAlpha: 1 };
 const POINT_ATTRIBUTES = { position: 3, aColor: 3, aSize: 1, aAlpha: 1, aGlow: 1, aPulse: 1 };
 const inScene = (node) => node.pos.map((value, axis) => value * SHAPE[axis]);
+const inPlane = (node) => [node.flat[0] * SHAPE[0], node.flat[1] * SHAPE[1], 0];
+const rounded = (at) => at.map((value) => Math.round(value * 1e4) / 1e4);
 const byDepth = (a, b) => b.depth - a.depth; // the nearest is drawn last, over the others
+const byImportance = (a, b) => a.weight - b.weight || b.index - a.index; // in 2D all are equally near
 const byWeight = (a, b) => b.weight - a.weight || a.index - b.index;
 
 const ruler = document.createElement("canvas").getContext("2d");
@@ -111,8 +119,8 @@ function widthOf(text, font) { // of a label, in pixels
   return ruler.measureText(text).width + 4;
 }
 
-const labelsTouch = (a, b) => a.labelX <= b.labelX + b.labelWidth && b.labelX <= a.labelX + a.labelWidth
-  && Math.abs(a.labelY - b.labelY) <= 19;
+const labelsTouch = (a, b, height) => a.labelX <= b.labelX + b.labelWidth && b.labelX <= a.labelX + a.labelWidth
+  && Math.abs(a.labelY - b.labelY) <= height;
 
 // Faint dust far behind the memories. It only gives depth when the map turns: no name, no meaning, and it cannot be pointed at.
 const SKY_POINTS = 900;
@@ -135,13 +143,13 @@ function makeSky() {
   geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
   geometry.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
   const material = new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 }, uPixels: { value: Math.min(2, window.devicePixelRatio || 1) } },
+    uniforms: { uTime: { value: 0 }, uLight: { value: 1 }, uPixels: { value: Math.min(2, window.devicePixelRatio || 1) } },
     vertexShader: `
-      attribute float aSeed; uniform float uTime; uniform float uPixels; varying float vLight; varying float vSeed;
+      attribute float aSeed; uniform float uTime; uniform float uLight; uniform float uPixels; varying float vLight; varying float vSeed;
       void main() {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         gl_PointSize = uPixels * (1.6 + 2.6 * aSeed * aSeed);
-        vLight = (0.28 + 0.5 * aSeed) * (0.72 + 0.28 * sin(uTime * (0.4 + aSeed) + 40.0 * aSeed));
+        vLight = uLight * (0.28 + 0.5 * aSeed) * (0.72 + 0.28 * sin(uTime * (0.4 + aSeed) + 40.0 * aSeed));
         vSeed = aSeed;
       }`,
     fragmentShader: `
@@ -222,12 +230,18 @@ function makeStreaks() {
 const smooth = (share) => share * share * (3 - 2 * share);
 
 export class Cloud {
-  // Throws if there is no WebGL. `labels` is an element over the canvas; the callbacks get a node id or null.
-  constructor(canvas, labels, { onHover, onSelect }) {
+  // Throws if there is no WebGL. `labels` is an element over the canvas; the first two callbacks get a node id or null. `onArrange`
+  // gets "3d" or "2d" and where the memories are that were just dragged: {id: [x, y, z]}, or [x, y] in 2D.
+  constructor(canvas, labels, { onHover, onSelect, onArrange }) {
     this.canvas = canvas;
     this.labels = labels;
     this.onHover = onHover;
     this.onSelect = onSelect;
+    this.onArrange = onArrange;
+    this.look = {}; // see logic.mjs
+    this.flat = false;
+    this.places = { "3d": {}, "2d": {} }; // where somebody has put a memory, by its id
+    this.afterFrame = null; // called when a frame was drawn, by a recording
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // the colours are used as they are written
     const ground = hexToRgb(BACKGROUND);
@@ -287,8 +301,10 @@ export class Cloud {
     this.spin = 0;
     this.pointers = new Map();
     this.held = null; // the star that is being pulled
+    this.pulled = null; // the ids of all that are being pulled: it alone, or its group
     this.cursor = null; // {x, y} in CSS pixels
     this.showLabels = true;
+    this.touring = null; // during a recap: which labels it shows, "groups" or "none"
     this.labelPool = [];
     this.ranked = []; // both are filled again in each frame
     this.taken = [];
@@ -317,20 +333,21 @@ export class Cloud {
     const canFly = this.arrived && !this.still.matches; // not while all of them arrive
     this.arrived = true;
     const stars = new Map();
+    const text = dialOf(this.look, "text");
     nodes.forEach((node, index) => {
       const known = this.stars.get(node.id);
-      const place = inScene(node);
+      const place = this.placeOf(node);
       const isNew = !known && fresh.has(node.id);
       const lands = isNew && canFly ? this.sendComet(node.id, now) : null;
       const arrives = lands === null ? arrival.get(node.id) ?? -Infinity : lands - COMET_LEAD_MS;
       stars.set(node.id, {
         id: node.id, node, index, weight: node.importance, time: createdMs(node) ?? -Infinity,
-        goal: known?.moved ? known.goal : place, at: known ? known.at : [...place], moved: known?.moved ?? false,
+        goal: place, at: known ? known.at : [...place],
         arrives: known ? known.arrives : arrives, present: known ? known.present : 1,
-        color: hexToRgb(groups.get(node.group)), size: discSize(node), glow: usedRecently(node) ? 1 : 0,
+        color: hexToRgb(groups.get(node.group)), size: discSize(node) * dialOf(this.look, "dots"), glow: usedRecently(node) ? 1 : 0,
         pulse: known ? known.pulse : -Infinity, born: known ? known.born : isNew ? lands ?? now : -Infinity,
         shade: known ? known.shade : 1, grow: known ? known.grow : 1, x: 0, y: 0, depth: 0, pixels: 0, pulsing: 0,
-        label: node.label, className: "", labelX: 0, labelY: 0, labelWidth: widthOf(node.label, `12.5px ${TEXT_FONT}`),
+        label: node.label, className: "", labelX: 0, labelY: 0, labelWidth: widthOf(node.label, `${12.5 * text}px ${TEXT_FONT}`),
       });
     });
     this.stars = stars;
@@ -339,7 +356,8 @@ export class Cloud {
     const named = groups.size > 1 ? [...groups.keys()] : [];
     this.captions = named.map((name, index) => ({
       members: this.starList.filter((star) => star.node.group === name), name, index,
-      label: name, className: "caption", x: 0, y: 0, shade: 1, labelX: 0, labelY: 0, labelWidth: widthOf(name, `600 17px ${TITLE_FONT}`),
+      label: shownName(this.look, name), className: "caption", x: 0, y: 0, shade: 1, labelX: 0, labelY: 0,
+      labelWidth: widthOf(shownName(this.look, name), `600 ${17 * text}px ${TITLE_FONT}`),
     })).filter((caption) => caption.members.length > 1 && caption.name !== "other");
 
     const shown = edges.filter((edge) => stars.has(edge.from) && stars.has(edge.to));
@@ -394,23 +412,50 @@ export class Cloud {
     if (star) this.fly({ ...this.goal, x: star.goal[0], y: star.goal[1], z: star.goal[2], distance: CLOSE_UP });
   }
 
-  flyHome() { // to all of it, or to the group that is chosen
-    const members = this.group === null ? [] : this.starList.filter((star) => star.node.group === this.group);
-    if (members.length) {
-      this.fly({ ...this.goal, ...lobeView(members.map((star) => star.goal)) });
-      return;
-    }
-    const turns = 2 * Math.PI * Math.round((this.goal.theta - HOME.theta) / (2 * Math.PI)); // not back through all of them
-    this.fly({ ...HOME, theta: HOME.theta + turns });
+  flyToAll(ids) { // as close as shows all of these
+    const goals = ids.filter((id) => this.stars.has(id)).map((id) => this.stars.get(id).goal);
+    if (goals.length) this.fly({ ...this.goal, ...lobeView(goals) });
   }
 
-  reset() { // as it was when the page was opened, with every memory back in its place
-    for (const star of this.starList) {
-      star.goal = inScene(star.node);
-      star.moved = false;
-    }
+  flyHome() { // to all of it, or to the group that is chosen
+    const members = this.group === null ? [] : this.starList.filter((star) => star.node.group === this.group);
+    const home = this.flat ? HOME_FLAT : HOME;
+    const turns = 2 * Math.PI * Math.round((this.goal.theta - home.theta) / (2 * Math.PI)); // not back through all of them
+    const angles = this.flat || !members.length ? { theta: home.theta + turns, phi: home.phi } : {}; // in 3D a group is seen from where one is
+    this.fly({ ...home, theta: this.goal.theta, phi: this.goal.phi, ...angles, ...(members.length && lobeView(members.map((star) => star.goal))) });
+  }
+
+  // ---------------------------------------------------------------- the look, and where the memories are
+
+  setLook(look) { // the sizes and colours of the stars follow with the next setData
+    this.look = look;
+    this.sky.material.uniforms.uLight.value = dialOf(look, "dust");
+    this.labels.style.setProperty("--text-size", dialOf(look, "text"));
+  }
+
+  placeOf(node) { // where somebody has put it, or else its own place
+    if (!this.flat) return this.places["3d"][node.id] ?? inScene(node);
+    const put = this.places["2d"][node.id];
+    return put ? [put[0], put[1], 0] : inPlane(node);
+  }
+
+  arrange(places, flat) { // the memories glide to their places
+    this.places = places;
+    const turned = flat !== this.flat;
+    this.flat = flat;
+    for (const star of this.starList) if (!this.pulled?.has(star.id)) star.goal = this.placeOf(star.node);
+    if (!turned) return;
+    if (this.arrived) this.flyHome();
+    else Object.assign(this.view, Object.assign(this.goal, flat ? HOME_FLAT : HOME));
+    this.touched = false; // in 3D it turns by itself again, until somebody takes hold of it
+  }
+
+  tour(labels) { // for a recap: all of it, slowly turning, with only the names of the groups or none. null ends it
+    this.touring = labels;
     this.flyHome();
   }
+
+  namesOnMap() { return this.taken.filter((item) => item.className === "caption"); }
 
   fly(to) {
     this.flight = { from: { ...this.view }, to, start: performance.now() };
@@ -450,8 +495,12 @@ export class Cloud {
     this.zoom(factor);
   }
 
-  turn(dx, dy) { // in pixels, as with the mouse
+  turn(dx, dy) { // in pixels, as with the mouse. A flat map moves instead
     this.take();
+    if (this.flat) {
+      this.slide(dx, dy);
+      return;
+    }
     this.goal.theta -= dx * TURN;
     this.goal.phi = clamp(this.goal.phi - dy * TURN, 0.15, Math.PI - 0.15);
   }
@@ -517,8 +566,20 @@ export class Cloud {
   pull(star, dx, dy) { // a memory follows the pointer, at the depth it is at
     const scale = this.perPixel(Math.max(star.depth, 0.1));
     const { right, up } = this;
-    star.goal = ["x", "y", "z"].map((axis, i) => clamp(star.goal[i] + (right[axis] * dx - up[axis] * dy) * scale, -REACH, REACH));
-    star.moved = true;
+    const mode = this.flat ? "2d" : "3d";
+    for (const id of this.pulled) {
+      const other = this.stars.get(id);
+      if (!other) continue; // forgotten meanwhile
+      other.goal = ["x", "y", "z"].map((axis, i) => clamp(other.goal[i] + (right[axis] * dx - up[axis] * dy) * scale, -REACH, REACH));
+      if (this.flat) other.goal[2] = 0; // it may still be turning to the front
+      this.places[mode][id] = rounded(this.flat ? other.goal.slice(0, 2) : other.goal);
+    }
+  }
+
+  drop(isMoved) { // what was pulled stays there
+    const mode = this.flat ? "2d" : "3d";
+    if (isMoved && this.pulled) this.onArrange(mode, Object.fromEntries([...this.pulled].map((id) => [id, this.places[mode][id]]).filter(([, at]) => at)));
+    this.held = this.pulled = null;
   }
 
   listen() {
@@ -540,7 +601,9 @@ export class Cloud {
         sliding = event.button !== 0 || event.shiftKey;
         const id = sliding ? null : this.pick(place(event), event.pointerType === "touch" ? 22 : HOVER_PX);
         this.held = id === null ? null : this.stars.get(id);
-      } else this.held = null; // a second finger: neither a click nor a pull
+        const together = event.altKey ? this.starList.filter((star) => star.node.group === this.held?.node.group) : [this.held];
+        this.pulled = this.held && new Set(together.map((star) => star.id));
+      } else this.drop(travelled > CLICK_PX); // a second finger: neither a click nor a pull
       this.pointers.set(event.pointerId, place(event));
       canvas.setPointerCapture(event.pointerId);
       gap = 0;
@@ -564,7 +627,7 @@ export class Cloud {
       } else if (travelled > CLICK_PX) {
         canvas.classList.add("dragging");
         if (this.held) this.pull(this.held, dx, dy);
-        else if (sliding) this.slide(dx, dy);
+        else if (sliding || this.flat) this.slide(dx, dy);
         else this.turn(dx, dy);
       }
     });
@@ -573,7 +636,7 @@ export class Cloud {
       gap = 0;
       if (this.pointers.size) return;
       canvas.classList.remove("dragging");
-      this.held = null;
+      this.drop(travelled > CLICK_PX);
       if (clicked && !sliding && travelled <= CLICK_PX) this.onSelect(this.pick(place(event), 22));
     };
     canvas.addEventListener("pointerup", (event) => release(event, true));
@@ -625,7 +688,7 @@ export class Cloud {
     this.moveCamera(now);
     this.sky.material.uniforms.uTime.value = this.isStill ? 0 : now / 1000;
     this.sky.position.copy(this.camera.position).multiplyScalar(0.8); // it follows, so that it stays far away
-    this.uniforms.uGlow.value += (this.glow - this.uniforms.uGlow.value) * this.ease(6);
+    this.uniforms.uGlow.value += (this.glow * dialOf(this.look, "glow") - this.uniforms.uGlow.value) * this.ease(6);
     this.placeStars(now);
     this.drawStars();
     this.drawEdges();
@@ -634,12 +697,14 @@ export class Cloud {
     this.hover(this.held ? this.held.id : this.cursor && !this.pointers.size ? this.pick(this.cursor, HOVER_PX) : null);
     this.drawLabels();
     this.renderer.render(this.scene, this.camera);
+    this.afterFrame?.();
   }
 
   moveCamera(now) {
     const { view, goal, shift, stage } = this;
-    const turning = !this.isStill && !this.touched;
-    this.spin += ((turning ? ORBIT_SPEED : 0) - this.spin) * this.ease(turning ? 1.5 : 8);
+    const speed = this.touring ? TOUR_SPEED : ORBIT_SPEED * dialOf(this.look, "spin");
+    const turning = !this.isStill && !this.flat && (this.touring || !this.touched);
+    this.spin += ((turning ? speed : 0) - this.spin) * this.ease(turning ? 1.5 : 8);
     if (turning) goal.theta += this.spin * this.passed;
     if (this.flight) {
       const { from, to, start } = this.flight;
@@ -681,7 +746,7 @@ export class Cloud {
     for (let i = 0; i < this.starList.length; i += 1) {
       const star = this.starList[i];
       const { id, at, goal } = star;
-      const follow = star === this.held ? 1 : glide;
+      const follow = this.held !== null && this.pulled.has(id) ? 1 : glide;
       for (let axis = 0; axis < 3; axis += 1) at[axis] += (goal[axis] - at[axis]) * follow;
 
       const seen = this.scratch.set(at[0], at[1], at[2]).applyMatrix4(this.world.matrixWorld)
@@ -711,7 +776,7 @@ export class Cloud {
 
   drawStars() {
     const { position, aColor, aSize, aAlpha, aGlow, aPulse } = this.dots.geometry.attributes;
-    this.starList.sort(byDepth);
+    this.starList.sort(this.flat ? byImportance : byDepth);
     for (let i = 0; i < this.starList.length; i += 1) {
       const star = this.starList[i];
       position.setXYZ(i, star.at[0], star.at[1], star.at[2]);
@@ -727,8 +792,10 @@ export class Cloud {
   drawEdges() {
     const { position, aColor, aAlpha } = this.lines.geometry.attributes;
     const focus = this.hovered ?? this.selected;
+    const strength = dialOf(this.look, "lines");
     for (let i = 0; i < this.edges.length; i += 1) {
-      const { a, b, own } = this.edges[i];
+      const { a, b } = this.edges[i];
+      const own = Math.min(1, this.edges[i].own * strength);
       const touched = a.id === focus || b.id === focus;
       const alpha = (touched ? Math.max(0.9, own) : own) * Math.min(a.shade, b.shade) * Math.min(a.present, b.present);
       position.setXYZ(2 * i, a.at[0], a.at[1], a.at[2]);
@@ -834,13 +901,14 @@ export class Cloud {
     if (x < this.stage.left + 8 || x + item.labelWidth > this.width - this.stage.right - 8) return false;
     item.labelX = x;
     item.labelY = y;
+    const size = dialOf(this.look, "text");
     for (let i = 0; i < this.starList.length; i += 1) {
       const star = this.starList[i];
       const radius = star.pixels / 2 + 2;
       if (star !== item && star.shade > 0.2 && star.x + radius > x && star.x - radius < x + item.labelWidth
-        && star.y + radius > y + 2 && star.y - radius < y + 16) return false;
+        && star.y + radius > y + 2 && star.y - radius < y + 16 * size) return false;
     }
-    for (let k = 0; k < this.taken.length; k += 1) if (labelsTouch(item, this.taken[k])) return false;
+    for (let k = 0; k < this.taken.length; k += 1) if (labelsTouch(item, this.taken[k], 19 * size)) return false;
     this.taken.push(item);
     return true;
   }
@@ -848,7 +916,8 @@ export class Cloud {
   drawLabels() { // the names of the groups, then the most important memories, as long as they do not cover each other
     const { ranked, taken } = this;
     ranked.length = taken.length = 0;
-    if (this.showLabels) {
+    const size = dialOf(this.look, "text");
+    if (this.touring ? this.touring === "groups" : this.showLabels) {
       for (let i = 0; i < this.captions.length; i += 1) {
         const caption = this.captions[i];
         let x = 0;
@@ -861,9 +930,9 @@ export class Cloud {
           shade = Math.max(shade, star.shade * star.present);
         }
         caption.shade = shade;
-        if (this.group === null || this.group === caption.name) this.tryLabel(caption, x - caption.labelWidth / 2, top - 32);
+        if (this.group === null || this.group === caption.name) this.tryLabel(caption, x - caption.labelWidth / 2, top - 12 - 20 * size);
       }
-      for (let i = 0; i < this.starList.length; i += 1) {
+      for (let i = 0; i < this.starList.length && !this.touring; i += 1) {
         const star = this.starList[i];
         if (star.depth > 0.1 && star.present > 0.5 && this.isShown(star)) ranked.push(star);
       }
@@ -871,7 +940,8 @@ export class Cloud {
       for (let i = 0; i < ranked.length && taken.length < MAX_LABELS; i += 1) {
         const star = ranked[i];
         const beside = star.pixels / 2 + 7;
-        if (!this.tryLabel(star, star.x + beside, star.y - 9)) this.tryLabel(star, star.x - beside - star.labelWidth, star.y - 9);
+        const y = star.y - 9 * size;
+        if (!this.tryLabel(star, star.x + beside, y)) this.tryLabel(star, star.x - beside - star.labelWidth, y);
       }
     }
     while (this.labelPool.length < taken.length) {

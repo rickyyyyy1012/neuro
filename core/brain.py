@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
@@ -144,9 +144,23 @@ class BrainResult:
     mood: dict[str, Any] = field(default_factory=dict)
     react: str | None = None  # emoji to put on the user's message (Discord only)
     voice_id: str | None = None  # of the roleplay character who says it; None = the usual voice
+    memories: dict[str, list[int]] = field(default_factory=dict)  # see memories_of
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def memories_of(found: Sequence[Mapping[str, Any]]) -> dict[str, list[int]]:
+    """The ids of the facts that go into a prompt, for "Why did you say that?" on the brain page: ``found`` are like what was said,
+    ``always`` are the most important ones, which are there whatever is said. Empty without any.
+
+    It is what she had before her, not what made her say it: the model does not tell that.
+    """
+    ids: dict[str, list[int]] = {}
+    for item in found:
+        if item.get("kind") == "fact" and isinstance(item.get("id"), int):
+            ids.setdefault("always" if item.get("always") else "found", []).append(item["id"])
+    return ids
 
 
 # --------------------------------------------------------------------- schema
@@ -770,13 +784,16 @@ class CompanionBrain:
         chat = self.config.discord.active_chat_id
         return chat if self.history.exists(chat) else self._chat_titled(chat)
 
-    async def _facts(self, query: str, speaker_id: str, now: datetime, context: Sequence[str] = ()) -> list[str]:
+    async def _facts(
+        self, query: str, speaker_id: str, now: datetime, context: Sequence[str] = (),
+    ) -> tuple[list[str], dict[str, list[int]]]:
         """What the memory has about ``query``, and about ``context``: what was said just before. A fact comes with its day.
+        Then which facts these are: ``memories_of``.
 
         The owner's most important facts are always there: "what should i cook" is not like "is allergic to peanuts".
         """
         if self.memory is None or not getattr(self.memory, "enabled", False):
-            return []
+            return [], {}
         found: list[dict[str, Any]] = []
         # MemoryStore's sqlite connection is bound to its creating thread, so it is
         # called inline (same as the TUI does); a local MiniLM embed is a few ms.
@@ -788,14 +805,16 @@ class CompanionBrain:
         known = {item.get("content") for item in found}
         core = getattr(self.memory, "core_facts", None) if speaker_id == OWNER else None
         try:  # by itself: this needs no embedding model
-            found += [item for item in (core(speaker_id, CORE_FACTS) if core else ()) if item.get("content") not in known]
+            core_facts = core(speaker_id, CORE_FACTS) if core else ()
+            found += [{**item, "always": True} for item in core_facts if item.get("content") not in known]
         except Exception as exc:  # noqa: BLE001
             print(f"brain warning: could not read the most important facts ({type(exc).__name__})", file=sys.stderr)
         found = sorted(found, key=lambda item: 0 if item.get("kind") == "fact" else 1)
         texts = [str(item.get("content", ""))[:MEMORY_MAX_CHARS] for item in found]
-        return [
+        dated = [
             with_day(text, item.get("ts"), zone_of(now)) if item.get("kind") == "fact" else text for text, item in zip(texts, found)
         ]
+        return dated, memories_of(found)
 
     async def _store_fact(self, fact: str | None, speaker_id: str) -> None:
         if not fact or self.memory is None or not getattr(self.memory, "enabled", False):
@@ -871,11 +890,11 @@ class CompanionBrain:
 
     def _save_message(
         self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None,
-        image: bool = False,
+        image: bool = False, memories: dict[str, list[int]] | None = None,
     ) -> None:
         """Append to history; a missing, corrupt or locked chat file must not cost the user the reply."""
         try:
-            self.history.append(chat_id, role, content, character, personality, image)
+            self.history.append(chat_id, role, content, character, personality, image, memories)
         except (OSError, UnicodeDecodeError) as exc:
             print(f"brain warning: could not save to chat history ({type(exc).__name__})", file=sys.stderr)
 
@@ -937,7 +956,7 @@ class CompanionBrain:
         context += [m["content"] for m in missed if m["of"] == memory_of][-MISSED_SEARCHED:]
         context += [_strip_cues(reply_to["content"])] if reply_to else []
         context = list(dict.fromkeys(text for text in context if text))
-        facts = [] if in_roleplay else await self._facts(query, memory_of, now, context)
+        facts, memories = ([], {}) if in_roleplay else await self._facts(query, memory_of, now, context)
         if not spoken_to and (earlier := unprompted(history_messages)):
             prompt_text += "\nYou brought these up yourself lately. Choose another subject:\n" + "\n".join(f"- {t}" for t in earlier)
         learned = None if in_roleplay else self._learned
@@ -1035,8 +1054,9 @@ class CompanionBrain:
             self._save_unanswered()  # after the chat has them: if the service stops in between, the chat tells that they are there
         self._save_message(
             chat_id, "assistant", result.reply, character.name if character else None,
-            personality if personality != DEFAULT else None,
+            personality if personality != DEFAULT else None, memories=memories,
         )
+        result.memories = memories
         if in_roleplay:  # what happens in a scene is not true of the user, nor of Neuro's day
             result.new_memory = None
         else:

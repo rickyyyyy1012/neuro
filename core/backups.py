@@ -44,7 +44,7 @@ MEMORY_FILES = (
     "summary.md", "mood.json", "idle_state.json", "recent.jsonl", "mood_history.jsonl", "reminders.json",
     "notes_to_self.md", "persona_notes.md", "personality.json", "personalities.toml", "curiosity.json", "consolidation.json",
     "reflection.json", "episodes.jsonl", "episodes_waiting.jsonl",
-    "brief_state.json", "curiosity_offers.json",
+    "brief_state.json", "curiosity_offers.json", "brain_view.json",
 )
 REGISTRY_FILE = "thread_registry.json"  # of the bot, in ``discord_bot/``
 INCOMPLETE_FILE = "incomplete.json"

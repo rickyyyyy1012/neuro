@@ -40,7 +40,7 @@ STATS = {
 }
 KEYS = {
     "version", "generated_at", "settings", "stats", "people", "nodes", "edges", "groups", "mood", "recent_events", "notes_to_self", "relationships",
-    "curiosity", "consolidation_history", "diary_entries", "mood_history",
+    "curiosity", "consolidation_history", "diary_entries", "mood_history", "view_revision", "clicked_reply", "replies",
 }
 BASE = "id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, role TEXT NOT NULL, kind TEXT, content TEXT NOT NULL"
 SPEAKER = ", speaker_id TEXT NOT NULL DEFAULT 'owner'"
@@ -110,6 +110,8 @@ def test_nodes_people_and_edges(tmp_path: Path) -> None:
     assert set(nodes) == {"mem:1", "mem:2", "mem:5"}
     pos = nodes["mem:1"].pop("pos")
     assert len(pos) == 3 and all(-1 <= value <= 1 for value in pos)
+    flat = nodes["mem:1"].pop("flat")
+    assert len(flat) == 2 and all(-1 <= value <= 1 for value in flat)
     assert nodes["mem:1"] == {
         "id": "mem:1", "type": "fact", "label": "Likes Python", "content": "Likes Python", "speaker_id": "owner",
         "importance": 2.5, "retrieve_count": 4, "last_retrieved": (NOW - timedelta(days=2)).isoformat(),
@@ -442,10 +444,10 @@ async def test_a_damaged_database_is_an_error_and_not_an_empty_brain(tmp_path: P
 
 async def test_the_layout_is_not_made_on_the_event_loop(tmp_path: Path, store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> None:
     lay_out, threads = brain_ui.brain_layout.lay_out, []
-    monkeypatch.setattr(brain_ui.brain_layout, "lay_out", lambda *args: threads.append(threading.current_thread()) or lay_out(*args))
+    monkeypatch.setattr(brain_ui.brain_layout, "lay_out", lambda *args, **kw: threads.append(threading.current_thread()) or lay_out(*args, **kw))
     async with serving(feature(tmp_path, store)) as (session, *_):
         assert await shown(session) == await shown(session) != {}
-    assert len(threads) == 1 and threads[0] is not threading.current_thread()
+    assert len(threads) == 2 and threading.current_thread() not in threads  # once for 3D and once for 2D
 
 
 async def test_static_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -626,11 +628,107 @@ async def test_actions_without_a_usable_memory(tmp_path: Path) -> None:
         assert await act(session, "pin", "mem:1") == (503, {"error": "database_unwritable"})
 
 
+async def edit(session: aiohttp.ClientSession, node_id: str, content: Any, category: Any) -> tuple[int, dict[str, Any]]:
+    body = {"action": "edit", "node_id": node_id, "content": content, "category": category}
+    async with session.post("/brain/action", json=body) as r:
+        return r.status, await r.json()
+
+
+async def test_a_fact_gets_another_wording_and_group_and_is_found_by_its_new_words(tmp_path: Path, store: MemoryStore) -> None:
+    store._embedder = lambda text: [0.0, 1.0] if "coffee" in text else [1.0, 0.0]
+    vectors = store.vector_count()
+    async with serving(feature(tmp_path, store)) as (session, *_):
+        before = await shown(session)
+        assert await edit(session, "mem:1", "  Likes coffee\n now (saved 2026-12-01)", "drinks") == (200, {"ok": True})
+        after = await shown(session)
+        assert (after["mem:1"]["content"], after["mem:1"]["group"]) == ("Likes coffee now", "drinks")
+        assert after["mem:2"]["content"] == before["mem:2"]["content"]
+        assert [item["id"] for item in store.retrieve("coffee", 1)] == [1]
+        assert await edit(session, "mem:1", "Likes tea", None) == (200, {"ok": True})  # the undo
+        back = (await shown(session))["mem:1"]
+        assert (back["content"], back["category"], back["group"]) == ("Likes tea", None, "other")
+    assert store.vector_count() == vectors and rows(store)[1]["superseded_by"] is None
+
+
+async def test_what_cannot_be_an_edit(tmp_path: Path, store: MemoryStore) -> None:
+    before = rows(store)
+    async with serving(feature(tmp_path, store)) as (session, *_):
+        for content in (None, 7, "", " \n ", "(saved 2026-12-01)", "x" * 1001):
+            assert await edit(session, "mem:1", content, None) == (400, {"error": "bad_content"})
+        for category in ("", " ", 7, ["a"], "pinned", "Pinned"):
+            assert await edit(session, "mem:1", "Likes tea", category) == (400, {"error": "bad_group"})
+        assert await edit(session, "mem:1", "Has a cat", None) == (409, {"error": "already_known"})
+        for node_id in ("mem:3", "mem:4", "mem:99"):  # replaced, a turn, unknown
+            assert await edit(session, node_id, "Anything", None) == (404, {"error": "not_found"})
+
+        def broken(_text: str) -> list[float]:
+            raise RuntimeError("no model")
+
+        store._embedder = broken
+        assert await edit(session, "mem:1", "Likes milk", None) == (503, {"error": "memory_unavailable"})
+    assert rows(store) == before
+    off = feature(tmp_path, store, brain_ui=BrainUISection(actions_enabled=False))
+    async with serving(off) as (session, *_):
+        assert await edit(session, "mem:1", "Likes milk", None) == (403, {"error": "actions_disabled"})
+
+
+async def test_an_edit_does_not_embed_on_the_event_loop(tmp_path: Path, store: MemoryStore) -> None:
+    threads = []
+    store._embedder = lambda _text: (threads.append(threading.current_thread()), [1.0, 0.0])[1]
+    async with serving(feature(tmp_path, store)) as (session, *_):
+        assert (await edit(session, "mem:1", "Likes milk", None))[0] == 200
+    assert threads and threading.main_thread() not in threads
+
+
+# ---------------------------------------------------------------- why she said that
+
+
+async def test_the_replies_and_the_memories_behind_them(tmp_path: Path, store: MemoryStore) -> None:
+    ui = feature(tmp_path, store)
+    history = ui.ctx.history
+    chat = history.create_chat("Evening")
+    history.append(chat, "user", "what do i drink?")
+    history.append(chat, "assistant", "[laugh] Tea.", memories={"found": [1], "always": [2]})
+    history.append(chat, "assistant", "And water.", memories={"found": [5]})
+    history.append(chat, "assistant", "from before they were noted")
+    data = ui.snapshot()
+    assert sorted((r["asked"], r["reply"], tuple(r["found"]), tuple(r["always"])) for r in data["replies"]) == [
+        ("", "And water.", ("mem:5",), ()), ("what do i drink?", "Tea.", ("mem:1",), ("mem:2",)),
+    ]
+    assert data["clicked_reply"] is None
+
+
+@pytest.mark.parametrize("memories", [None, {}, [], "x", {"found": "x"}, {"found": [True, -1, 0, "1", None]}, {"other": [1]}])
+def test_damaged_memories_explain_nothing(memories: Any) -> None:
+    assert brain_ui.explained({"ts": "", "content": "a", "memories": memories}) is None
+
+
+async def test_a_reply_that_was_clicked_in_the_app_is_shown_for_a_minute(
+    tmp_path: Path, store: MemoryStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ui = feature(tmp_path, store)
+    async with serving(ui) as (session, token, base):
+        async with session.post("/brain/why", json={"reply": "Tea.", "memories": {"found": [1]}}) as r:
+            assert (r.status, await r.json()) == (200, {"ok": True})
+        clicked = ui.snapshot()["clicked_reply"]
+        assert clicked.pop("id") and clicked == {"ts": None, "asked": "", "reply": "Tea.", "found": ["mem:1"], "always": []}
+        async with session.post("/brain/why", json={"reply": "Tea."}) as r:
+            assert (r.status, await r.json()) == (400, {"error": "no_memories"})
+        async with aiohttp.ClientSession(base) as anyone:
+            async with anyone.post(f"/brain/why?token={token}", json={"reply": "x", "memories": {"found": [1]}}) as r:
+                assert r.status == 400
+    monkeypatch.setattr(ui, "_clicked_at", ui._clicked_at - brain_ui.SHOW_REPLY_S)
+    assert ui.snapshot()["clicked_reply"] is None
+
+
 # ---------------------------------------------------------------- the page's files
 
 
+SCRIPTS = ("app.js", "cloud.js", "dom.js", "logic.mjs", "recap.js", "studio.js")
+
+
 def test_the_page_is_safe_and_local() -> None:
-    own = {name: (ASSETS_DIR / name).read_text(encoding="utf-8") for name in ("index.html", "app.js", "cloud.js", "logic.mjs", "app.css")}
+    own = {name: (ASSETS_DIR / name).read_text(encoding="utf-8") for name in ("index.html", *SCRIPTS, "app.css")}
     for name, text in own.items():
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "console.log"):
             assert unsafe not in text, (name, unsafe)
@@ -638,19 +736,19 @@ def test_the_page_is_safe_and_local() -> None:
     page = own["index.html"]
     assert not re.search(r"<style|\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)", page)  # the CSP would block them
     linked = {name.rsplit("/", 1)[1] for name in re.findall(r"/brain/assets/[\w.-]+", page)}
-    imported = set(re.findall(r'from "\./([\w.-]+)"', own["app.js"] + own["cloud.js"] + own["logic.mjs"]))
+    imported = set(re.findall(r'from "\./([\w.-]+)"', "".join(own[name] for name in SCRIPTS)))
     assert linked | imported == set(ASSETS)
 
 
 def test_every_id_in_the_script_is_on_the_page() -> None:
     page = set(re.findall(r'\sid="([\w-]+)"', (ASSETS_DIR / "index.html").read_text(encoding="utf-8")))
-    script = (ASSETS_DIR / "app.js").read_text(encoding="utf-8")
+    script = "".join((ASSETS_DIR / name).read_text(encoding="utf-8") for name in SCRIPTS)
     assert set(re.findall(r'(?:\$|setText|draw|perPerson)\("([\w-]+)"', script)) <= page
     assert {"action-pin", "action-boost", "action-forget", "confirm-yes", "confirm-no"} <= page  # some are put together
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
-@pytest.mark.parametrize("name", ["app.js", "cloud.js", "logic.mjs"])
+@pytest.mark.parametrize("name", SCRIPTS)
 def test_the_modules_can_be_parsed(name: str) -> None:
     done = subprocess.run(
         [str(shutil.which("node")), "--input-type=module", "--check"], input=(ASSETS_DIR / name).read_bytes(),

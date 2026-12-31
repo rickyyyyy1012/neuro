@@ -194,7 +194,7 @@ async def test_the_most_important_facts_do_not_need_the_search(
     world.memory.add_fact("The user likes tea.")
 
     async def facts() -> str:
-        return " ".join(await world.brain._facts("what should i cook?", "owner", NOW))
+        return " ".join((await world.brain._facts("what should i cook?", "owner", NOW))[0])
 
     assert PEANUTS in await facts() and "tea" in await facts()
     with monkeypatch.context() as patch:
@@ -204,3 +204,31 @@ async def test_the_most_important_facts_do_not_need_the_search(
     with monkeypatch.context() as patch:
         patch.setattr(MemoryStore, "core_facts", broken)
         assert "tea" in await facts()  # and the other way round
+
+
+# ------------------------------------------------------- the memories behind a reply
+
+
+async def test_a_reply_says_which_memories_she_had_before_her(world: World) -> None:
+    peanuts = world.memory.add_fact(PEANUTS)
+    world.memory.connection.execute("UPDATE memory_entries SET importance = 5")
+    tea = world.memory.add_fact("The user likes tea.")
+    result = await world.brain.companion_turn("what should i cook?", world.chat, input_source="discord")
+    known = {"found": sorted([peanuts, tea])}  # both are like the question here, and what was found is not said twice
+    assert {key: sorted(ids) for key, ids in result.memories.items()} == known
+    said, answered = world.history.load_entries(world.chat)[-2:]
+    assert "memories" not in said and answered["memories"] == result.memories
+
+
+async def test_what_is_always_there_is_told_from_what_was_found(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    peanuts = world.memory.add_fact(PEANUTS)
+    world.memory.connection.execute("UPDATE memory_entries SET importance = 5")
+    monkeypatch.setattr(world.memory, "retrieve", lambda *_a, **_kw: [])
+    assert (await world.brain.companion_turn("hi", world.chat, input_source="discord")).memories == {"always": [peanuts]}
+
+
+async def test_a_roleplay_has_no_memories_behind_it(world: World) -> None:
+    world.memory.add_fact(PEANUTS)
+    scene = world.history.create_roleplay_chat("Scene", "a forest")
+    assert (await world.brain.companion_turn("hi", scene, input_source="discord")).memories == {}
+    assert "memories" not in world.history.load_entries(scene)[-1]

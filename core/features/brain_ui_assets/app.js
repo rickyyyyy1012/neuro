@@ -1,10 +1,13 @@
-// The page around the cloud: polling, tabs, search, the drawer. Fact texts come from Discord guests and a model: they
-// are only ever set as text.
+// The page around the map: polling, tabs, search, and the sheets at the right. Fact texts come from Discord guests and a model: they
+// are only ever set as text. The panel "Customize" is in studio.js, the recap in recap.js, the map in cloud.js.
 import { Cloud } from "./cloud.js";
+import { $, draw, element, nothing, setText } from "./dom.js";
 import {
-  bestMatch, clamp, cut, cutoffAt, diffNodes, displayName, formatWhen, isBefore, lastLearned, matches, memoryTimes, moodLines, newestMemory, newSince, plural, related,
-  replayMs, replayValue, statLine, timeRange, topLayer, undoFor, updateLine,
+  PERIODS, bestMatch, clamp, colorOf, cut, cutoffAt, diffNodes, displayName, formatWhen, groupMeant, isBefore, lastLearned, matches, memoryTimes, moodLines,
+  newestMemory, newSince, plural, reasons, related, replayMs, replayValue, shownName, statLine, timeRange, topLayer, undoFor, updateLine, withPart,
 } from "./logic.mjs";
+import { Recap, recordFormat } from "./recap.js";
+import { View, makeStudio } from "./studio.js";
 
 const POLL_MS = 5000;
 const TIMEOUT_MS = 10000;
@@ -13,23 +16,29 @@ const SEEN_KEY = "neuro-brain-seen"; // when the newest memory of the last visit
 const SAME_VISIT_MS = 10 * 60 * 1000;
 const TOAST_MS = 4000;
 const UNDO_MS = 12000;
-const DONE = { pin: "Pinned.", boost: "Boosted.", forget: "Forgotten.", restore: "Remembered again." };
+const MAX_GROUPS_SHOWN = 6; // the service shows no more by name; the rest is "other"
+const DONE = { edit: "Saved.", pin: "Pinned.", boost: "Boosted.", forget: "Forgotten.", restore: "Remembered again." };
 const NOT_DONE = {
   actions_disabled: "Changes are turned off in Neuro's settings.",
   not_found: "This memory has already changed.",
   database_too_old: "The memory's database is too old for this.",
+  already_known: "She already remembers exactly this.",
+  bad_content: "There is nothing to remember in that.",
+  bad_group: "That name cannot be a group.",
+  memory_unavailable: "Her memory is not available right now.",
 };
 const NARROW_PX = 820; // as in app.css
 const EVENT_NAMES = { new_fact: "learned", retrieval: "recalled", consolidation: "consolidated", diary: "diary" };
-const $ = (id) => document.getElementById(id);
 
 const state = {
   token: "", timer: 0, busy: false, again: false, expired: false,
-  acting: false, actions: 0, confirming: false, // actions: how many were done, to know an answer from before one
-  group: null, range: null, time: 100, bloomSet: false,
+  acting: false, actions: 0, confirming: false, editing: false, // actions: how many were done, to know an answer from before one
+  group: null, range: null, time: 100,
+  sheet: null, period: "week", // sheet: which one is open at the right: "drawer" (a memory), "studio", "why" or "recap"
+  why: null, whySeen: null, backToWhy: false, // why: the reply that is explained; whySeen: the last one that was clicked in the app
   visited: false, leftAt: 0, fresh: new Set(), // fresh: the ids of what came since the last visit
   data: null, nodes: new Map(), people: new Map(), colors: new Map(), known: null,
-  tab: "mind", query: "", zoomed: false, selected: null, opener: null, drawn: new Map(),
+  tab: "mind", query: "", zoomed: false, selected: null, opener: null,
 };
 
 // ------------------------------------------------------------------ token
@@ -50,17 +59,6 @@ function readToken() {
 
 // ------------------------------------------------------------------ small helpers
 
-function element(tag, text, className) {
-  const made = document.createElement(tag);
-  if (text !== undefined) made.textContent = text;
-  if (className) made.className = className;
-  return made;
-}
-
-function setText(id, text) {
-  if ($(id).textContent !== text) $(id).textContent = text;
-}
-
 function notice(text) {
   setText("notice", text);
   $("notice").hidden = !text;
@@ -69,6 +67,21 @@ function notice(text) {
 function online(name, text) {
   $("online").dataset.state = name;
   setText("online-text", text);
+}
+
+const look = () => view.now.look;
+const groupShown = (name) => shownName(look(), name);
+
+// One request, or an Error with the service's own code as its message, "" without one.
+async function ask(method, path, body) {
+  const answer = await fetch(path, {
+    method, headers: { Authorization: `Bearer ${state.token}`, ...(body && { "Content-Type": "application/json" }) },
+    body: body && JSON.stringify(body), cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (answer.status === 401) expire();
+  const data = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw Object.assign(new Error(data.error || ""), { status: answer.status });
+  return data;
 }
 
 const personName = (speakerId) => state.people.get(speakerId) || displayName(speakerId, "");
@@ -81,7 +94,7 @@ function groupDot(name) {
 
 function groupTag(name) {
   const tag = element("span", undefined, "tag");
-  tag.append(groupDot(name), element("span", name));
+  tag.append(groupDot(name), element("span", groupShown(name)));
   return tag;
 }
 
@@ -95,24 +108,14 @@ function bar(share, label) {
 
 const importanceBar = (importance) => bar(importance / 5, `importance ${importance} of 5`);
 
-// Fill a list again only if something in it changed, and leave the keyboard focus where it was.
-function draw(id, signature, items) {
-  const key = JSON.stringify(signature);
-  if (state.drawn.get(id) === key) return;
-  state.drawn.set(id, key);
-  const focused = $(id).contains(document.activeElement) ? keyOf(document.activeElement) : undefined;
-  $(id).replaceChildren(...items());
-  if (focused) [...$(id).querySelectorAll("button")].find((button) => keyOf(button) === focused)?.focus({ preventScroll: true });
-}
-
-const keyOf = (part) => part?.dataset.node ?? part?.dataset.group;
-const nothing = (tag, text) => [element(tag, text, "quiet")];
-
 // ------------------------------------------------------------------ the cloud
 
 let cloud = null;
 try {
-  cloud = new Cloud($("cloud"), $("labels"), { onHover: showTooltip, onSelect: (id) => (id ? openDrawer(id, null) : clickedNothing()) });
+  cloud = new Cloud($("cloud"), $("labels"), {
+    onHover: showTooltip, onSelect: (id) => (id ? openDrawer(id, null) : clickedNothing()),
+    onArrange: (mode, moved) => view.change({ places: { ...view.now.places, [mode]: { ...view.now.places[mode], ...moved } } }),
+  });
 } catch (error) {
   console.warn("no 3D:", error.name);
   notice("This browser cannot show the 3D cloud (no WebGL). The other tabs work.");
@@ -123,7 +126,7 @@ function showTooltip(id) {
   $("tooltip").hidden = !node;
   if (!node) return;
   setText("tooltip-text", cut(node.content, 160));
-  setText("tooltip-facts", `${node.group} · importance ${Math.round(node.importance * 10) / 10} · recalled ${node.retrieve_count}×`);
+  setText("tooltip-facts", `${groupShown(node.group)} · importance ${Math.round(node.importance * 10) / 10} · recalled ${node.retrieve_count}×`);
 }
 
 window.addEventListener("pointermove", (event) => {
@@ -134,13 +137,14 @@ window.addEventListener("pointermove", (event) => {
 });
 
 function placeCloud() { // in the middle of what is free
-  const open = $("drawer").classList.contains("open");
+  const open = state.sheet !== null;
   const alone = document.body.classList.contains("focus");
   document.body.classList.toggle("reading", open);
   document.body.style.setProperty("--bar", `${$("side").offsetHeight}px`);
   if (!cloud) return;
-  if (window.innerWidth < NARROW_PX) cloud.setStage(0, 0, alone ? 0 : $("tools").offsetHeight - $("side").offsetHeight);
-  else cloud.setStage(alone ? 0 : $("side").offsetWidth, open ? $("drawer").offsetWidth : 0, alone ? 0 : 56);
+  if (document.body.classList.contains("filming")) cloud.setStage(0, 0.2 * window.innerWidth, 0.12 * window.innerHeight); // room for the words
+  else if (window.innerWidth < NARROW_PX) cloud.setStage(0, 0, alone ? 0 : $("tools").offsetHeight - $("side").offsetHeight);
+  else cloud.setStage(alone ? 0 : $("side").offsetWidth, open ? $(state.sheet).offsetWidth : 0, alone ? 0 : 56);
 }
 
 window.addEventListener("resize", placeCloud);
@@ -167,15 +171,7 @@ async function poll() {
   state.busy = true;
   const actions = state.actions;
   try {
-    const answer = await fetch("/brain/data", {
-      headers: { Authorization: `Bearer ${state.token}` }, cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (answer.status === 401) {
-      expire();
-      return;
-    }
-    if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
-    const data = await answer.json();
+    const data = await ask("GET", "/brain/data");
     if (actions !== state.actions) return; // from before an action; the next one is on its way
     if (data.error) {
       online("waiting", "memory busy");
@@ -184,8 +180,10 @@ async function poll() {
     }
     if (cloud) notice("");
     online("online", "online");
+    await view.follow(data.view_revision).catch(() => {}); // in use just then: the next poll asks again
     show(data);
   } catch {
+    if (state.expired) return;
     online("offline", "offline");
     if (!state.data) notice("Neuro's service does not answer. Trying again…");
   } finally {
@@ -227,13 +225,40 @@ function visit(nodes) {
   return found;
 }
 
+// The look, the places, or 2D and 3D have changed: here, or in another window.
+function showView({ flat, places }) {
+  $("toggle-flat").setAttribute("aria-pressed", String(flat));
+  cloud?.setLook(look());
+  cloud?.arrange(places, flat);
+  if (state.data) showLook();
+}
+
+function showLook() { // everything that the look decides, with the data that is there
+  const { data } = state;
+  state.colors = new Map(data.groups.map((group) => [group.name, colorOf(look(), group)]));
+  const labels = look().labels_on ?? true;
+  const glow = look().glow_on ?? Boolean(data.settings?.bloom_default);
+  $("toggle-labels").setAttribute("aria-pressed", String(labels));
+  $("toggle-bloom").setAttribute("aria-pressed", String(glow));
+  if (cloud) {
+    cloud.setLabels(labels);
+    cloud.setGlow(glow);
+    cloud.setData(data.nodes, data.edges, state.colors, state.added);
+    state.added = [];
+  }
+  drawGroups();
+  drawStudio();
+  search(false);
+  drawDrawer();
+}
+
 function show(data) {
   state.data = data;
   state.nodes = new Map(data.nodes.map((node) => [node.id, node]));
   state.people = new Map(data.people.map((person) => [person.speaker_id, displayName(person.speaker_id, person.name)]));
-  state.colors = new Map(data.groups.map((group) => [group.name, group.color]));
   const changes = diffNodes(state.known, data.nodes);
   state.known = state.nodes;
+  state.added = changes.added;
 
   setText("stats", statLine(data.stats));
   setText("learned", formatWhen(lastLearned(data)) || "never");
@@ -246,19 +271,21 @@ function show(data) {
     draw(name, share, () => [bar(share / 100, `${share} percent`), element("span", `${share}%`)]);
   }
   drawMood(data);
+  if (state.group && !data.groups.some((group) => group.name === state.group)) setGroup(null);
+  showLook();
   if (cloud) {
-    cloud.setData(data.nodes, data.edges, state.colors, changes.added);
     cloud.recall(changes.retrieved);
     if (fresh.length) setTimeout(() => cloud.recall(fresh), Math.max(900, cloud.settledAt - performance.now())); // once the map has settled
   }
   if (state.selected && !state.nodes.has(state.selected)) closeDrawer(); // merged into another one, or forgotten
-  if (state.group && !state.colors.has(state.group)) setGroup(null);
-  if (!state.bloomSet) setBloom(Boolean(data.settings?.bloom_default));
-  drawGroups();
-  drawTimeline();
-  search(false);
+  if (!recap.playing) drawTimeline();
   drawTexts();
-  drawDrawer();
+  drawReplies();
+  if (state.sheet === "recap") drawRecap();
+  if (data.clicked_reply && data.clicked_reply.id !== state.whySeen) { // in the app, which then opened this page
+    state.whySeen = data.clicked_reply.id;
+    explain(data.clicked_reply, null);
+  }
   $("empty").hidden = state.tab !== "mind" || data.nodes.length > 0;
   placeCloud();
 }
@@ -288,7 +315,7 @@ function drawMood(data) { // the colours are in app.css, next to those of the ba
 
 // ------------------------------------------------------------------ search
 
-const nameOf = (node) => (state.people.size > 1 ? personName(node.speaker_id) : ""); // else it would match everything
+const nameOf = (node) => [state.people.size > 1 && personName(node.speaker_id), groupShown(node.group)].filter(Boolean).join("\n"); // else it would match everything
 const inGroup = () => [...state.nodes.values()].filter((node) => !state.group || node.group === state.group);
 
 function search(isTyped) { // among the memories of the chosen group, if there is one
@@ -296,7 +323,8 @@ function search(isTyped) { // among the memories of the chosen group, if there i
   const found = query ? new Set(inGroup().filter((node) => matches(node, query, nameOf(node))).map((node) => node.id)) : null;
   setText("found", found ? (found.size ? `${found.size} found` : "none") : "");
   if (cloud) {
-    cloud.setMatches(found);
+    const { why } = state;
+    cloud.setMatches(why ? new Set([...why.found, ...why.always]) : found); // only the memories behind a reply, while one is explained
     if (isTyped && found) cloud.pulse(found);
   }
   drawMemories(found);
@@ -344,7 +372,7 @@ function clearSearch() {
 function drawMemories(found) {
   const age = (node) => Date.parse(node.created || "") || 0;
   const nodes = inGroup().filter((node) => !found || found.has(node.id)).sort((a, b) => age(b) - age(a));
-  const signature = [new Date().toDateString(), nodes, [...state.colors], state.people.size, [...state.fresh]];
+  const signature = [new Date().toDateString(), nodes, [...state.colors], look().names, state.people.size, [...state.fresh]];
   draw("memory-list", signature, () => nodes.map((node) => {
     const facts = element("span", undefined, "facts");
     if (state.people.size > 1) facts.append(element("span", personName(node.speaker_id)));
@@ -413,7 +441,104 @@ function drawTexts() {
   }) : nothing("li", "No entries yet.")));
 }
 
+// ------------------------------------------------------------------ why she said that
+
+function drawReplies() {
+  const { replies } = state.data;
+  draw("replies", [new Date().toDateString(), replies], () => (replies.length ? replies.map((reply) => {
+    const item = element("li");
+    const button = element("button");
+    button.type = "button";
+    button.dataset.key = reply.ts;
+    const count = reply.found.length;
+    const facts = element("span", undefined, "facts");
+    facts.append(element("span", formatWhen(reply.ts)), element("span", count ? `remembered ${plural(count, "thing", "things")}` : "nothing special came to mind"));
+    button.append(element("span", cut(reply.reply, 160), "text"), facts);
+    button.addEventListener("click", () => explain(reply, button));
+    item.append(button);
+    return item;
+  }) : nothing("li", "None yet. The next reply that she needs a memory for appears here.")));
+}
+
+function explain(reply, opener) { // the memories behind it light up, and the others step back
+  const { found, always, gone } = reasons(reply, state.nodes);
+  state.why = { found, always };
+  state.backToWhy = false;
+  if (state.tab !== "mind") openTab("mind");
+  if (state.group) setGroup(null);
+  stopReplay();
+  setTime(100);
+  setText("why-asked", reply.asked ? `You said: “${reply.asked}”` : "");
+  $("why-asked").hidden = !reply.asked;
+  setText("why-reply", reply.reply);
+  for (const [part, ids] of Object.entries({ found, always })) {
+    $(`why-${part}-part`).hidden = !ids.length;
+    draw(`why-${part}`, [reply.ts, ids], () => ids.map((id) => row(state.nodes.get(id), 120, groupTag(state.nodes.get(id).group))));
+  }
+  setText("why-gone", gone ? `${plural(gone, "more memory", "more memories")} from back then ${gone === 1 ? "is" : "are"} not on the map now: forgotten, or merged into another one.` : "");
+  $("why-gone").hidden = !gone;
+  openSheet("why", opener);
+  search(false);
+  if (!cloud) return;
+  cloud.flyToAll([...found, ...always]);
+  cloud.recall(found.length ? found : always);
+}
+
+// ------------------------------------------------------------------ the sheets at the right, one at a time
+
+function openSheet(name, opener) {
+  if (state.sheet === null) state.opener = opener;
+  else if (state.sheet !== name) hideSheet();
+  state.sheet = name;
+  const sheet = $(name);
+  sheet.inert = false;
+  sheet.classList.add("open");
+  sheet.scrollTop = 0;
+  placeCloud();
+  sheet.focus({ preventScroll: true });
+}
+
+function hideSheet() {
+  const sheet = $(state.sheet);
+  sheet.classList.remove("open");
+  sheet.inert = true;
+  if (state.sheet === "drawer") {
+    confirmForget(false);
+    edit(false);
+    state.selected = null;
+    if (cloud) cloud.setSelected(null);
+    markRows();
+  }
+  $("open-studio").setAttribute("aria-pressed", "false");
+  state.sheet = null;
+}
+
+function closeSheet() {
+  if (state.sheet === null) return;
+  const hadFocus = $(state.sheet).contains(document.activeElement);
+  const back = state.sheet === "drawer" && state.backToWhy; // it was opened from the list of a reply's memories
+  hideSheet();
+  state.backToWhy = false;
+  if (back) {
+    openSheet("why", state.opener);
+    return;
+  }
+  if (state.why) {
+    state.why = null;
+    search(false);
+    if (cloud) cloud.flyHome();
+  }
+  placeCloud();
+  if (hadFocus && state.opener?.isConnected) state.opener.focus({ preventScroll: true });
+  state.opener = null;
+}
+
+for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", closeSheet);
+
+// ------------------------------------------------------------------ the tabs
+
 function openTab(name) {
+  if (name !== "mind" && state.sheet !== null && state.sheet !== "drawer") closeSheet(); // the others are about the map
   state.tab = name;
   document.body.dataset.tab = name;
   for (const button of document.querySelectorAll("nav button")) {
@@ -436,43 +561,31 @@ document.querySelector("nav").addEventListener("click", (event) => {
 
 function openDrawer(id, opener) {
   if (!state.nodes.has(id)) return;
-  const drawer = $("drawer");
-  if (!drawer.classList.contains("open")) state.opener = opener;
-  if (id !== state.selected) confirmForget(false);
+  if (id !== state.selected) {
+    confirmForget(false);
+    edit(false);
+  }
+  const fromWhy = state.sheet === "why" || (state.sheet === "drawer" && state.backToWhy);
+  openSheet("drawer", opener);
+  state.backToWhy = fromWhy;
   state.selected = id;
   if (cloud) {
     cloud.setSelected(id);
     cloud.pulse([id]);
   }
-  drawer.inert = false;
-  drawer.classList.add("open");
-  drawer.scrollTop = 0;
   drawDrawer();
   markRows();
-  placeCloud();
-  drawer.focus({ preventScroll: true });
 }
 
 function closeDrawer() {
-  const drawer = $("drawer");
-  if (!drawer.classList.contains("open")) return;
-  const hadFocus = drawer.contains(document.activeElement);
-  drawer.classList.remove("open");
-  drawer.inert = true;
-  confirmForget(false);
-  state.selected = null;
-  if (cloud) cloud.setSelected(null);
-  markRows();
-  placeCloud();
-  if (hadFocus && state.opener?.isConnected) state.opener.focus({ preventScroll: true });
-  state.opener = null;
+  if (state.sheet === "drawer") closeSheet();
 }
 
 function drawDrawer() {
   const node = state.selected && state.nodes.get(state.selected);
   if (!node) return;
   setText("detail-content", node.content);
-  draw("detail-group", [node.group, state.colors.get(node.group)], () => [groupTag(node.group)]);
+  draw("detail-group", [groupShown(node.group), state.colors.get(node.group)], () => [groupTag(node.group)]);
   const importance = element("dd");
   importance.append(importanceBar(node.importance), element("span", String(Math.round(node.importance * 10) / 10)));
   const fields = [
@@ -509,28 +622,71 @@ function confirmForget(on) {
   if (hadFocus) $(on ? "confirm-no" : "action-forget").focus({ preventScroll: true });
 }
 
-async function act(action, id) {
-  if (state.acting || state.expired) return;
+// The form for another wording or group. What is in it stays while the page polls.
+function edit(on) {
+  if (state.editing === on) return;
+  const node = state.nodes.get(state.selected);
+  if (on && !node) return;
+  const hadFocus = $("edit").contains(document.activeElement);
+  state.editing = on;
+  $("edit").hidden = !on;
+  $("detail-content").hidden = $("actions").hidden = on;
+  if (on) {
+    $("edit-content").value = node.content;
+    $("edit-group").value = groupShown(node.group);
+    draw("edit-groups", state.data.groups.map((group) => groupShown(group.name)), () => state.data.groups.map((group) => {
+      const option = element("option");
+      option.value = groupShown(group.name);
+      return option;
+    }));
+    $("edit-content").focus({ preventScroll: true });
+  } else {
+    if (node) drawActions(node);
+    if (hadFocus) $("action-edit").focus({ preventScroll: true });
+  }
+}
+
+$("action-edit").addEventListener("click", () => edit(true));
+$("edit-cancel").addEventListener("click", () => edit(false));
+$("edit-content").addEventListener("keydown", (event) => { // a memory is one line, so Enter is free
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  $("edit").requestSubmit();
+});
+$("edit").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const node = state.nodes.get(state.selected);
+  if (!node) return;
+  const names = state.data.groups.map((group) => group.name);
+  const group = groupMeant($("edit-group").value, names, look());
+  const before = { content: node.content, category: node.category };
+  const after = { content: $("edit-content").value, category: group === node.group ? node.category : group || null };
+  if (after.content.trim() === before.content && after.category === before.category) {
+    edit(false);
+    return;
+  }
+  const isCrowded = group && !names.includes(group) && names.filter((name) => name !== "other").length >= MAX_GROUPS_SHOWN;
+  if (await act("edit", node.id, after, before)) {
+    if (state.selected === node.id) edit(false);
+    if (isCrowded) toast("Saved. The map shows six groups by name, so this one is under “other”.", () => act("edit", node.id, before, after));
+  }
+});
+
+// `more`: what an edit changes; `before`: what it was, for its undo. True if it was done.
+async function act(action, id, more = {}, before = null) {
+  if (state.acting || state.expired) return false;
   state.acting = true;
+  const restore = (id_) => id_ && (() => act("restore", id_));
   try {
-    const answer = await fetch("/brain/action", {
-      method: "POST", headers: { Authorization: `Bearer ${state.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ action, node_id: id }), signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (answer.status === 401) {
-      expire();
-      toast("Not done: this link has expired.");
-      return;
-    }
-    if (answer.ok) {
-      if (action === "forget" && state.selected === id) closeDrawer();
-      toast(DONE[action], undoFor(action, id, true));
-    } else {
-      const { error } = await answer.json().catch(() => ({}));
-      toast(NOT_DONE[error] || "Not done. Try again in a moment.", undoFor(action, id, false, NOT_DONE[error]));
-    }
-  } catch {
-    toast("No answer from Neuro. It may not have been done.", undoFor(action, id, false)); // the page shows what is true after the next poll
+    await ask("POST", "/brain/action", { action, node_id: id, ...more });
+    if (action === "forget" && state.selected === id) closeDrawer();
+    toast(DONE[action], before ? () => act("edit", id, before) : restore(undoFor(action, id, true)));
+    return true;
+  } catch (error) {
+    if (state.expired) toast("Not done: this link has expired.");
+    else if (error.status) toast(NOT_DONE[error.message] || "Not done. Try again in a moment.", restore(undoFor(action, id, false, NOT_DONE[error.message])));
+    else toast("No answer from Neuro. It may not have been done.", restore(undoFor(action, id, false))); // the page shows what is true after the next poll
+    return false;
   } finally {
     state.acting = false;
     state.actions += 1;
@@ -548,10 +704,10 @@ $("confirm-no").addEventListener("click", () => confirmForget(false));
 $("confirm-yes").addEventListener("click", () => act("forget", state.selected));
 
 let toasting = 0;
-let undoId = null;
+let undoing = null;
 
-function toast(text, undo = null) { // `undo`: the memory that can be brought back
-  undoId = undo;
+function toast(text, undo = null) { // `undo`: what its button does, if there is one
+  undoing = undo;
   setText("toast-text", text);
   $("toast-undo").hidden = !undo;
   $("toast").classList.add("open");
@@ -565,22 +721,26 @@ function hideToast() {
     toasting = setTimeout(hideToast, 1000);
     return;
   }
+  dropToast();
+}
+
+function dropToast() {
+  clearTimeout(toasting);
   $("toast").classList.remove("open");
   setText("toast-text", ""); // so that the same words are read out again the next time
-  undoId = null;
+  undoing = null;
 }
 
 $("toast-undo").addEventListener("click", () => {
-  if (!undoId) return;
-  const id = undoId;
+  if (!undoing) return;
+  const undo = undoing;
   $("toast-undo").blur();
-  act("restore", id);
+  dropToast();
+  undo();
 });
 
-$("close").addEventListener("click", closeDrawer);
-
 function clickedNothing() { // an empty place in the cloud. On a touch screen this is the way out of focus mode
-  if ($("drawer").classList.contains("open")) closeDrawer();
+  if (state.sheet === "drawer" || state.sheet === "why") closeSheet();
   else if (document.body.classList.contains("focus") && window.matchMedia("(hover: none)").matches) setFocus(false);
 }
 
@@ -590,7 +750,7 @@ document.addEventListener("click", (event) => {
   const group = path.find((part) => part.dataset?.group);
   if (opener) openDrawer(opener.dataset.node, opener);
   else if (group) setGroup(group.dataset.group === state.group ? null : group.dataset.group);
-  else if (!["drawer", "cloud", "tools", "toast"].some((id) => path.includes($(id)))) closeDrawer();
+  else if (!["drawer", "why", "cloud", "tools", "toast", "replies"].some((id) => path.includes($(id)))) closeDrawer();
 });
 
 // ------------------------------------------------------------------ the groups
@@ -598,13 +758,13 @@ document.addEventListener("click", (event) => {
 function drawGroups() { // which colour is what; a click shows only that one
   const { groups } = state.data;
   $("topics").hidden = groups.length < 2;
-  draw("groups", [groups, state.group], () => groups.map(({ name, count }) => {
+  draw("groups", [groups, look().names, [...state.colors], state.group], () => groups.map(({ name, count }) => {
     const item = element("li");
     const button = element("button");
     button.type = "button";
     button.dataset.group = name;
     button.setAttribute("aria-pressed", String(name === state.group));
-    button.append(groupDot(name), element("span", name), element("span", String(count), "count"));
+    button.append(groupDot(name), element("span", groupShown(name)), element("span", String(count), "count"));
     item.append(button);
     return item;
   }));
@@ -666,6 +826,7 @@ function replay() {
     if (share < 1) replaying = requestAnimationFrame(frame);
     else stopReplay();
   };
+  recap.stop();
   setText("replay", "Stop");
   replaying = requestAnimationFrame(frame);
 }
@@ -699,19 +860,22 @@ $("cloud").addEventListener("keydown", (event) => {
   keys[event.key]();
 });
 
-$("toggle-labels").addEventListener("click", () => {
-  const on = $("toggle-labels").getAttribute("aria-pressed") !== "true";
-  $("toggle-labels").setAttribute("aria-pressed", String(on));
-  if (cloud) cloud.setLabels(on);
+const isPressed = (id) => $(id).getAttribute("aria-pressed") === "true";
+$("toggle-labels").addEventListener("click", () => view.change({ look: withPart(look(), "labels_on", !isPressed("toggle-labels"), true) }));
+$("toggle-bloom").addEventListener("click", () => {
+  view.change({ look: withPart(look(), "glow_on", !isPressed("toggle-bloom"), Boolean(state.data?.settings?.bloom_default)) });
 });
-
-function setBloom(on) {
-  state.bloomSet = true;
-  $("toggle-bloom").setAttribute("aria-pressed", String(on));
-  if (cloud) cloud.setGlow(on);
-}
-
-$("toggle-bloom").addEventListener("click", () => setBloom($("toggle-bloom").getAttribute("aria-pressed") !== "true"));
+$("toggle-flat").addEventListener("click", () => {
+  state.zoomed = false;
+  view.change({ flat: !view.now.flat });
+});
+$("open-studio").addEventListener("click", () => {
+  if (state.sheet === "studio") closeSheet();
+  else {
+    openSheet("studio", $("open-studio"));
+    $("open-studio").setAttribute("aria-pressed", "true");
+  }
+});
 
 function setFocus(on) {
   if (on && state.tab !== "mind") openTab("mind");
@@ -725,15 +889,23 @@ $("toggle-focus").addEventListener("click", () => setFocus(true));
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (recap.playing) {
+    recap.stop();
+    return;
+  }
+  if (state.editing) {
+    edit(false);
+    return;
+  }
   const layer = topLayer({
-    confirming: state.confirming, zoomed: state.zoomed, drawer: $("drawer").classList.contains("open"),
+    confirming: state.confirming, zoomed: state.zoomed, drawer: state.sheet !== null,
     focus: document.body.classList.contains("focus"), group: state.group, query: state.query, timeline: state.time < 100,
   });
   if (layer === "confirming") confirmForget(false);
   else if (layer === "zoomed") { // back to how it was before Enter, in one go
     closeDrawer();
     clearSearch();
-  } else if (layer === "drawer") closeDrawer();
+  } else if (layer === "drawer") closeSheet();
   else if (layer === "focus") setFocus(false);
   else if (layer === "group") setGroup(null);
   else if (layer === "query") clearSearch();
@@ -743,6 +915,45 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+// ------------------------------------------------------------------ the recap
+
+function drawRecap() {
+  const { came } = recap.plan(state.period);
+  draw("periods", state.period, () => Object.entries(PERIODS).map(([period, { days }]) => {
+    const item = element("li");
+    const button = element("button", days === 365 ? "Last 12 months" : `Last ${days} days`);
+    button.type = "button";
+    button.dataset.key = period;
+    button.setAttribute("aria-pressed", String(period === state.period));
+    button.addEventListener("click", () => {
+      state.period = period;
+      drawRecap();
+    });
+    item.append(button);
+    return item;
+  }));
+  setText("recap-found", came.length ? `${plural(came.length, "new memory", "new memories")} in that time.` : "Nothing new in that time.");
+  $("recap-play").disabled = !came.length || !cloud;
+  $("recap-video").disabled = !came.length || !cloud || !recordFormat();
+  setText("recap-note", cloud && !recordFormat() ? "This browser cannot record a video." : "While a video is recorded, keep this page in view. Esc stops it.");
+}
+
+const playRecap = (asVideo) => {
+  const options = { period: state.period, withNames: $("recap-names").checked, asVideo };
+  closeSheet();
+  recap.play(options);
+};
+$("open-recap").addEventListener("click", () => {
+  if (state.sheet === "recap") {
+    closeSheet();
+    return;
+  }
+  drawRecap();
+  openSheet("recap", $("open-recap"));
+});
+$("recap-play").addEventListener("click", () => playRecap(false));
+$("recap-video").addEventListener("click", () => playRecap(true));
+
 // ------------------------------------------------------------------ the hint, once per visit
 
 const hideTips = () => $("tips").classList.add("gone");
@@ -750,6 +961,26 @@ setTimeout(hideTips, 15000);
 window.addEventListener("pointerdown", hideTips, { once: true });
 
 // ------------------------------------------------------------------ start
+
+const view = new View(ask, showView, toast);
+const drawStudio = makeStudio(view, { groupsNow: () => state.data?.groups ?? [], toast });
+const recap = new Recap({
+  cloud, toast, nodes: () => state.data?.nodes ?? [], groups: () => state.data?.groups ?? [], colors: () => state.colors, look,
+  begin: () => {
+    stopReplay();
+    if (state.group) setGroup(null);
+    clearSearch();
+    document.body.classList.add("filming");
+    dropToast();
+    setFocus(true);
+  },
+  end: () => {
+    document.body.classList.remove("filming");
+    setFocus(false);
+    setTime(state.time);
+  },
+});
+window.addEventListener("pagehide", () => view.save()); // what was changed in the last moment
 
 placeCloud();
 state.token = readToken();

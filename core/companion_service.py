@@ -65,9 +65,10 @@ WS messages, client -> server:
 WS messages, server -> client:
 
 - ``{"type": "reply", "id", "reply", "mood", "source": "chat", "request_id", "chat_id", "user_text",
-  "has_image", "input_source", "display", "speak", "react"?}`` (broadcast to every client, so each one sees
+  "has_image", "input_source", "display", "speak", "react"?, "memories"?}`` (broadcast to every client, so each one sees
   every turn; ``request_id`` echoes the sender's, else null, and so does ``chat_id``; ``react`` is an
-  emoji the Discord bot puts on the user's message)
+  emoji the Discord bot puts on the user's message; ``memories`` are the ids of the facts that she had before her,
+  ``{"found": [...], "always": [...]}``, see ``memories_of`` in ``core/brain.py``. A ``proactive`` one can have them too)
 - ``{"type": "proactive", "id", "reply", "mood", "source": "proactive", "input_source", "display",
   "speak"}`` (broadcast)
 - ``{"type": "user_message", "text", "source", "chat_id", "request_id", "has_image", "reply_to"?,
@@ -620,6 +621,8 @@ class CompanionService:
         event["speak"] = self._speak(event["input_source"], result.reply)
         if result.react is not None:
             event["react"] = result.react
+        if result.memories:
+            event["memories"] = result.memories
         return event
 
     def _speak(self, input_source: str, reply: str) -> bool:

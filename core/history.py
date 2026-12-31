@@ -209,9 +209,12 @@ class ChatHistory:
 
     def append(
         self, chat_id: str, role: str, content: str, character: str | None = None, personality: str | None = None,
-        image: bool = False,
+        image: bool = False, memories: dict[str, list[int]] | None = None,
     ) -> None:
-        """Append one message. The first user message auto-titles a "New chat". ``character``: see ``core.features.cast``."""
+        """Append one message. The first user message auto-titles a "New chat". ``character``: see ``core.features.cast``.
+
+        ``memories``: the facts that Neuro had before her when she wrote it, see ``memories_of`` in ``core.brain``.
+        """
         if role not in ("user", "assistant"):
             raise ValueError(f"role must be 'user' or 'assistant', got {role!r}")
         path = self._path(chat_id)
@@ -222,6 +225,8 @@ class ChatHistory:
             entry["personality"] = personality
         if image:
             entry["image"] = True
+        if memories:
+            entry["memories"] = memories
         size, size_now = _add_line(path, _to_line(entry))
         self._keep_appended(chat_id, entry, size, size_now)
         if role == "user":
@@ -253,11 +258,13 @@ class ChatHistory:
             if item.get("type") != "meta" and item.get("role") in ("user", "assistant")
         ]
 
-    def load_entries(self, chat_id: str) -> list[dict[str, str]]:
-        """Like ``load_messages`` but with each message's stored ``ts``, and ``as``, ``personality`` and ``image`` if it has them."""
+    def load_entries(self, chat_id: str) -> list[dict[str, Any]]:
+        """Like ``load_messages`` but with each message's stored ``ts``, and ``as``, ``personality``, ``image`` and ``memories``
+        if it has them. All are text, except ``memories``."""
         return [
             {"ts": str(item.get("ts", "")), "role": str(item["role"]), "content": str(item.get("content", "")),
-             **{key: str(item[key]) for key in ("as", "personality", "image") if item.get(key)}}
+             **{key: str(item[key]) for key in ("as", "personality", "image") if item.get(key)},
+             **({"memories": item["memories"]} if isinstance(item.get("memories"), dict) else {})}
             for item in self._read_lines(chat_id)
             if item.get("type") != "meta" and item.get("role") in ("user", "assistant")
         ]

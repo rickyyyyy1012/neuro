@@ -489,8 +489,9 @@ def apply_to_database(conn: sqlite3.Connection, raw: Mapping[str, Any], sent: Se
             if tally.note("topics", bool(topics) and _known(entry_id, speakers)):
                 if entry_id in pinned:
                     topics.append(PINNED)
+                # A category that is there already stays: the owner may have moved the fact to that group on the brain page.
                 conn.execute(
-                    "UPDATE memory_entries SET topics = ?, category = COALESCE(?, category) WHERE id = ?",
+                    "UPDATE memory_entries SET topics = ?, category = COALESCE(category, ?) WHERE id = ?",
                     (json.dumps(topics, ensure_ascii=False), _label(item.get("category")) or None, entry_id),
                 )
 

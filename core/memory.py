@@ -119,7 +119,7 @@ def _estimate_tokens(text: str) -> int:
     return (len(text) + 3) // 4
 
 
-def _serialize_vector(vec: Sequence[float]) -> bytes:
+def serialize_vector(vec: Sequence[float]) -> bytes:
     return struct.pack(f"{len(vec)}f", *[float(v) for v in vec])
 
 
@@ -417,7 +417,7 @@ class MemoryStore:
         entry_id = int(cur.lastrowid)
         self._conn.execute(
             "INSERT INTO memory_vectors (entry_id, embedding) VALUES (?, ?)",
-            (entry_id, _serialize_vector(vec)),
+            (entry_id, serialize_vector(vec)),
         )
         self._conn.commit()
         return entry_id
@@ -634,7 +634,7 @@ class MemoryStore:
 
     def _vector(self, text: str) -> bytes:
         """The last few are kept: a turn searches for facts and for episodes, and in the next turn this one's text is context."""
-        vector = self._vectors.pop(text, None) or _serialize_vector(self.embed(text))
+        vector = self._vectors.pop(text, None) or serialize_vector(self.embed(text))
         self._vectors[text] = vector
         while len(self._vectors) > MAX_VECTORS_KEPT:
             del self._vectors[next(iter(self._vectors))]

@@ -100,7 +100,7 @@ def test_the_brief_has_the_reminders_of_today(now: datetime, tmp_path: Path) -> 
 def test_the_page_counts_a_message_for_the_day_it_was_written(now: datetime, tmp_path: Path) -> None:
     ui = BrainUI(FeatureContext(AppConfig(), None, said(tmp_path, BEFORE), memory_dir=tmp_path / "memory", logs_dir=tmp_path / "logs"))
     ui._read_changed_chats(now)  # noqa: SLF001
-    (_stamp, days), = ui._chats.values()  # noqa: SLF001
+    (_stamp, days, _replies), = ui._chats.values()  # noqa: SLF001
     assert dict(days) == {date(2026, 10, 24): 1}
 
 

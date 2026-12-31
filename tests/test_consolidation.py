@@ -542,6 +542,14 @@ def quick(world: World) -> World:
     return world
 
 
+async def test_a_group_that_the_owner_chose_stays(world: World) -> None:
+    """On the brain page a fact can be moved to another group, also before a pass has sorted it."""
+    tea = world.facts("Likes tea")[0]
+    world.set(tea, category="comfort")
+    await world.run(topics=[{"id": tea, "topics": ["drinks"], "category": "food"}])
+    assert world.get(tea, "category") == "comfort" and json.loads(world.get(tea, "topics")) == ["drinks"]
+
+
 def _sources(world: World) -> list[str]:
     return [kw["source"] for _system, _text, kw in world.model.calls]
 

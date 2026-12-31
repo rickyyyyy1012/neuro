@@ -49,6 +49,34 @@ def test_a_new_group_does_not_move_the_others() -> None:
     assert max(np.linalg.norm(np.subtract(after[n], before[n])) for n, _ in facts) < 0.15
 
 
+def test_the_flat_layout_keeps_the_groups_and_the_people_apart() -> None:
+    """In 2D nothing can hide behind something else, so what belongs together must not cover what does not."""
+    facts = [(n, "owner") for n in range(60)]
+    groups = {n: n % 6 for n in range(60)}
+    flat = layout.lay_out(facts, {}, [], groups, flat=True)
+    assert flat == layout.lay_out(facts[::-1], {}, [], groups, flat=True)
+    assert all(len(at) == 2 and np.hypot(*at) <= 1 for at in flat.values())
+    middles = [np.mean([flat[n] for n in range(group, 60, 6)], axis=0) for group in range(6)]
+    for n, at in flat.items():
+        assert int(np.argmin([np.linalg.norm(np.subtract(at, middle)) for middle in middles])) == n % 6
+
+    people = ["1", "2", "3", "4", "5"]
+    for count in range(1, 6):
+        some = [(100 * i + n, speaker) for i, speaker in enumerate(["owner", *people[:count]]) for n in range(8)]
+        placed = layout.lay_out(some, {}, people[:count], flat=True)
+        middles = [np.mean([placed[100 * i + n] for n in range(8)], axis=0) for i in range(count + 1)]
+        apart = [np.linalg.norm(a - b) for i, a in enumerate(middles) for b in middles[:i]]
+        assert min(apart) > layout.flat_guest_radius(count), count
+
+
+def test_a_new_group_does_not_move_the_others_in_2d() -> None:
+    facts = [(n, "owner") for n in range(12)]
+    places = {n: n % 2 for n in range(12)}
+    before = layout.lay_out(facts, {}, [], places, flat=True)
+    after = layout.lay_out([*facts, (13, "owner")], {}, [], {**places, 13: 2}, flat=True)
+    assert all(np.linalg.norm(np.subtract(before[n], after[n])) < 0.05 for n in before)
+
+
 def test_anchors() -> None:
     assert layout.anchors([]) == {"owner": (0.25, 0.0, 0.0)}
     for count in (1, 2, 3, 7):

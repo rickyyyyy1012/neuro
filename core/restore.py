@@ -11,8 +11,8 @@ The backup is first copied and checked beside the real files, which are then swa
 the ones before it are taken back. While that goes on ``backups/restoring.json`` lists the renames: if the process is killed, the
 next start of the service or the terminal, or the next restore, takes them back (``finish_interrupted``).
 
-``config.toml`` is left alone, also if the backup has one. ``personalities.toml`` and the bot's ``thread_registry.json`` are left
-alone if the backup has none, because older backups were made without them, and so is a database that was damaged when the
+``config.toml`` is left alone, also if the backup has one. ``personalities.toml``, ``brain_view.json`` (how the brain page looks) and
+the bot's ``thread_registry.json`` are left alone if the backup has none, because older backups were made without them, and so is a database that was damaged when the
 backup was made.
 """
 
@@ -40,7 +40,7 @@ from core.service_link import SERVICE_FILE_NAME
 ASIDE_PREFIX = "before-restore-"
 STAGE_PREFIX = ".restore-"
 JOURNAL_FILE = "restoring.json"
-KEPT_IF_MISSING = ("personalities.toml", REGISTRY_FILE)
+KEPT_IF_MISSING = ("personalities.toml", "brain_view.json", REGISTRY_FILE)
 _FOLDERS = (*MEMORY_DIRS, "reminders_inbox")
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")  # an old -wal beside a restored database would damage it
 

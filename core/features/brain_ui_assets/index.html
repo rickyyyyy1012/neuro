@@ -9,11 +9,14 @@
 <link rel="stylesheet" href="/brain/assets/app.css">
 <link rel="modulepreload" href="/brain/assets/cloud.js">
 <link rel="modulepreload" href="/brain/assets/logic.mjs">
+<link rel="modulepreload" href="/brain/assets/dom.js">
+<link rel="modulepreload" href="/brain/assets/studio.js">
+<link rel="modulepreload" href="/brain/assets/recap.js">
 <link rel="modulepreload" href="/brain/assets/three.module.min.js">
 <script type="module" src="/brain/assets/app.js"></script>
 </head>
 <body data-tab="mind">
-<canvas id="cloud" tabindex="0" aria-label="Neuro's memories as a map. Arrow keys turn it, plus and minus zoom, 0 resets it. The Memories tab has the same as a list."></canvas>
+<canvas id="cloud" tabindex="0" aria-label="Neuro's memories as a map. Arrow keys turn it, or move it in 2D, plus and minus zoom, 0 resets it. The Memories tab has the same as a list."></canvas>
 <div id="labels" aria-hidden="true"></div>
 
 <aside id="side" aria-label="Overview">
@@ -67,15 +70,19 @@
   </section>
   <section id="activity" aria-label="Activity" hidden>
     <h1>Activity</h1>
+    <h2>Why did you say that?</h2>
+    <p class="quiet">Her latest replies. Click one, and the memories behind it light up on the map.</p>
+    <ul id="replies" class="rows"></ul>
     <h2>Recent</h2><ul id="events" class="plain timed"></ul>
     <h2>Diary</h2><ul id="diary" class="plain timed"></ul>
   </section>
 </main>
 
 <div id="tools">
-  <p id="tips">Drag to turn · right-drag to move · scroll to zoom · pull a memory to rearrange</p>
+  <p id="tips">Drag to turn · right-drag to move · scroll to zoom · pull a memory to put it elsewhere (Alt: its whole group)</p>
   <div id="timeline" hidden>
     <button type="button" id="replay" title="Watch the memories come, from the first to the latest">Replay</button>
+    <button type="button" id="open-recap" title="A short film of what Neuro learned lately">Recap</button>
     <label for="time">Up to</label>
     <input id="time" type="range" min="0" max="100" step="1" value="100" aria-valuetext="now">
     <span id="time-text" aria-hidden="true">now</span>
@@ -83,9 +90,11 @@
   <div class="buttons" role="group" aria-label="View">
     <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
     <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
-    <button type="button" id="reset" title="Back to the start, with every memory in its place">Reset</button>
+    <button type="button" id="reset" title="Back to where the map was at the start">Reset</button>
+    <button type="button" id="toggle-flat" aria-pressed="false" title="Lay the map flat">2D</button>
     <button type="button" id="toggle-labels" aria-pressed="true">Labels</button>
     <button type="button" id="toggle-bloom" aria-pressed="false">Glow</button>
+    <button type="button" id="open-studio" title="Colours, names, sizes and saved looks">Customize</button>
     <button type="button" id="toggle-focus" aria-pressed="false" title="Hide everything but the map">Full view</button>
   </div>
 </div>
@@ -93,13 +102,70 @@
 <p id="hint" aria-hidden="true">Press Esc to bring the panels back</p>
 <div id="tooltip" hidden><span id="tooltip-text"></span><span id="tooltip-facts"></span></div>
 
-<aside id="drawer" aria-label="Memory" tabindex="-1" inert>
-  <div class="drawer-top"><span id="detail-group"></span><button type="button" id="close">Close</button></div>
+<div id="recap-card" aria-live="off" hidden>
+  <p id="recap-title"></p>
+  <p id="recap-date"></p>
+  <p id="recap-count"><span id="recap-number"></span> <span id="recap-words"></span></p>
+  <ul id="recap-bars"></ul>
+</div>
+
+<aside id="studio" class="sheet" aria-label="Customize the map" tabindex="-1" inert>
+  <div class="sheet-top"><h2>Customize</h2><button type="button" data-close>Close</button></div>
+  <ul id="starters" class="looks" aria-label="Looks to begin with"></ul>
+  <div id="dials"></div>
+  <h2 id="studio-groups-title">Groups</h2>
+  <ul id="studio-groups"></ul>
+  <h2>My looks</h2>
+  <ul id="presets" class="looks"></ul>
+  <form id="preset-save">
+    <input id="preset-name" type="text" maxlength="40" placeholder="Name this look" aria-label="Name this look" autocomplete="off">
+    <button type="submit" class="small">Save</button>
+  </form>
+  <div class="foot">
+    <button type="button" id="look-reset" class="small">Original look</button>
+    <button type="button" id="places-reset" class="small" title="Undo what was dragged, in this view (2D or 3D)">Put memories back</button>
+  </div>
+</aside>
+
+<aside id="why" class="sheet" aria-label="Why did you say that?" tabindex="-1" inert>
+  <div class="sheet-top"><h2>Why did you say that?</h2><button type="button" data-close>Close</button></div>
+  <p id="why-asked" class="quiet"></p>
+  <p id="why-reply"></p>
+  <div id="why-found-part"><h2>She remembered</h2><ul id="why-found" class="rows"></ul></div>
+  <div id="why-always-part"><h2>Always on her mind</h2><ul id="why-always" class="rows"></ul></div>
+  <p id="why-gone" class="quiet"></p>
+  <p class="quiet">These were in front of her when she answered. She may not have used all of them.</p>
+</aside>
+
+<aside id="recap" class="sheet" aria-label="Recap" tabindex="-1" inert>
+  <div class="sheet-top"><h2>Recap</h2><button type="button" data-close>Close</button></div>
+  <p class="quiet">A short film of how her memory grew. What the memories say is never in it.</p>
+  <ul id="periods" class="looks" aria-label="Time"></ul>
+  <p id="recap-found"></p>
+  <label class="check"><input type="checkbox" id="recap-names"> Show the names of the groups</label>
+  <div class="foot">
+    <button type="button" id="recap-play" class="small">Play</button>
+    <button type="button" id="recap-video" class="small">Save as video</button>
+  </div>
+  <p id="recap-note" class="quiet"></p>
+</aside>
+
+<aside id="drawer" class="sheet" aria-label="Memory" tabindex="-1" inert>
+  <div class="sheet-top"><span id="detail-group"></span><button type="button" data-close>Close</button></div>
   <p id="detail-content"></p>
+  <form id="edit" hidden>
+    <label for="edit-content">What she remembers</label>
+    <textarea id="edit-content" rows="4" maxlength="1000"></textarea>
+    <label for="edit-group">Group</label>
+    <input id="edit-group" type="text" maxlength="40" list="edit-groups" autocomplete="off">
+    <datalist id="edit-groups"></datalist>
+    <div class="foot"><button type="submit" class="small">Save</button><button type="button" id="edit-cancel" class="small">Cancel</button></div>
+  </form>
   <dl id="detail-fields"></dl>
   <ul id="detail-topics" class="chips" aria-label="Topics"></ul>
   <div id="actions" role="group" aria-label="Change this memory" aria-describedby="actions-note" hidden>
     <div id="actions-all">
+      <button type="button" id="action-edit">Edit</button>
       <button type="button" id="action-pin">Pin</button>
       <button type="button" id="action-boost">Boost</button>
       <button type="button" id="action-forget">Forget</button>
