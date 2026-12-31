@@ -78,6 +78,9 @@ One short entry per phase, oldest first. The details are in git (`git log`, `git
   for a missing or empty one, and written over (`core/files.py`). Also: roleplays stay out of the memory when their file is in use, a deleted chat takes its unanswered
   messages with it, one thing that Gemini's filters refuse no longer stops the summaries and the nightly pass, the id hook works from a worktree, a wrong value in
   `config.toml` costs only itself, and a restart right after quitting works.
+- **The brain, your way** (2026-12-31): 2D as well as 3D; what is dragged stays; Customize (colours and names of groups, sizes, glow, stars, saved looks); "Why did you
+  say that?" lights up the memories behind a reply; a recap of the week, month or year that can be saved as a video; a memory can be edited on the map. Without
+  a change by the user the page looks as before.
 
 There were no phases 12b, 18 and 19 in the documents.
 

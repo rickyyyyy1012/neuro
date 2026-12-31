@@ -284,7 +284,8 @@ folder opened by `Win+R` → `shell:startup`.
 
 **Terminal shortcuts:** F1 settings, F2 copy last reply, F3 theme, F4 chat history, Ctrl+N new chat, Ctrl+Q quit.
 
-**Memory map:** select **Open Brain** from the tray menu, or open the **Brain** page in the desktop app.
+**Memory map:** select **Open Brain** from the tray menu, or open the **Brain** page in the desktop app. **2D** lays it flat, **Customize**
+changes colours, names and sizes, **Recap** makes a short film of what is new, and **Why?** under a reply shows the memories behind it.
 
 <details>
 <summary><b>All 35 slash commands on Discord</b></summary>

@@ -281,10 +281,19 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 
 - A dot is a memory, its size the importance and its colour the group: the category from the nightly pass, else the first topic. The first six
   groups (by their oldest memory) have colours that were checked for colour blindness, the rest is "other". Each has a fixed place, so a
-  new one does not move the others. What the user drags stays there until Reset or a reload; it is not saved.
+  new one does not move the others.
+- **2D and 3D** are the same drawing code: 2D is a second layout (`lay_out(flat=True)`, `"flat"` of a node) with a camera that does not turn.
+- **How the user has set it up** is `memory/brain_view.json` (`brain_view.py`, `GET` and `POST /brain/view`): 2D or 3D, the look, what was dragged where
+  (for 2D and 3D apart) and the saved looks. It holds only what differs from the design, so without the file the page is as it was designed. The
+  sliders are in two places, `DIALS` in `brain_view.py` and in `logic.mjs`; a test compares them. Another name for a group is only shown, the memories keep theirs.
+- **"Why did you say that?"**: a reply is stored with `"memories": {"found": [ids], "always": [ids]}` (`memories_of` in `core/brain.py`), and the `reply` event has
+  it too. It is what was in the prompt, not what the model used, and the page says so. Older replies have none. "Why?" in the desktop app posts to
+  `/brain/why`; the page sees it as `clicked_reply` in the next data, for 60 s.
+- **Recap** (`recap.js`): recorded in the page (`MediaRecorder`), never sent anywhere. The text of a memory is never in it, names of groups only if asked.
+- **Edit** changes the text and its vector together, in place, so links and importance stay. A group chosen by hand is kept by the nightly pass.
 - `/brain`, opened from the tray ("Open Brain"). Data: `BrainUI.snapshot` in `core/features/brain_ui.py`; positions: `brain_layout.py`
   (deterministic); page: `brain_ui_assets/`, with its pure helpers in `logic.mjs`, tested by `test_logic.mjs` (run by pytest if Node is installed).
-- It can pin, boost and forget a fact, with an undo of 12 seconds and no unpin. Forgetting hides the fact only; the messages it came from
+- It can pin, boost, edit and forget a fact, with an undo of 12 seconds and no unpin. Forgetting hides the fact only; the messages it came from
   can still be recalled.
 - Memories that came since the last visit light up when the page opens, are counted above the map and marked in the list. The browser keeps when that was (`localStorage`).
 - The dust behind the memories (`makeSky` in `cloud.js`) is only there for depth. The light is in `app.css`, so the canvas is transparent. Outside the `mind` tab `#cloud` and `#labels` are hidden so they never show behind the other tabs while `#drawer` slides in.
@@ -292,7 +301,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - "Replay" runs the timeline from the first memory to now, one memory after the other (`replayValue`), without a request.
 - The line above the map (`updateLine` in `logic.mjs`) says when the newest memory came and when the map last changed. Only a new memory or a tidy-up
   counts for that, not a pin, a boost or a forget.
-- After a restart of the service an open page says "link expired": the token is new. The layout is computed in a thread (0.4 s for 600 facts).
+- After a restart of the service an open page says "link expired": the token is new. The two layouts are computed in a thread (0.6 s for 600 facts), only when a fact comes, goes or changes.
 
 ## Desktop app
 
@@ -303,7 +312,7 @@ Logs in `logs/`: `service.log`, `discord_bot.log`, `tray.log`, `requests.jsonl` 
 - `placement.rs` keeps the window's place and size in `%LOCALAPPDATA%\dev.neuro.desktop\window.json`. `native.rs` opens http and https links of our page in the
   browser and colours the title bar. `--hidden` starts in the tray. A log over 1 MB becomes `<name>.old.log` at the next start.
 - The brain page is a second webview over ours (`brain.rs`, Tauri's `unstable` feature), since it forbids to be framed. It has no permission for
-  any command. What our page shows under it, toasts too, is hidden.
+  any command. What our page shows under it, toasts too, is hidden. It may download only what it made itself (`blob:`), which is the recap.
 - Messages are animated by `lib/motion.ts`, once per key, so a message must keep its key from sending to reload. No `transform` on what the brain page is in: its webview
   would stay in the wrong place. Under 960 px the sidebar has only icons.
 - **Its light** is `--mood` (`lib/mood.ts`), a registered property, so it glides when her mood changes. `--glow`, `--tint`, `--spring` and the class `rise` (one after the

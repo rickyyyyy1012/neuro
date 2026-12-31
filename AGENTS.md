@@ -71,7 +71,8 @@ debugging and as a fallback. Windows 11 with Windows Terminal.
 
 ## Data: who may write what
 
-- While it runs, only the service adds messages to the chat history and writes `vectors.db`. `memory/unanswered.json` is the service's alone.
+- While it runs, only the service adds messages to the chat history and writes `vectors.db`. `memory/unanswered.json` and `memory/brain_view.json` are the
+  service's alone.
 - The **bot** is the only writer of `memory/reminders.json`. The service hands a reminder over through `memory/reminders_inbox/`.
 - The bot also writes `memory/persona_notes.md` and `memory/personality.json`; the service only reads them. `memory/discord_handled.json` is the bot's alone.
 - `memory/personalities.toml` is written by the user only. What is in it is private: never copy it, or a name from it, into anything that
