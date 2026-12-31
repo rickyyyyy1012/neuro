@@ -238,7 +238,7 @@ async def test_a_forgetting_is_not_passed_over(world: World) -> None:
     world.learned.write_relationship(OWNER, "Old friends.")
     apply_action(world.memory.connection, "forget", fact)
     feature = world.feature(consolidation)
-    now = datetime.now(timezone.utc).astimezone(NIGHT.tzinfo) + DAY
+    now = (datetime.now(timezone.utc).astimezone(NIGHT.tzinfo) + DAY).replace(hour=12)  # the first pass waits for the night
     world.in_use = {"notes_to_self.md"}
     await tick(feature, now)
     world.in_use = set()
